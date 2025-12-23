@@ -13,13 +13,12 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
-
 import java.util.Date;
 import java.util.List;
 import java.util.stream.Collectors;
 
 /**
- * 消息归档任务
+ * 消息归档任务 (Cold/Hot Separation)
  * 职责：按天将旧消息搬运到归档表，保持主表轻量高效
  */
 @Slf4j
@@ -31,8 +30,8 @@ public class MessageArchiverTask {
     private final MessageArchiveService messageArchiveService;
     private final TransactionTemplate transactionTemplate;
 
-    // 归档阈值：3个月
-    private static final int ARCHIVE_MONTHS = 3;
+    // 归档阈值：6个月
+    private static final int ARCHIVE_MONTHS = 6;
     // 单批搬运数量
     private static final int BATCH_SIZE = 1000;
 
@@ -69,9 +68,9 @@ public class MessageArchiverTask {
             // 3. 事务执行：搬运 + 清理
             boolean success = Boolean.TRUE.equals(transactionTemplate.execute(status -> {
                 try {
-                    // 插入归档表
+                    // A. 插入归档表
                     messageArchiveService.saveBatch(archiveList);
-                    // 删除主表
+                    // B. 删除主表
                     List<Long> ids = oldMessages.stream().map(Message::getId).collect(Collectors.toList());
                     messageService.removeByIds(ids);
                     return true;

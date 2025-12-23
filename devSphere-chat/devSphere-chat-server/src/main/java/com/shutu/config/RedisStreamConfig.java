@@ -27,7 +27,6 @@ public class RedisStreamConfig {
     private final StringRedisTemplate redisTemplate;
     private final NodeConfig nodeConfig;
 
-
     // 主业务定义
     public static final String IM_STREAM_KEY = "im:message:stream";
     public static final String IM_GROUP = "im-group";
@@ -36,9 +35,9 @@ public class RedisStreamConfig {
     public static final String DLQ_STREAM_KEY = "im:message:dlq";
     public static final String DLQ_GROUP = "dlq-group";
 
-
     @Bean
-    public Subscription subscription(RedisConnectionFactory factory) {
+    public StreamMessageListenerContainer<String, MapRecord<String, String, String>> streamMessageListenerContainer(
+            RedisConnectionFactory factory) {
         // 1. 初始化消费者组 (主业务 + 死信)
         createGroup(IM_STREAM_KEY, IM_GROUP);
         createGroup(DLQ_STREAM_KEY, DLQ_GROUP);
@@ -62,15 +61,14 @@ public class RedisStreamConfig {
                 messageStreamListener);
 
         // 4.2 死信队列监听器 (处理毒消息)
-        // DLQ 的逻辑比较简单（只入库），也可以复用 container
-        Subscription subscription = container.receive(
+        container.receive(
                 Consumer.from(DLQ_GROUP, nodeConfig.getConsumerName()),
                 StreamOffset.create(DLQ_STREAM_KEY, ReadOffset.lastConsumed()),
                 dlqMessageListener);
 
         // 5. 启动容器
         container.start();
-        return subscription;
+        return container;
     }
 
     /**
