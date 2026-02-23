@@ -1,12 +1,12 @@
 spring:
   # PostgreSQL Configuration
   datasource:
-    url: jdbc:postgresql://10.104.0.111:5432/dev_sphere
+    url: jdbc:postgresql://localhost:5432/dev_sphere
     username: postgres
     password: 123456789
     driver-class-name: org.postgresql.Driver
 
-  # Spring AI / OpenAI (DeepSeek) Configuration
+  # Spring AI
   ai:
     openai:
       api-key: ${DEEPSEEK_API_KEY:sk-b3c7e68124fd47e19cd2f418ae303989}
