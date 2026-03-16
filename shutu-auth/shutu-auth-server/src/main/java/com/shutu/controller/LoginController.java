@@ -12,21 +12,19 @@ import com.shutu.commons.tools.validator.AssertUtils;
 import com.shutu.model.dto.LoginDTO;
 import com.shutu.model.dto.UserTokenDTO;
 import com.shutu.service.CaptchaService;
-import com.shutu.service.SysUserService;
 import com.shutu.service.SysUserTokenService;
-import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.AllArgsConstructor;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.RequestBody;
 import java.io.IOException;
+import io.swagger.v3.oas.annotations.Operation;
 
 /**
  * 用户登录

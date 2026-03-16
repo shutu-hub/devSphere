@@ -21,6 +21,7 @@
         <knife4j.version>4.5.0</knife4j.version>
         <easyexcel.version>3.3.4</easyexcel.version>
         <druid.version>1.2.21</druid.version>
+        <shardingsphere.version>5.5.2</shardingsphere.version>
     </properties>
 
     <dependencyManagement>
@@ -119,6 +120,11 @@
                 <groupId>com.alibaba</groupId>
                 <artifactId>easyexcel</artifactId>
                 <version>${easyexcel.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.shardingsphere</groupId>
+                <artifactId>shardingsphere-jdbc-core</artifactId>
+                <version>${shardingsphere.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

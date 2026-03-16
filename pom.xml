@@ -113,7 +113,7 @@
                 <plugin>
                     <groupId>org.springframework.boot</groupId>
                     <artifactId>spring-boot-maven-plugin</artifactId>
-                    <!-- 关键修改：删除了 <version> 标签，版本交由 parent 管理 -->
+                    <!-- 删除 <version> 标签，版本交由 parent 管理 -->
                     <configuration>
                         <mainClass>com.shutu.shutu.ShutuApplication</mainClass>
                         <skip>true</skip>
@@ -130,5 +130,19 @@
             </plugins>
         </pluginManagement>
     </build>
+
+    <repositories>
+        <repository>
+            <id>aliyun-public</id>
+            <url>https://maven.aliyun.com/repository/public</url>
+        </repository>
+        <repository>
+            <id>central</id>
+            <url>https://repo1.maven.org/maven2/</url>
+            <snapshots>
+                <enabled>false</enabled>
+            </snapshots>
+        </repository>
+    </repositories>
 
 </project>

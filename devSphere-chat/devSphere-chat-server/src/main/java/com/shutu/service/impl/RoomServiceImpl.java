@@ -99,7 +99,10 @@ public class RoomServiceImpl extends ServiceImpl<RoomMapper, Room>
 
         Map<Long, Message> messageMap = new HashMap<>();
         if (!lastMsgIds.isEmpty()) {
-            List<Message> messages = messageService.listByIds(lastMsgIds);
+            // 补充 roomId 过滤，以便 ShardingSphere 正确路由
+            List<Message> messages = messageService.list(new LambdaQueryWrapper<Message>()
+                    .in(Message::getId, lastMsgIds)
+                    .in(Message::getRoomId, roomIds));
             messageMap = messages.stream()
                     .collect(Collectors.toMap(Message::getId, java.util.function.Function.identity()));
         }

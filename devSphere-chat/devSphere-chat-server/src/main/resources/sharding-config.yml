@@ -1,0 +1,36 @@
+# ShardingSphere-JDBC 分表配置文件
+# 注意：手动加载时，YAML 需要从 mode/datasource/rules 等顶层节点开始
+mode:
+  type: Standalone
+  repository:
+    type: JDBC
+dataSources:
+  ds0:
+    dataSourceClassName: com.alibaba.druid.pool.DruidDataSource
+    type: com.alibaba.druid.pool.DruidDataSource
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    # 使用用户提供的数据源配置
+    url: jdbc:mysql://10.104.0.111:3306/dev_sphere?useUnicode=true&characterEncoding=UTF-8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai&nullCatalogMeansCurrent=true
+    username: root
+    password: 132465wbs
+
+rules:
+  - !SHARDING
+    tables:
+      dev_sphere_message:
+        actualDataNodes: ds0.dev_sphere_message_$->{0..2}
+        tableStrategy:
+          standard:
+            shardingColumn: room_id
+            shardingAlgorithmName: message-room-id-inline
+    shardingAlgorithms:
+      message-room-id-inline:
+        type: INLINE
+        props:
+          algorithm-expression: dev_sphere_message_$->{room_id % 3}
+  - !SINGLE
+    tables:
+      - ds0.*
+
+props:
+  sql-show: true

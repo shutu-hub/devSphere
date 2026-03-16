@@ -16,6 +16,7 @@ import com.shutu.model.vo.ws.response.ChatMessageResp;
 import com.shutu.service.MessageService;
 import com.shutu.service.RoomService;
 import io.swagger.v3.oas.annotations.Operation;
+import org.springframework.web.bind.annotation.RequestBody;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.*;
