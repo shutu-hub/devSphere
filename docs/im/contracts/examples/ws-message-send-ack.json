@@ -1,0 +1,46 @@
+{
+  "request": {
+    "version": 2,
+    "requestId": "req-uuid",
+    "type": "MESSAGE_SEND",
+    "data": {
+      "roomId": "10001",
+      "clientMessageId": "11111111-1111-1111-1111-111111111111",
+      "kind": "TEXT",
+      "body": { "text": "验证桌面端发送链路" },
+      "replyToMessageId": null
+    }
+  },
+  "ack": {
+    "version": 2,
+    "requestId": "req-uuid",
+    "type": "MESSAGE_ACK",
+    "data": {
+      "stage": "PERSISTED",
+      "roomId": "10001",
+      "clientMessageId": "11111111-1111-1111-1111-111111111111",
+      "messageId": "205000000000000001",
+      "messageSeq": "83",
+      "createdAt": "2026-11-25T08:30:00.123Z"
+    }
+  },
+  "event": {
+    "version": 2,
+    "type": "MESSAGE_CREATED",
+    "eventId": "205000000000000002",
+    "scope": "ROOM",
+    "scopeId": "10001",
+    "eventSeq": "109",
+    "data": {
+      "roomId": "10001",
+      "messageId": "205000000000000001",
+      "messageSeq": "83",
+      "messageVersion": 1,
+      "clientMessageId": "11111111-1111-1111-1111-111111111111",
+      "fromUserId": "9001",
+      "kind": "TEXT",
+      "status": "NORMAL",
+      "body": { "text": "验证桌面端发送链路" }
+    }
+  }
+}

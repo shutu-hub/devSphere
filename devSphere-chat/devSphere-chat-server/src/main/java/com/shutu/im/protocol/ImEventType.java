@@ -1,0 +1,22 @@
+package com.shutu.im.protocol;
+
+/**
+ * WS / 同步事件类型。
+ */
+public enum ImEventType {
+    MESSAGE_SEND,
+    MESSAGE_ACK,
+    MESSAGE_CREATED,
+    MESSAGE_RECALLED,
+    MESSAGE_READ,
+    CONVERSATION_UPDATED,
+    MEMBERSHIP_CHANGED,
+    GROUP_PROFILE_CHANGED,
+    CONTACT_REQUEST_CREATED,
+    CONTACT_REQUEST_RESOLVED,
+    RELATIONSHIP_CHANGED,
+    SESSION_REVOKED,
+    PING,
+    PONG,
+    ERROR
+}

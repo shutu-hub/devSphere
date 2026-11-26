@@ -4,15 +4,16 @@ import org.apache.shardingsphere.driver.api.yaml.YamlShardingSphereDataSourceFac
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
-import org.springframework.util.ResourceUtils;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.util.StreamUtils;
 
 import javax.sql.DataSource;
-import java.io.File;
 import java.io.IOException;
 import java.sql.SQLException;
 
 /**
  * 手动配置 ShardingSphere 数据源，确保在 Spring Boot 3 中能够正确加载和生效。
+ * jar 包内无法用 ResourceUtils.getFile，改为按 classpath 字节流加载。
  */
 @Configuration
 public class ShardingDataSourceConfig {
@@ -20,8 +21,7 @@ public class ShardingDataSourceConfig {
     @Bean
     @Primary
     public DataSource dataSource() throws SQLException, IOException {
-        // 加载 classpath 下的分片配置文件
-        File file = ResourceUtils.getFile("classpath:sharding-config.yml");
-        return YamlShardingSphereDataSourceFactory.createDataSource(file);
+        byte[] yamlBytes = StreamUtils.copyToByteArray(new ClassPathResource("sharding-config.yml").getInputStream());
+        return YamlShardingSphereDataSourceFactory.createDataSource(yamlBytes);
     }
 }

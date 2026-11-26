@@ -1,0 +1,694 @@
+openapi: 3.0.3
+info:
+  title: DevSphere Desktop IM API
+  version: 1.0.0-phase1
+  description: |
+    阶段一冻结契约。所有 /im/v1 与桌面会话、私有附件接口均为 **已冻结、待业务实现**，
+    当前不可调用。实现状态字段 x-implementation-status: CONTRACT_ONLY。
+servers:
+  - url: https://{gatewayHost}
+    description: 外部前缀以 Nacos 网关为准
+tags:
+  - name: conversations
+  - name: messages
+  - name: contacts
+  - name: groups
+  - name: sync
+  - name: auth-desktop
+  - name: attachments
+x-id-rules:
+  allIds: string
+  clientMessageId: 发送幂等 (roomId,fromUserId,clientMessageId)
+  messageId: 规范消息ID
+  messageSeq: 房间顺序
+  eventId: 事件去重
+  eventSeq: 范围同步顺序
+  clientMutationId: 其它写操作幂等 (actorUserId,clientMutationId) TTL=30d
+  ackPersisted: 仅表示数据库提交
+paths:
+  /im/v1/conversations:
+    get:
+      tags: [conversations]
+      summary: 会话分页
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: cursor
+          schema: { type: string }
+        - in: query
+          name: limit
+          schema: { type: integer, maximum: 100 }
+        - in: query
+          name: filter
+          schema: { type: string, enum: [ALL, UNREAD, AWAITING_REPLY] }
+      responses:
+        "200":
+          description: CursorPage of ConversationView
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CursorPageConversation"
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/conversations/{roomId}:
+    get:
+      tags: [conversations]
+      summary: 会话详情
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/RoomId"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConversationView"
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/conversations/{roomId}/preferences:
+    patch:
+      tags: [conversations]
+      summary: 置顶/免打扰/隐藏
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/RoomId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdatePreferences"
+      responses:
+        "200":
+          description: updated preferences
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/conversations/{roomId}/clear:
+    post:
+      tags: [conversations]
+      summary: 个人历史清空（minVisibleSeq，不删他人消息）
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/RoomId"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [clientMutationId]
+              properties:
+                clientMutationId: { type: string }
+      responses:
+        "204": { description: cleared }
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/conversations/{roomId}/read:
+    post:
+      tags: [conversations]
+      summary: 显式已读（查询接口不得隐式更新已读）
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/RoomId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [messageSeq]
+              properties:
+                messageSeq: { type: string }
+      responses:
+        "204": { description: updated }
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/messages:
+    post:
+      tags: [messages]
+      summary: HTTP 发送
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SendMessage"
+      responses:
+        "200":
+          description: MessageView + 等价于 ACK PERSISTED
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageView"
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/rooms/{roomId}/messages:
+    get:
+      tags: [messages]
+      summary: 历史游标分页（只读，不改已读）
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/RoomId"
+        - in: query
+          name: cursor
+          schema: { type: string }
+        - in: query
+          name: limit
+          schema: { type: integer, maximum: 100 }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CursorPageMessage"
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/rooms/{roomId}/messages/{messageId}:
+    get:
+      tags: [messages]
+      summary: 定位单条
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/RoomId"
+        - $ref: "#/components/parameters/MessageId"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageView"
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/rooms/{roomId}/messages/{messageId}/recall:
+    post:
+      tags: [messages]
+      summary: 撤回
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/RoomId"
+        - $ref: "#/components/parameters/MessageId"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [clientMutationId]
+              properties:
+                clientMutationId: { type: string }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageView"
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/rooms/{roomId}/search:
+    get:
+      tags: [messages]
+      summary: 房间内搜索
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/RoomId"
+        - in: query
+          name: q
+          required: true
+          schema: { type: string }
+        - in: query
+          name: cursor
+          schema: { type: string }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CursorPageMessage"
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/rooms/{roomId}/files:
+    get:
+      tags: [messages]
+      summary: 可见附件列表
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/RoomId"
+      responses:
+        "200":
+          description: attachment page
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/contacts:
+    get:
+      tags: [contacts]
+      summary: 联系人列表
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: ContactView[] }
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/users/search:
+    get:
+      tags: [contacts]
+      summary: 用户搜索
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: q
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: cards }
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/users/{userId}/card:
+    get:
+      tags: [contacts]
+      summary: 最小公开名片
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: userId
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: card }
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/contact-requests:
+    post:
+      tags: [contacts]
+      summary: 好友申请
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [targetUserId, clientMutationId]
+              properties:
+                targetUserId: { type: string }
+                message: { type: string }
+                clientMutationId: { type: string }
+      responses:
+        "200": { description: NoticeView }
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/contact-requests/{noticeId}/resolve:
+    post:
+      tags: [contacts]
+      summary: 接受/拒绝
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: noticeId
+          required: true
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision, clientMutationId]
+              properties:
+                decision: { type: string, enum: [ACCEPT, REJECT] }
+                clientMutationId: { type: string }
+      responses:
+        "200": { description: resolved }
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/groups:
+    post:
+      tags: [groups]
+      summary: 建群
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateGroup"
+      responses:
+        "200": { description: group+room }
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/groups/{roomId}:
+    patch:
+      tags: [groups]
+      summary: 群资料
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/RoomId"
+      responses:
+        "200": { description: updated }
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/groups/{roomId}/members:
+    post:
+      tags: [groups]
+      summary: 邀请成员
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/RoomId"
+      responses:
+        "200": { description: members }
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/sync/bootstrap:
+    get:
+      tags: [sync]
+      summary: 一致快照 Bootstrap
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BootstrapView"
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/sync/user-events:
+    get:
+      tags: [sync]
+      summary: 用户事件增量
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: cursor
+          schema: { type: string }
+      responses:
+        "200":
+          description: CursorPage events; INVALID_CURSOR / SYNC_RESET_REQUIRED on bad cursor
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/rooms/{roomId}/events:
+    get:
+      tags: [sync]
+      summary: 房间事件增量
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/RoomId"
+        - in: query
+          name: cursor
+          schema: { type: string }
+      responses:
+        "200": { description: CursorPage events }
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/rooms/{roomId}/attachments/{attachmentId}/content:
+    get:
+      tags: [attachments]
+      summary: 鉴权流式下载（聊天侧代理）
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/RoomId"
+        - in: path
+          name: attachmentId
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: binary stream
+        default:
+          $ref: "#/components/responses/Error"
+  /auth/desktop/v1/sessions/login:
+    post:
+      tags: [auth-desktop]
+      summary: 桌面登录签发会话
+      x-implementation-status: CONTRACT_ONLY
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DesktopLogin"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenPairView"
+        default:
+          $ref: "#/components/responses/Error"
+  /auth/desktop/v1/sessions/refresh:
+    post:
+      tags: [auth-desktop]
+      summary: 刷新轮换（短窗口幂等回放）
+      x-implementation-status: CONTRACT_ONLY
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DesktopRefresh"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenPairView"
+        default:
+          $ref: "#/components/responses/Error"
+  /auth/desktop/v1/sessions/logout:
+    post:
+      tags: [auth-desktop]
+      summary: 退出当前会话
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      responses:
+        "204": { description: logged out }
+        default:
+          $ref: "#/components/responses/Error"
+  /auth/desktop/v1/sessions:
+    get:
+      tags: [auth-desktop]
+      summary: 设备列表
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200": { description: SessionView[] }
+        default:
+          $ref: "#/components/responses/Error"
+  /auth/desktop/v1/sessions/{sessionId}/revoke:
+    post:
+      tags: [auth-desktop]
+      summary: 按设备撤销
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: sessionId
+          required: true
+          schema: { type: string }
+      responses:
+        "204": { description: revoked }
+        default:
+          $ref: "#/components/responses/Error"
+  /oss/im/v1/attachments:
+    post:
+      tags: [attachments]
+      summary: 私有附件流式上传 → status=READY
+      x-implementation-status: CONTRACT_ONLY
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AttachmentView"
+        default:
+          $ref: "#/components/responses/Error"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    RoomId:
+      in: path
+      name: roomId
+      required: true
+      schema: { type: string }
+    MessageId:
+      in: path
+      name: messageId
+      required: true
+      schema: { type: string }
+  responses:
+    Error:
+      description: unified error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorBody"
+  schemas:
+    ErrorBody:
+      type: object
+      required: [code, message, retryable]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        requestId: { type: string }
+        retryable: { type: boolean }
+    SendMessage:
+      type: object
+      required: [roomId, clientMessageId, kind, body]
+      properties:
+        roomId: { type: string }
+        clientMessageId: { type: string }
+        kind: { type: string, enum: [TEXT, IMAGE, FILE, CODE, SYSTEM] }
+        body: { $ref: "#/components/schemas/MessageBody" }
+        replyToMessageId: { type: string, nullable: true }
+    MessageBody:
+      type: object
+      properties:
+        text: { type: string }
+        language: { type: string }
+        code: { type: string }
+        attachments:
+          type: array
+          items:
+            type: object
+            required: [attachmentId]
+            properties:
+              attachmentId: { type: string }
+              name: { type: string }
+              mimeType: { type: string }
+              sizeBytes: { type: integer, format: int64 }
+              sha256: { type: string }
+    MessageView:
+      type: object
+      properties:
+        roomId: { type: string }
+        messageId: { type: string }
+        messageSeq: { type: string }
+        messageVersion: { type: integer }
+        clientMessageId: { type: string }
+        fromUserId: { type: string }
+        kind: { type: string }
+        status: { type: string, enum: [NORMAL, RECALLED] }
+        body: { $ref: "#/components/schemas/MessageBody" }
+        replyToMessageId: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+        recalledAt: { type: string, format: date-time, nullable: true }
+    ConversationView:
+      type: object
+      properties:
+        roomId: { type: string }
+        roomType: { type: string }
+        membershipStatus: { type: string }
+        membershipVersion: { type: integer, format: int64 }
+        latestMessageSeq: { type: string }
+        roomEventWatermark: { type: string }
+        readSeq: { type: string }
+        minVisibleSeq: { type: string }
+        pinned: { type: boolean }
+        muted: { type: boolean }
+        hidden: { type: boolean }
+        unreadCount: { type: integer }
+        lastMessage: { $ref: "#/components/schemas/MessageView" }
+    UpdatePreferences:
+      type: object
+      required: [clientMutationId]
+      properties:
+        pinned: { type: boolean }
+        muted: { type: boolean }
+        hidden: { type: boolean }
+        clientMutationId: { type: string }
+    CreateGroup:
+      type: object
+      required: [name, memberUserIds, clientMutationId]
+      properties:
+        name: { type: string }
+        avatar: { type: string }
+        memberUserIds:
+          type: array
+          items: { type: string }
+        clientMutationId: { type: string }
+    CursorPageConversation:
+      type: object
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/ConversationView" }
+        nextCursor: { type: string, nullable: true }
+        hasMore: { type: boolean }
+        upperBound: { type: string, nullable: true }
+    CursorPageMessage:
+      type: object
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/MessageView" }
+        nextCursor: { type: string, nullable: true }
+        hasMore: { type: boolean }
+        upperBound: { type: string, nullable: true }
+    BootstrapView:
+      type: object
+      properties:
+        currentUserId: { type: string }
+        capabilities:
+          type: array
+          items: { type: string }
+        userEventWatermark: { type: string }
+        conversations:
+          type: array
+          items: { $ref: "#/components/schemas/ConversationView" }
+        noticeSummary:
+          type: object
+          properties:
+            unreadCount: { type: integer }
+            pendingRequests: { type: integer }
+    DesktopLogin:
+      type: object
+      required: [username, password, deviceId]
+      properties:
+        username: { type: string }
+        password: { type: string }
+        deviceId: { type: string }
+        deviceName: { type: string }
+    DesktopRefresh:
+      type: object
+      required: [refreshToken, deviceId]
+      properties:
+        refreshToken: { type: string }
+        deviceId: { type: string }
+        refreshAttemptId: { type: string }
+    TokenPairView:
+      type: object
+      properties:
+        accessToken: { type: string }
+        refreshToken: { type: string }
+        accessExpiresAt: { type: string, format: date-time }
+        refreshExpiresAt: { type: string, format: date-time }
+        sessionId: { type: string }
+        userId: { type: string }
+        deviceId: { type: string }
+    AttachmentView:
+      type: object
+      properties:
+        attachmentId: { type: string }
+        name: { type: string }
+        mimeType: { type: string }
+        sizeBytes: { type: integer, format: int64 }
+        sha256: { type: string }
+        status: { type: string, enum: [UPLOADING, READY, FAILED, DELETED] }

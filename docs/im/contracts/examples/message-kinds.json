@@ -1,0 +1,42 @@
+{
+  "legacyBackendType": {
+    "1": "TEXT",
+    "2": "RECALL_LEGACY (新协议用 status=RECALLED + MESSAGE_RECALLED)",
+    "3": "IMAGE",
+    "4": "VOICE_LEGACY",
+    "5": "VIDEO_LEGACY",
+    "6": "FILE"
+  },
+  "frontendConflicts": [
+    "部分前端曾用 FILE=4，与后端语音=4 冲突",
+    "WebRTCService 曾用 video=6，与后端文件=6 冲突",
+    "新协议禁止数字 kind，一律使用字符串枚举"
+  ],
+  "bodies": {
+    "TEXT": { "text": "hello" },
+    "CODE": { "language": "java", "code": "class A {}" },
+    "IMAGE": {
+      "attachments": [
+        {
+          "attachmentId": "att-1",
+          "name": "a.png",
+          "mimeType": "image/png",
+          "sizeBytes": 1234,
+          "sha256": "ab"
+        }
+      ]
+    },
+    "FILE": {
+      "attachments": [
+        {
+          "attachmentId": "att-2",
+          "name": "a.pdf",
+          "mimeType": "application/pdf",
+          "sizeBytes": 999,
+          "sha256": "cd"
+        }
+      ]
+    },
+    "SYSTEM": { "text": "user joined", "code": null }
+  }
+}
