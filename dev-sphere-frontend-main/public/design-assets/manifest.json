@@ -1,0 +1,24 @@
+{
+  "usage": "reference-only",
+  "showcasePage": "D:/GitHub/devSphere-desktop/output/design-showcase/final-20261123/index.html",
+  "calibration": {
+    "cssViewport": { "width": 1920, "height": 1080 },
+    "deviceScaleFactor": 2,
+    "sourceSize": { "width": 3840, "height": 2160 }
+  },
+  "items": [
+    { "id": "01", "file": "01-im-chat-4k.png", "shellVariant": "im-v5", "title": "即时通讯主界面" },
+    { "id": "02", "file": "02-social-discovery-starmap-v9-4k.png", "shellVariant": "discovery-v9", "title": "发现星图" },
+    { "id": "03", "file": "03-personal-profile-v7-4k.png", "shellVariant": "profile-v7", "title": "公开个人主页" },
+    { "id": "04", "file": "04-ai-host-v7-4k.png", "shellVariant": "host-v7", "title": "公开 AI 接待" },
+    { "id": "05", "file": "04-shared-experience-4k.png", "shellVariant": "experience-v6", "title": "共同体验" },
+    { "id": "06", "file": "06-agent-workbench-polish-v13-4k.png", "shellVariant": "agent-v13", "title": "私人 Agent 工作台" },
+    { "id": "07", "file": "07-activity-workspace-v10-4k.png", "shellVariant": "activity-v10", "title": "活动空间" },
+    { "id": "08", "file": "08-activity-detail-v10-4k.png", "shellVariant": "activity-v10", "title": "活动详情" },
+    { "id": "09", "file": "09-agent-scheduling-v14-4k.png", "shellVariant": "schedule-v14", "title": "时间协调" }
+  ],
+  "notes": [
+    "PNG files live outside the frontend package under the repository output/ directory.",
+    "Do not embed full mockup images as page content."
+  ]
+}
