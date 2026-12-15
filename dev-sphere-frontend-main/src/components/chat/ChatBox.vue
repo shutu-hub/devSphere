@@ -109,55 +109,22 @@ const previewChatImage = (url: string) => {
 
 const formatCallMessage = (msg: ChatMessage) => {
   const isSelf = String(msg.senderId) === String(userStore.userInfo?.id)
-
-  if (msg.content === 'CANCELLED') {
-    return isSelf ? '已取消' : '对方已取消'
-  }
-  if (msg.content === 'REJECTED') {
-    return isSelf ? '已拒绝' : '对方已拒绝'
-  }
-  if (msg.content === 'MISSED') {
-    return isSelf ? '未接来电' : '对方未接听'
-  }
-  if (msg.content === 'BUSY') {
-    return isSelf ? '对方忙线' : '忙线未接'
-  }
-  if (msg.content === 'FAILED') {
-    return '通话失败'
-  }
-  if (msg.content === 'LOST') {
-    return '连接已中断'
-  }
-  if (msg.content.startsWith('DURATION:')) {
-    const parts = msg.content.split(':');
-    // DURATION:MM:SS（3 段）或 DURATION:HH:MM:SS（4 段）
-    const duration = parts.length >= 4
-      ? `${parts[1]}:${parts[2]}:${parts[3]}`
-      : `${parts[1]}:${parts[2]}`;
-    return `通话时长 ${duration}`
-  }
-  return msg.content
+  return formatCallRecordText(msg.content, { isSelf })
 }
 
 const getCallIconType = (msg: ChatMessage) => {
   if (msg.messageType === MessageContentType.VIDEO_CALL) return 'video'
-  if (msg.messageType === MessageContentType.VOICE_CALL) return 'phone'
-  return 'phone' // Default fallback
+  return 'phone'
 }
 
 import { formatImageUrl } from '../../utils/image'
+import { formatCallRecordText, isCallRecordContent } from '../../utils/callRecord'
 
 const isCallMessage = (msg: ChatMessage) => {
   return (
-    msg.messageType === MessageContentType.VOICE_CALL || 
+    msg.messageType === MessageContentType.VOICE_CALL ||
     msg.messageType === MessageContentType.VIDEO_CALL ||
-    msg.content === 'CANCELLED' || 
-    msg.content === 'REJECTED' || 
-    msg.content === 'MISSED' ||
-    msg.content === 'BUSY' ||
-    msg.content === 'FAILED' ||
-    msg.content === 'LOST' ||
-    msg.content.startsWith('DURATION:')
+    isCallRecordContent(msg.content)
   )
 }
 

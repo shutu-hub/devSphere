@@ -1,0 +1,146 @@
+:root {
+  /* Brand / general surface tokens */
+  --ds-color-bg: #f5f7fb;
+  --ds-color-surface: #ffffff;
+  --ds-color-surface-muted: #eef2f8;
+  --ds-color-ink: #202a38;
+  --ds-color-muted: #657187;
+  --ds-color-accent: #367be8;
+  --ds-color-accent-strong: #2766c9;
+  --ds-color-border: #dfe5ee;
+  --ds-color-danger: #b42318;
+  --ds-color-success: #239f7c;
+  --ds-color-banner: #edf4ff;
+  --ds-font-sans: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --ds-radius: 12px;
+  --ds-radius-sm: 8px;
+  --ds-space-1: 4px;
+  --ds-space-2: 8px;
+  --ds-space-3: 12px;
+  --ds-space-4: 16px;
+  --ds-space-5: 24px;
+  --ds-space-6: 32px;
+  --ds-titlebar-height: 40px;
+
+  /* ---------------------------------------------------------------------
+   * Desktop chat shell tokens.
+   * Kept separate from the global blue accent so non-chat pages keep their
+   * semantic colours (links, errors, code highlighting, …).
+   * ------------------------------------------------------------------- */
+  --ds-shell-bg: #eceef1;
+  --ds-shell-border: #e2e5e9;
+  --ds-titlebar-bg: #eef0f3;
+  --ds-nav-bg: #e9ebef;
+  --ds-nav-hover: #dee2e7;
+  --ds-nav-active-bg: #d7f2e7;
+  --ds-chat-list-bg: #f4f5f7;
+  --ds-chat-list-hover: #eceef1;
+  --ds-chat-panel-bg: #fafafa;
+  --ds-chat-border: #e6e8eb;
+  --ds-chat-text: #1f2329;
+  --ds-chat-text-muted: #8a9099;
+  --ds-chat-accent: #10ad76;
+  --ds-chat-accent-strong: #0c9665;
+  --ds-chat-accent-soft: #e4f7ee;
+  /* Selected conversation / active tab picks up the chat accent (green). */
+  --ds-conversation-active: #10ad76;
+  --ds-bubble-in: #f1f2f4;
+  --ds-bubble-out: #d8f5e5;
+  /* Quoted message block: soft green tint shared by composer bar and bubbles. */
+  --ds-chat-quote-bg: #eaf8f1;
+  --ds-chat-quote-border: #10ad76;
+  --ds-chat-quote-text: #4c6a5d;
+  --ds-chat-hover: #eef1f3;
+  --ds-chat-divider: #eef0f2;
+  --ds-chat-track: #d3d7dd;
+  --ds-composer-bg: #fbfbfb;
+  --ds-composer-border: #e3e5e8;
+  --ds-focus-ring: #10ad76;
+
+  /* Chat metrics (single source of truth for module widths/heights). */
+  --ds-nav-width-im: 88px;
+  --ds-nav-width-contacts: 88px;
+  --ds-nav-width-discovery: 88px;
+  --ds-nav-width-agent: 88px;
+  --ds-nav-width: 88px;
+  --ds-chat-list-width: 336px;
+  --ds-chat-info-width: 320px;
+  --ds-chat-header-height: 68px;
+  --ds-chat-message-gap: 14px;
+  --ds-chat-message-pad-x: 26px;
+  --ds-chat-message-pad-y: 22px;
+  --ds-bubble-radius: 10px;
+  --ds-composer-height: 146px;
+  --ds-contacts-category-width: 216px;
+  --ds-contacts-detail-width: 330px;
+  --ds-content-padding: 24px;
+  --ds-color-self-bubble: #d8f5e5;
+  --ds-color-peer-bubble: #f1f2f4;
+  --ds-font-size-body: 15px;
+  --ds-font-size-title: 20px;
+  --ds-font-size-meta: 12px;
+  --ds-shadow: 0 12px 40px rgba(15, 23, 42, 0.06);
+}
+
+[data-variant='im-v5'],
+[data-variant='contacts-v1'],
+[data-variant='discovery-v9'],
+[data-variant='profile-v7'],
+[data-variant='host-v7'],
+[data-variant='experience-v6'],
+[data-variant='agent-v13'],
+[data-variant='activity-v10'],
+[data-variant='schedule-v14'] {
+  --ds-titlebar-height: 40px;
+}
+
+[data-variant='im-v5'],
+[data-variant='contacts-v1'] {
+  --ds-content-padding: 0;
+}
+
+/* Medium desktop: slightly narrower chrome, chat keeps a usable measure. */
+@media (max-width: 1600px) {
+  :root {
+    --ds-contacts-category-width: 208px;
+    --ds-contacts-detail-width: 320px;
+  }
+}
+
+@media (max-width: 1440px) {
+  :root {
+    --ds-content-padding: 16px;
+    --ds-nav-width: 84px;
+    --ds-chat-list-width: 320px;
+    --ds-chat-message-pad-x: 24px;
+    --ds-contacts-category-width: 200px;
+    --ds-contacts-detail-width: 312px;
+  }
+}
+
+@media (max-width: 1280px) {
+  :root {
+    --ds-content-padding: 12px;
+    --ds-nav-width: 80px;
+    --ds-chat-list-width: 288px;
+    --ds-chat-header-height: 64px;
+    --ds-chat-message-pad-x: 22px;
+  }
+}
+
+@media (max-width: 1024px) {
+  :root {
+    --ds-nav-width: 72px;
+    --ds-chat-list-width: 280px;
+    --ds-chat-message-pad-x: 18px;
+  }
+}
+
+@media (max-width: 768px) {
+  :root {
+    --ds-nav-width: 64px;
+    --ds-chat-list-width: 100%;
+    --ds-chat-message-pad-x: 16px;
+    --ds-chat-header-height: 60px;
+  }
+}

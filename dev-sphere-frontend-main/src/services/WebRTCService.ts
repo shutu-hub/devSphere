@@ -1,15 +1,104 @@
-import { useCallStore, type CallType } from '../stores/callStore'
-import { useChatStore } from '../stores/chatStore'
-import { useUserStore } from '../stores/userStore'
-import wsService, { WSReqType } from './WebSocketService'
-import { callService, newClientMutationId } from './callService'
 import { shallowRef } from 'vue'
+import { getPlatform } from '../platform'
+import { useCallStore, type CallEndReason, type CallType } from '../stores/callStore'
+import { useSessionStore } from '../stores/sessionStore'
+import { useUiStore } from '../stores/uiStore'
+import { useUserStore } from '../stores/userStore'
+import callService, { CallApiError, describeCallError } from './callService'
+import wsService, { WSReqType, WSStatus } from './WebSocketService'
 
-// 兜底 STUN：启动后会由 GET /im/v1/calls/ice-servers 覆盖为 STUN + 临时 TURN 凭证
-const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
+/** Public STUN used until `GET /calls/ice-servers` answers (or when it fails). */
+const FALLBACK_ICE_SERVERS: RTCIceServer[] = [
     { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' }
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
 ]
+
+let iceConfiguration: RTCConfiguration = { iceServers: FALLBACK_ICE_SERVERS }
+let iceExpiresAt = 0
+let icePending: Promise<void> | null = null
+
+/**
+ * Pull STUN/TURN (temporary TURN credentials) once per TTL.
+ * Never blocks a call: on failure the public STUN list stays in place.
+ */
+export async function ensureIceServers(force = false): Promise<void> {
+    if (!force && Date.now() < iceExpiresAt) return
+    if (icePending) return icePending
+    icePending = (async () => {
+        try {
+            const config = await callService.iceServers()
+            const servers = (config?.iceServers ?? []).filter((item) => Boolean(item?.urls))
+            if (servers.length) {
+                iceConfiguration = { ...iceConfiguration, iceServers: servers as RTCIceServer[] }
+                const ttl = Math.max((config.ttlSeconds ?? 600) - 60, 30)
+                iceExpiresAt = Date.now() + ttl * 1000
+                return
+            }
+            iceExpiresAt = Date.now() + 60_000
+        } catch (error) {
+            console.warn('[WebRTC] ICE 配置拉取失败，降级公共 STUN', error)
+            iceExpiresAt = Date.now() + 60_000
+        } finally {
+            icePending = null
+        }
+    })()
+    return icePending
+}
+
+function notify(message: string, tone: 'info' | 'success' | 'error' = 'error'): void {
+    try {
+        useUiStore().pushToast(message, tone)
+    } catch {
+        console.warn('[WebRTC]', message)
+    }
+}
+
+/** Identity of the signed-in user, shared by web (localStorage) and desktop (session). */
+function resolveSelf(): { id: string; name: string; avatar: string } {
+    let id = ''
+    let name = ''
+    let avatar = ''
+
+    try {
+        const session = useSessionStore()
+        const user = session.snapshot.user
+        if (user) {
+            id = String(user.id ?? '')
+            name = user.displayName ?? ''
+            avatar = user.avatarUrl ?? ''
+        }
+    } catch {
+        // Pinia not ready — fall through to localStorage.
+    }
+
+    if (!id) {
+        try {
+            const userStore = useUserStore()
+            const info = userStore.userInfo as Record<string, unknown> | null
+            if (info) {
+                id = String(info.id ?? info.uid ?? '')
+                name = String(info.realName ?? info.username ?? '')
+                avatar = String(info.headUrl ?? info.avatar ?? '')
+            }
+        } catch {
+            // ignore
+        }
+    }
+
+    if (!id) {
+        try {
+            const raw = JSON.parse(localStorage.getItem('userInfo') || '{}') as Record<string, unknown>
+            id = String(raw.id ?? raw.uid ?? '')
+            name = String(raw.realName ?? raw.username ?? '')
+            avatar = String(raw.headUrl ?? raw.avatar ?? '')
+        } catch {
+            // ignore
+        }
+    }
+
+    return { id, name: name || 'Unknown', avatar: avatar || 'default' }
+}
 
 class WebRTCService {
     // 多对等连接支持: Map<用户ID, RTCPeerConnection>
@@ -27,122 +116,180 @@ class WebRTCService {
 
     private targetId: string = ''
 
-    // ICE 配置（含临时 TURN 凭证），到期前自动刷新
-    private rtcConfig: RTCConfiguration = { iceServers: DEFAULT_ICE_SERVERS }
-    private iceExpiresAt = 0
-
-    // 来电信令携带的 callId，接听/拒接时用于 HTTP 上报
-    private pendingCallId: string | null = null
-
     // 待处理的 offer 和 ICE 候选队列
     private pendingOffers: Map<string, RTCSessionDescriptionInit> = new Map()
     private candidateQueues: Map<string, RTCIceCandidateInit[]> = new Map()
 
+    /**
+     * Desktop (Electron) keeps a single authenticated WS connection in the main
+     * process, so signaling goes through the platform bridge. The web build still
+     * uses the legacy `WebSocketService` facade.
+     */
+    private readonly usePlatformRealtime: boolean
+
     constructor() {
-        wsService.registerRtcHandler(this.handleSignal.bind(this))
-    }
-
-    /**
-     * 拉取服务端下发的 ICE 配置并缓存。失败时保留公共 STUN，不阻断通话。
-     */
-    private async ensureIceServers() {
-        if (Date.now() < this.iceExpiresAt) return
-        try {
-            const config = await callService.iceServers()
-            if (config && config.iceServers && config.iceServers.length > 0) {
-                this.rtcConfig = { ...this.rtcConfig, iceServers: config.iceServers }
-                const ttl = config.ttlSeconds && config.ttlSeconds > 0 ? config.ttlSeconds : 600
-                // 提前 60s 过期，避免凭证临界失效
-                this.iceExpiresAt = Date.now() + Math.max(ttl - 60, 30) * 1000
-            } else {
-                this.iceExpiresAt = Date.now() + 60_000
-            }
-        } catch (e) {
-            console.warn('[WebRTC] 拉取 ICE 配置失败，降级为公共 STUN', e)
-            this.iceExpiresAt = Date.now() + 60_000
-        }
-    }
-
-    /**
-     * 服务端建会话：拿到 callId 供信令携带与结束上报。失败时降级为 WS 隐式建会话。
-     */
-    private async createServerCall(scope: 'P2P' | 'GROUP', targetId: string, type: CallType) {
-        const callStore = useCallStore()
-        try {
-            const call = await callService.create({
-                scope,
-                calleeUserId: scope === 'P2P' ? String(targetId) : undefined,
-                groupId: scope === 'GROUP' ? String(targetId) : undefined,
-                callType: type === 'video' ? 'VIDEO' : 'AUDIO',
-                clientMutationId: newClientMutationId()
+        const platform = getPlatform()
+        this.usePlatformRealtime = Boolean(platform.realtime)
+        if (platform.realtime) {
+            platform.realtime.onEvent((event) => {
+                if (event.kind === 'rtc') void this.handleSignal(event.raw)
             })
-            if (call && call.callId) {
-                callStore.setCurrentCallId(call.callId)
-                this.pendingCallId = call.callId
-            }
-        } catch (e) {
-            console.warn('[WebRTC] 创建通话会话失败，降级为 WS 隐式建会话', e)
+        } else {
+            wsService.registerRtcHandler(this.handleSignal.bind(this))
         }
     }
+
+    private isSignalingReady(): boolean {
+        if (this.usePlatformRealtime) return true
+        return wsService.status.value === WSStatus.OPEN
+    }
+
+    /* ---------------------------------------------------------------------
+     * Server session helpers
+     * ------------------------------------------------------------------- */
+
+    /** POST /calls — returns the server callId, or null when degraded to WS-only. */
+    private async createServerCall(type: CallType, mode: 'p2p' | 'group'): Promise<string | null> {
+        if (getPlatform().kind === 'fixture') return null
+        const callType = type === 'video' ? 'VIDEO' : 'AUDIO'
+        try {
+            const view = mode === 'p2p'
+                ? await callService.create({ scope: 'P2P', calleeUserId: this.targetId, callType })
+                : await callService.create({ scope: 'GROUP', groupId: this.targetId, callType })
+            const callId = view?.callId ? String(view.callId) : null
+            if (callId) useCallStore().setCurrentCallId(callId)
+            return callId
+        } catch (error) {
+            const code = error instanceof CallApiError ? error.code : ''
+            // Terminal rejections: do not fall back to WS-only.
+            if (
+                code === 'CALL_BUSY' ||
+                code === 'CALL_SELF_INVITE' ||
+                code === 'CALL_PARTICIPANT_LIMIT' ||
+                code === 'CALL_DISABLED' ||
+                code === 'CALL_ACCESS_DENIED'
+            ) {
+                throw error
+            }
+            console.warn('[WebRTC] 创建通话会话失败，降级为仅信令', error)
+            return null
+        }
+    }
+
+    /** Calibrate the local end reason from the authoritative CallView. */
+    private async refreshEndReason(callId: string | null): Promise<void> {
+        if (!callId || getPlatform().kind === 'fixture') return
+        try {
+            const view = await callService.detail(callId)
+            if (view?.endReason) useCallStore().setEndReason(view.endReason)
+        } catch {
+            // Detail is best-effort; WS signaling already drove the UI.
+        }
+    }
+
+    /**
+     * Reconnect safety net (doc §6.3): if the server already ended the session,
+     * drop the local call UI instead of showing a zombie "connected" call.
+     */
+    async syncCallState(): Promise<void> {
+        const callStore = useCallStore()
+        const callId = callStore.currentCallId
+        if (!callId) return
+        if (callStore.callState !== 'calling' && callStore.callState !== 'connected' && callStore.callState !== 'incoming') {
+            return
+        }
+        try {
+            const view = await callService.detail(callId)
+            if (view?.status === 'ENDED') {
+                callStore.setEndReason(view.endReason ?? 'LOST')
+                this.cleanup()
+                callStore.endCall()
+            }
+        } catch {
+            // Offline or session gone — keep local state until the next signal.
+        }
+    }
+
+    private abortCall(message: string): void {
+        notify(message)
+        this.cleanup()
+        useCallStore().reset()
+    }
+
+    /* ---------------------------------------------------------------------
+     * Calling flows
+     * ------------------------------------------------------------------- */
 
     // 发起通话
     async startCall(targetId: string, targetUserInfo: any, type: CallType = 'audio', mode: 'p2p' | 'group' = 'p2p') {
         const callStore = useCallStore()
-        const chatStore = useChatStore()
 
         if (callStore.callState !== 'idle') {
-            console.warn('[WebRTC] Call already in progress')
+            notify('当前已有通话进行中', 'info')
             return
         }
 
-        if (wsService.status.value !== 1) {
-            wsService.ensureConnected()
-            alert('网络连接未就绪，正在尝试重连，请稍后再试')
+        const selfId = resolveSelf().id
+        if (mode === 'p2p' && String(targetId) === selfId) {
+            notify('不能呼叫自己')
+            return
+        }
+
+        if (!this.isSignalingReady()) {
+            if (!this.usePlatformRealtime) wsService.ensureConnected()
+            notify('网络连接未就绪，请稍后再试')
             return
         }
 
         this.targetId = targetId
         callStore.startCall(targetUserInfo, type, mode)
+        callStore.setCallTimeoutHandler(() => {
+            void this.cancelOnRingTimeout()
+        })
+
+        try {
+            await ensureIceServers()
+            await this.createServerCall(type, mode)
+        } catch (error) {
+            this.abortCall(describeCallError(error))
+            return
+        }
 
         if (mode === 'p2p') {
-            // P2P 模式：先建服务端会话（幂等），再由信令携带 callId 协商
-            await this.initLocalMedia()
-            await this.ensureIceServers()
-            await this.createServerCall('P2P', targetId, type)
-
-            await this.createPeerConnection(targetId)
-
-            const pc = this.peerConnections.get(targetId)
-            if (pc) {
-                const offer = await pc.createOffer()
-                await pc.setLocalDescription(offer)
-                this.sendSignal('offer', offer, targetId)
-            }
-        } else {
-            // 群聊模式
-            console.log('[WebRTC] 发送群聊通话邀请')
-            await this.ensureIceServers()
-            await this.createServerCall('GROUP', targetId, type)
-
-            const content = JSON.stringify({
-                type: 'GROUP_CALL_INVITE',
-                callType: type,
-                groupId: targetId,
-                groupName: targetUserInfo.name
-            })
-
-            chatStore.sendCallMessage(targetId, content, 7, 'group')
-
-            await this.initLocalMedia()
-            callStore.connectCall()
-
-            const userStore = useUserStore()
-            callStore.activeGroupCall = {
-                groupId: targetId,
-                hostId: String(userStore.userInfo?.id),
-                callType: type
-            }
+            await this.startP2POffer(targetId)
+            return
         }
+
+        // 群聊模式：主叫先建会话，再逐个邀请（由 UI 调 inviteUsers）
+        try {
+            await this.initLocalMedia()
+        } catch (error) {
+            this.abortCall(describeCallError(error))
+            return
+        }
+        callStore.connectCall()
+
+        callStore.activeGroupCall = {
+            groupId: targetId,
+            hostId: resolveSelf().id,
+            callType: type
+        }
+    }
+
+    private async startP2POffer(targetId: string): Promise<void> {
+        try {
+            await this.initLocalMedia()
+        } catch {
+            this.abortCall('无法访问摄像头/麦克风')
+            return
+        }
+
+        await this.createPeerConnection(targetId)
+        const pc = this.peerConnections.get(targetId)
+        if (!pc) return
+        const offer = await pc.createOffer()
+        await pc.setLocalDescription(offer)
+        this.sendSignal('offer', offer, targetId)
     }
 
     // 邀请用户加入通话(群聊模式)
@@ -151,17 +298,17 @@ class WebRTCService {
         if (callStore.callMode !== 'group') return
 
         for (const user of users) {
-            if (this.peerConnections.has(user.id)) continue
+            const userId = String(user.id)
+            if (!userId || this.peerConnections.has(userId)) continue
 
-            callStore.addParticipant(user)
+            callStore.addParticipant({ ...user, id: userId })
 
-            await this.createPeerConnection(user.id)
-
-            const pc = this.peerConnections.get(user.id)
+            await this.createPeerConnection(userId)
+            const pc = this.peerConnections.get(userId)
             if (pc) {
                 const offer = await pc.createOffer()
                 await pc.setLocalDescription(offer)
-                this.sendSignal('offer', offer, user.id)
+                this.sendSignal('offer', offer, userId)
             }
         }
     }
@@ -171,18 +318,32 @@ class WebRTCService {
         const callStore = useCallStore()
 
         if (callStore.callState !== 'idle') {
-            console.warn('[WebRTC] 已在通话中,无法加入')
+            notify('当前已有通话进行中', 'info')
             return
         }
 
-        console.log('[WebRTC] 加入群聊通话:', { groupId, hostId, callType })
+        if (!this.isSignalingReady()) {
+            if (!this.usePlatformRealtime) wsService.ensureConnected()
+            notify('网络连接未就绪，请稍后再试')
+            return
+        }
 
         this.targetId = groupId
         callStore.joinGroupCall(groupId, hostId, callType)
+        callStore.setCallTimeoutHandler(() => {
+            void this.cancelOnRingTimeout()
+        })
 
-        await this.initLocalMedia()
+        await ensureIceServers()
+
+        try {
+            await this.initLocalMedia()
+        } catch {
+            this.abortCall('无法访问摄像头/麦克风')
+            return
+        }
+
         await this.createPeerConnection(hostId)
-
         const pc = this.peerConnections.get(hostId)
         if (pc) {
             const offer = await pc.createOffer()
@@ -193,41 +354,11 @@ class WebRTCService {
         callStore.connectCall()
     }
 
-    // 发送加入群聊信令
-    private sendGroupJoinSignal(type: string, payload: any, targetId: string, groupId: string) {
-        const callStore = useCallStore()
-        const userStr = localStorage.getItem('userInfo')
-        let rawUserInfo: any = {}
-        try { rawUserInfo = JSON.parse(userStr || '{}') } catch (e) { }
-
-        const senderUserInfo = {
-            id: rawUserInfo.id || rawUserInfo.uid,
-            name: rawUserInfo.realName || rawUserInfo.username || 'Unknown',
-            avatar: rawUserInfo.headUrl || rawUserInfo.avatar || 'default',
-            callType: callStore.callType,
-            callMode: 'group',
-            groupId: groupId,
-            action: 'JOIN_GROUP_CALL'
-        }
-
-        wsService.send({
-            type: WSReqType.RTC_SIGNAL,
-            userId: targetId,
-            data: JSON.stringify({
-                type,
-                payload,
-                callId: callStore.currentCallId || undefined,
-                senderId: senderUserInfo.id,
-                senderUserInfo
-            })
-        })
-    }
-
     // 处理来电
     async handleIncomingCall(senderId: string, senderUserInfo: any, offer: RTCSessionDescriptionInit, mode: 'p2p' | 'group' = 'p2p') {
         const callStore = useCallStore()
 
-        if (callStore.callState !== 'idle') {
+        if (callStore.callState !== 'idle' && callStore.callState !== 'ended') {
             this.sendSignal('busy', null, senderId)
             return
         }
@@ -236,7 +367,11 @@ class WebRTCService {
         const type: CallType = senderUserInfo.callType || 'audio'
 
         callStore.incomingCall(senderUserInfo, type, mode)
+        callStore.setCallTimeoutHandler(() => {
+            void this.cancelOnRingTimeout()
+        })
         this.pendingOffers.set(senderId, offer)
+        void ensureIceServers()
     }
 
     // 接听通话
@@ -253,108 +388,154 @@ class WebRTCService {
 
         const offer = this.pendingOffers.get(targetId)
         if (!offer) {
-            console.error('[WebRTC] No pending offer to accept from', targetId)
+            this.abortCall('通话已结束')
             return
         }
 
-        const incomingCallId = callStore.currentCallId || this.pendingCallId
-        if (incomingCallId) {
+        const callId = callStore.currentCallId
+        if (callId) {
             try {
-                await callService.accept(incomingCallId)
-                callStore.setCurrentCallId(incomingCallId)
-            } catch (e) {
-                console.warn('[WebRTC] 接听状态上报失败', e)
+                await callService.accept(callId)
+            } catch (error) {
+                const code = error instanceof CallApiError ? error.code : ''
+                if (code === 'CALL_NOT_FOUND' || code === 'CALL_ACCESS_DENIED') {
+                    this.abortCall(describeCallError(error))
+                    return
+                }
+                // Server also flips RINGING -> ACTIVE on the signaling `answer`.
+                console.warn('[WebRTC] accept 上报失败，继续以信令接听', error)
             }
         }
 
-        await this.ensureIceServers()
-        await this.initLocalMedia()
+        try {
+            await this.initLocalMedia()
+        } catch {
+            this.abortCall('无法访问摄像头/麦克风')
+            return
+        }
+
+        await ensureIceServers()
         await this.createPeerConnection(targetId)
         const pc = this.peerConnections.get(targetId)
 
-        if (pc) {
-            await pc.setRemoteDescription(new RTCSessionDescription(offer))
-            this.pendingOffers.delete(targetId)
-
-            // 处理队列中的 ICE 候选
-            const queue = this.candidateQueues.get(targetId) || []
-            while (queue.length > 0) {
-                const candidate = queue.shift()
-                if (candidate) {
-                    await pc.addIceCandidate(new RTCIceCandidate(candidate))
-                }
-            }
-
-            const answer = await pc.createAnswer()
-            await pc.setLocalDescription(answer)
-            this.sendSignal('answer', answer, targetId)
-
-            callStore.connectCall()
+        if (!pc) {
+            this.abortCall('通话连接创建失败')
+            return
         }
+
+        await pc.setRemoteDescription(new RTCSessionDescription(offer))
+        this.pendingOffers.delete(targetId)
+
+        // 处理队列中的 ICE 候选
+        const queue = this.candidateQueues.get(targetId) || []
+        while (queue.length > 0) {
+            const candidate = queue.shift()
+            if (candidate) {
+                await pc.addIceCandidate(new RTCIceCandidate(candidate))
+            }
+        }
+
+        const answer = await pc.createAnswer()
+        await pc.setLocalDescription(answer)
+        this.sendSignal('answer', answer, targetId)
+
+        callStore.connectCall()
     }
 
     // 拒绝通话
-    rejectCall() {
+    async rejectCall() {
         const callStore = useCallStore()
-        const callId = callStore.currentCallId || this.pendingCallId
-        if (callId) {
-            callService.reject(callId).catch((e) => console.warn('[WebRTC] 拒接状态上报失败', e))
-        }
+        const callId = callStore.currentCallId
+        const targetId = this.targetId
 
-        // 立即更新 UI 状态
+        callStore.setEndReason('REJECTED')
         callStore.reset()
 
-        // 异步处理网络通知和清理
-        setTimeout(() => {
-            this.sendSignal('reject', null, this.targetId)
-            this.cleanup()
-        }, 0)
+        this.sendSignal('reject', null, targetId)
+        if (callId) {
+            try {
+                await callService.reject(callId)
+            } catch (error) {
+                console.warn('[WebRTC] 拒接上报失败', error)
+            }
+        }
+        this.cleanup()
     }
 
     // 挂断通话
-    hangup() {
+    async hangup() {
         const callStore = useCallStore()
-
         const callId = callStore.currentCallId
-        if (callId) {
-            callService.hangup(callId)
-                .then((view) => callStore.setEndReason(view?.endReason || null))
-                .catch((e) => console.warn('[WebRTC] 挂断状态上报失败', e))
-        }
+        const peers = Array.from(this.peerConnections.keys())
+        const reason: CallEndReason =
+            callStore.callState === 'connected'
+                ? 'COMPLETED'
+                : callStore.callState === 'incoming'
+                    ? 'REJECTED'
+                    : 'CANCELLED'
 
-        // 立即更新 UI 状态
+        callStore.setEndReason(reason)
         callStore.endCall()
 
-        // 异步处理清理工作
-        setTimeout(() => {
-            this.peerConnections.forEach((_, peerId) => {
-                this.sendSignal('hangup', null, peerId)
-            })
-            this.cleanup()
-        }, 0)
+        peers.forEach((peerId) => this.sendSignal('hangup', null, peerId))
+
+        if (callId) {
+            try {
+                await callService.hangup(callId)
+            } catch (error) {
+                console.warn('[WebRTC] 挂断上报失败', error)
+            }
+        }
+
+        this.cleanup()
+    }
+
+    /** Ringing timed out locally: cancel the server session and tear down. */
+    private async cancelOnRingTimeout(): Promise<void> {
+        const callStore = useCallStore()
+        const state = callStore.callState
+        if (state !== 'calling' && state !== 'incoming') return
+
+        const callId = callStore.currentCallId
+        const peers = Array.from(this.peerConnections.keys())
+
+        callStore.setEndReason('MISSED')
+        // Caller cancels the ringing offer; a callee only drops local UI.
+        if (state === 'calling') {
+            peers.forEach((peerId) => this.sendSignal('hangup', null, peerId))
+        }
+        if (callId) {
+            try {
+                await callService.hangup(callId)
+            } catch {
+                // Server timers mark it MISSED anyway.
+            }
+        }
+
+        this.cleanup()
+        callStore.endCall()
     }
 
     // 处理信令消息
     async handleSignal(data: any) {
         const callStore = useCallStore()
-        const { type, payload, senderId, senderUserInfo, callId } = data
+        if (!data || typeof data !== 'object') return
 
-        // 服务端会在转发报文中注入 callId，接听/拒接时用它上报 HTTP
-        if (callId) {
-            this.pendingCallId = String(callId)
-            if (!callStore.currentCallId) {
-                callStore.setCurrentCallId(String(callId))
-            }
+        const { type, payload, senderId, senderUserInfo } = data
+        const callId = data.callId != null ? String(data.callId) : ''
+        if (callId && !callStore.currentCallId) {
+            callStore.setCurrentCallId(callId)
         }
 
         switch (type) {
-            case 'offer':
-                // 处理加入群聊请求
-                if (senderUserInfo.action === 'JOIN_GROUP_CALL') {
-                    console.log('[WebRTC] 收到成员加入群聊请求:', senderId)
+            case 'offer': {
+                const joinAction = senderUserInfo?.action === 'JOIN_GROUP_CALL'
 
+                if (joinAction) {
+                    console.log('[WebRTC] 收到成员加入群聊请求:', senderId)
                     callStore.addParticipant(senderUserInfo, 'connecting')
 
+                    await ensureIceServers()
                     await this.createPeerConnection(senderId)
                     const pc = this.peerConnections.get(senderId)
 
@@ -372,9 +553,9 @@ class WebRTCService {
                 // 群聊中的新成员
                 if (callStore.callState === 'connected' && callStore.callMode === 'group') {
                     console.log('[WebRTC] Received offer from new peer in group call:', senderId)
-
                     callStore.addParticipant(senderUserInfo, 'connected')
 
+                    await ensureIceServers()
                     await this.createPeerConnection(senderId)
                     const pc = this.peerConnections.get(senderId)
                     if (pc) {
@@ -383,15 +564,14 @@ class WebRTCService {
                         await pc.setLocalDescription(answer)
                         this.sendSignal('answer', answer, senderId)
                     }
-                } else {
+                } else if (senderId && senderUserInfo) {
                     // 普通来电
-                    if (senderId && senderUserInfo) {
-                        await this.handleIncomingCall(senderId, senderUserInfo, payload, senderUserInfo.callMode || 'p2p')
-                    }
+                    await this.handleIncomingCall(senderId, senderUserInfo, payload, senderUserInfo.callMode || 'p2p')
                 }
-                break;
+                break
+            }
 
-            case 'answer':
+            case 'answer': {
                 const pc = this.peerConnections.get(senderId)
                 if (pc) {
                     await pc.setRemoteDescription(new RTCSessionDescription(payload))
@@ -401,6 +581,7 @@ class WebRTCService {
                     callStore.updateParticipantStatus(senderId, 'connected')
                 }
                 break
+            }
 
             case 'candidate':
                 if (payload) {
@@ -419,12 +600,15 @@ class WebRTCService {
 
             case 'hangup':
                 if (callStore.callMode === 'p2p') {
+                    callStore.setEndReason(callStore.callState === 'connected' ? 'COMPLETED' : 'CANCELLED')
                     this.cleanup()
                     callStore.endCall()
+                    void this.refreshEndReason(callId)
                 } else {
                     this.closePeerConnection(senderId)
                     callStore.removeParticipant(senderId)
                     if (this.peerConnections.size === 0) {
+                        callStore.setEndReason('COMPLETED')
                         this.cleanup()
                         callStore.endCall()
                     }
@@ -434,21 +618,23 @@ class WebRTCService {
             case 'busy':
             case 'reject':
                 if (callStore.callMode === 'p2p') {
-                    alert('对方忙或拒绝')
+                    callStore.setEndReason(type === 'busy' ? 'BUSY' : 'REJECTED')
+                    notify(type === 'busy' ? '对方忙线' : '对方已拒绝')
                     this.cleanup()
-                    callStore.reset()
+                    callStore.endCall()
+                    void this.refreshEndReason(callId)
                 } else {
                     callStore.removeParticipant(senderId)
                 }
                 break
 
-            case 'new_member':
+            case 'new_member': {
                 // 收到新成员加入通知
                 const { newMemberId, newMemberInfo } = data
                 console.log('[WebRTC] 收到新成员通知,建立连接:', newMemberId)
-
                 callStore.addParticipant(newMemberInfo, 'connecting')
 
+                await ensureIceServers()
                 await this.createPeerConnection(newMemberId)
                 const newPc = this.peerConnections.get(newMemberId)
                 if (newPc) {
@@ -456,6 +642,10 @@ class WebRTCService {
                     await newPc.setLocalDescription(offer)
                     this.sendSignal('offer', offer, newMemberId)
                 }
+                break
+            }
+
+            default:
                 break
         }
     }
@@ -465,27 +655,34 @@ class WebRTCService {
         const callStore = useCallStore()
         if (this.localMediaStream) return
 
-        const constraints = {
-            audio: true,
-            video: callStore.callType === 'video' ? {
-                facingMode: 'user',
-                width: { ideal: 640 },
-                height: { ideal: 480 }
-            } : false
+        const wantsVideo = callStore.callType === 'video'
+        const baseAudio: MediaTrackConstraints = {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true
+        }
+        const videoConstraints: MediaTrackConstraints = {
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            frameRate: { ideal: 30, max: 30 }
         }
 
+        let stream: MediaStream
         try {
-            this.localMediaStream = await navigator.mediaDevices.getUserMedia(constraints)
-            this.localStream.value = this.localMediaStream
-
-            if (callStore.callType === 'video') {
-                callStore.isCameraOn = true
-            }
-            this.updateMediaState()
-        } catch (err: any) {
-            console.error('Failed to get user media', err)
-            throw err
+            stream = await navigator.mediaDevices.getUserMedia({
+                audio: baseAudio,
+                video: wantsVideo ? videoConstraints : false
+            })
+        } catch (error) {
+            // Desktop cameras are usually external: `facingMode` constraints fail there.
+            if (!wantsVideo) throw error
+            stream = await navigator.mediaDevices.getUserMedia({ audio: baseAudio, video: true })
         }
+
+        this.localMediaStream = stream
+        this.localStream.value = stream
+        if (wantsVideo) callStore.isCameraOn = true
+        this.updateMediaState()
     }
 
     // 创建对等连接
@@ -493,36 +690,52 @@ class WebRTCService {
         if (this.peerConnections.has(targetId)) return
 
         console.log('[WebRTC] Creating PC for', targetId)
-        const pc = new RTCPeerConnection(this.rtcConfig)
+        const pc = new RTCPeerConnection(iceConfiguration)
 
         // 添加本地轨道
         if (this.localMediaStream) {
             this.localMediaStream.getTracks().forEach(track => {
                 pc.addTrack(track, this.localMediaStream!)
             })
+        } else {
+            // 受叫方在接听前就可能收到 offer：先占位一个 recvonly 轨，避免 SDP 无媒体行
+            if (useCallStore().callType === 'video') {
+                pc.addTransceiver('video', { direction: 'recvonly' })
+            }
+            pc.addTransceiver('audio', { direction: 'recvonly' })
         }
 
         // ICE 候选处理
         pc.onicecandidate = (event) => {
             if (event.candidate) {
-                this.sendSignal('candidate', event.candidate, targetId)
+                this.sendSignal('candidate', event.candidate.toJSON(), targetId)
             }
         }
 
         // 连接状态监听
         pc.onconnectionstatechange = () => {
             console.log(`[WebRTC] Connection state with ${targetId}:`, pc.connectionState)
+            this.connectionState.value = pc.connectionState
+            if (pc.connectionState === 'failed') {
+                const callStore = useCallStore()
+                callStore.setEndReason('LOST')
+                notify('通话连接中断')
+                this.cleanup()
+                callStore.endCall()
+            }
         }
 
         // 远程轨道处理
         pc.ontrack = (event) => {
-            console.log(`[WebRTC] Received remote track from ${targetId}`, event.streams[0])
+            const remote = event.streams[0]
+            console.log(`[WebRTC] Received remote track from ${targetId}`, remote)
+            if (!remote) return
             const newMap = new Map(this.remoteStreams.value)
-            newMap.set(targetId, event.streams[0])
+            newMap.set(targetId, remote)
             this.remoteStreams.value = newMap
 
             if (!this.remoteStream.value) {
-                this.remoteStream.value = event.streams[0] || null
+                this.remoteStream.value = remote
             }
         }
 
@@ -554,14 +767,11 @@ class WebRTCService {
             if (participantId !== newMemberId && participant.status === 'connected') {
                 console.log(`[WebRTC] 通知 ${participantId} 与新成员 ${newMemberId} 建立连接`)
 
-                wsService.send({
-                    type: WSReqType.RTC_SIGNAL,
-                    userId: participantId,
-                    data: JSON.stringify({
-                        type: 'new_member',
-                        newMemberId: newMemberId,
-                        newMemberInfo: newMemberInfo
-                    })
+                this.sendFrame(participantId, {
+                    type: 'new_member',
+                    callId: callStore.currentCallId ?? undefined,
+                    newMemberId,
+                    newMemberInfo
                 })
             }
         })
@@ -570,30 +780,61 @@ class WebRTCService {
     // 发送信令
     private sendSignal(type: string, payload: any, targetId: string) {
         const callStore = useCallStore()
+        const self = resolveSelf()
 
-        const userStr = localStorage.getItem('userInfo')
-        let rawUserInfo: any = {}
-        try { rawUserInfo = JSON.parse(userStr || '{}') } catch (e) { }
+        this.sendFrame(targetId, {
+            type,
+            payload,
+            callId: callStore.currentCallId ?? undefined,
+            senderId: self.id,
+            senderUserInfo: {
+                id: self.id,
+                name: self.name,
+                avatar: self.avatar,
+                callType: callStore.callType,
+                callMode: callStore.callMode,
+                groupId: callStore.callMode === 'group' ? this.targetId : undefined
+            }
+        })
+    }
 
-        const senderUserInfo = {
-            id: rawUserInfo.id || rawUserInfo.uid,
-            name: rawUserInfo.realName || rawUserInfo.username || 'Unknown',
-            avatar: rawUserInfo.headUrl || rawUserInfo.avatar || 'default',
-            callType: callStore.callType,
-            callMode: callStore.callMode,
-            groupId: callStore.callMode === 'group' ? this.targetId : undefined
+    // 发送加入群聊信令
+    private sendGroupJoinSignal(type: string, payload: any, targetId: string, groupId: string) {
+        const callStore = useCallStore()
+        const self = resolveSelf()
+
+        this.sendFrame(targetId, {
+            type,
+            payload,
+            callId: callStore.currentCallId ?? undefined,
+            senderId: self.id,
+            senderUserInfo: {
+                id: self.id,
+                name: self.name,
+                avatar: self.avatar,
+                callType: callStore.callType,
+                callMode: 'group',
+                groupId,
+                action: 'JOIN_GROUP_CALL'
+            }
+        })
+    }
+
+    /** Frame is a JSON string in `data` (legacy WS type=10 contract). */
+    private sendFrame(targetId: string, frame: Record<string, unknown>): void {
+        const data = JSON.stringify(frame)
+        if (this.usePlatformRealtime) {
+            const realtime = getPlatform().realtime
+            if (!realtime) return
+            void realtime.sendRtc({ targetId, data }).catch((error: unknown) => {
+                console.warn('[WebRTC] 信令发送失败', error)
+            })
+            return
         }
-
         wsService.send({
             type: WSReqType.RTC_SIGNAL,
             userId: targetId,
-            data: JSON.stringify({
-                type,
-                payload,
-                callId: callStore.currentCallId || undefined,
-                senderId: senderUserInfo.id,
-                senderUserInfo
-            })
+            data
         })
     }
 
@@ -620,37 +861,64 @@ class WebRTCService {
         this.updateMediaState()
     }
 
-    // 切换前后摄像头
+    // 切换前后摄像头（桌面多为外接摄像头，失败时静默保留原视频轨）
     async switchCamera() {
         const callStore = useCallStore()
         if (callStore.callType !== 'video' || !this.localMediaStream) return
 
-        this.localMediaStream.getVideoTracks().forEach(t => t.stop())
         callStore.isFrontCamera = !callStore.isFrontCamera
 
         try {
-            const newStream = await navigator.mediaDevices.getUserMedia({
-                audio: true,
-                video: { facingMode: callStore.isFrontCamera ? 'user' : 'environment' }
+            const devices = await navigator.mediaDevices.enumerateDevices()
+            const cameras = devices.filter((device) => device.kind === 'videoinput')
+            if (cameras.length < 2) {
+                notify('仅检测到一个摄像头', 'info')
+                return
+            }
+
+            const currentId = this.localMediaStream.getVideoTracks()[0]?.getSettings().deviceId
+            const index = cameras.findIndex((device) => device.deviceId === currentId)
+            const next = cameras[(index + 1 + cameras.length) % cameras.length]
+
+            const videoStream = await navigator.mediaDevices.getUserMedia({
+                video: { deviceId: { exact: next!.deviceId } }
+            })
+            const videoTrack = videoStream.getVideoTracks()[0]
+            if (!videoTrack) return
+
+            const oldTracks = this.localMediaStream.getVideoTracks()
+            this.localMediaStream.addTrack(videoTrack)
+            oldTracks.forEach((track) => {
+                this.localMediaStream?.removeTrack(track)
+                track.stop()
             })
 
-            const videoTrack = newStream.getVideoTracks()[0]
-            this.localMediaStream = newStream
-            this.localStream.value = newStream
+            const merged = new MediaStream(this.localMediaStream.getTracks())
+            this.localStream.value = merged
 
             // 替换所有连接中的视频轨道
             this.peerConnections.forEach(pc => {
                 const sender = pc.getSenders().find(s => s.track?.kind === 'video')
-                if (sender && videoTrack) sender.replaceTrack(videoTrack)
+                if (sender) void sender.replaceTrack(videoTrack)
             })
 
             this.updateMediaState()
         } catch (e) {
-            console.error('Switch camera failed', e)
+            console.warn('Switch camera failed', e)
         }
     }
 
-    public connectionState = shallowRef<string>('connected')
+    public connectionState = shallowRef<string>('new')
+
+    /** Drop media + call UI without signaling (logout / session switch). */
+    forceReset(): void {
+        try {
+            useCallStore().reset()
+        } catch {
+            // Pinia already disposed.
+        }
+        this.cleanup()
+    }
 
     // 清理资源
     private cleanup() {
@@ -666,7 +934,7 @@ class WebRTCService {
         this.localStream.value = null
         this.pendingOffers.clear()
         this.candidateQueues.clear()
-        this.pendingCallId = null
+        this.connectionState.value = 'closed'
     }
 }
 

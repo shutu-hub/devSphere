@@ -16,6 +16,6 @@ export const userService = {
      * PUT /auth/user
      */
     async updateUserInfo(dto: UserUpdateDTO): Promise<void> {
-        return request.put('/devSphere/auth/user', dto)
+        return request.put('/auth/user', dto)
     }
 }

@@ -1,0 +1,27 @@
+.desktop-shell[data-variant='discovery-v9'] .shell-content,
+.desktop-shell[data-variant='profile-v7'] .shell-content,
+.desktop-shell[data-variant='host-v7'] .shell-content,
+.desktop-shell[data-variant='experience-v6'] .shell-content {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  padding: 16px 20px 20px;
+}
+
+.desktop-shell[data-variant='discovery-v9'] .shell-content > *,
+.desktop-shell[data-variant='profile-v7'] .shell-content > *,
+.desktop-shell[data-variant='host-v7'] .shell-content > *,
+.desktop-shell[data-variant='experience-v6'] .shell-content > * {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+@media (max-width: 1440px) {
+  .desktop-shell[data-variant='discovery-v9'] .shell-content,
+  .desktop-shell[data-variant='profile-v7'] .shell-content,
+  .desktop-shell[data-variant='host-v7'] .shell-content,
+  .desktop-shell[data-variant='experience-v6'] .shell-content {
+    padding: 12px 14px;
+  }
+}

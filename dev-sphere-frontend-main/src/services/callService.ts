@@ -1,122 +1,250 @@
 import axios from 'axios'
-import config from '../utils/config'
+import type {
+  CallEndReasonCode,
+  CallHistoryPageDto,
+  CallIceServersDto,
+  CallScopeCode,
+  CallTypeCode,
+  CallViewDto
+} from '../../shared/contracts'
+import { getPlatform } from '../platform'
 import { useUserStore } from '../stores/userStore'
+import config from '../utils/config'
 
 /**
- * /im/v1 通话接口不走旧 request 封装：
- * 旧封装要求响应体为 { code: 200, data }，而 im 层接口直接返回业务对象。
+ * Call HTTP API (see devSphere-im/docs/im/call-frontend-integration.md).
+ *
+ * `/im/v1/**` returns bare business objects (no `{ code, msg, data }` envelope),
+ * so the legacy `utils/request.ts` interceptor cannot be reused.
+ *
+ * Transport:
+ * - Electron: routed through the main process (`platform.api.invoke`) because the
+ *   packaged renderer is served from file:// and has no relative `/api` origin.
+ * - Web / Fixture preview: a dedicated axios instance against `/api/im/v1`.
  */
-const imHttp = axios.create({
-  baseURL: config.API_ABSOLUTE_URL,
-  timeout: 10000,
-  headers: { 'Content-Type': 'application/json;charset=utf-8' }
-})
+// Gateway mount for the local stack: `/im/v1` 404s, `/devSphere/im/v1` responds.
+// Override with VITE_CALL_HTTP_PREFIX when the gateway routes `/im/v1` directly.
+const CALL_HTTP_PREFIX =
+  (import.meta.env.VITE_CALL_HTTP_PREFIX as string | undefined) || '/devSphere/im/v1'
 
-imHttp.interceptors.request.use((cfg) => {
-  const userStore = useUserStore()
-  if (userStore.token) {
-    cfg.headers['Authorization'] = userStore.token
-    cfg.headers['access_token'] = userStore.token
+export class CallApiError extends Error {
+  readonly code: string
+  readonly status?: number
+  readonly retryable: boolean
+
+  constructor(
+    code: string,
+    message: string,
+    options: { status?: number; retryable?: boolean } = {}
+  ) {
+    super(message)
+    this.name = 'CallApiError'
+    this.code = code
+    this.status = options.status
+    this.retryable = options.retryable ?? false
   }
-  return cfg
-})
-
-export interface IceServerConfig {
-  iceServers: RTCIceServer[]
-  ttlSeconds: number
 }
 
-export interface CallParticipantView {
-  userId: string
-  role: string
-  state: string
-  joinedAt?: string
-  leftAt?: string
-}
-
-export interface CallView {
-  callId: string
-  scope: string
-  roomId: string
-  groupId?: string
-  callType: string
-  status: 'RINGING' | 'ACTIVE' | 'ENDED'
-  endReason?: string
-  initiatorUserId: string
+export interface CreateCallInput {
+  scope: CallScopeCode
+  /** P2P only. */
   calleeUserId?: string
-  durationSeconds?: number
-  startedAt: string
-  answeredAt?: string
-  endedAt?: string
-  participants: CallParticipantView[]
-}
-
-export interface CreateCallRequest {
-  scope: 'P2P' | 'GROUP'
-  calleeUserId?: string
+  /** GROUP only — equals the IM room id. */
   groupId?: string
-  callType: 'AUDIO' | 'VIDEO'
+  callType: CallTypeCode
+  /** Same value replays the same callId (idempotent retry). */
   clientMutationId?: string
 }
 
-export interface CallHistoryPage {
-  items: CallView[]
-  nextCursor: string | null
-  hasMore: boolean
-  upperBound: string | null
+const http = axios.create({
+  baseURL: config.API_ABSOLUTE_URL,
+  timeout: 10_000,
+  headers: { 'Content-Type': 'application/json;charset=utf-8' }
+})
+
+http.interceptors.request.use((request) => {
+  const token = useUserStore().token
+  if (token) {
+    request.headers['Authorization'] = token
+    request.headers['access_token'] = token
+  }
+  return request
+})
+
+http.interceptors.response.use(
+  (response) => response.data,
+  (error) => {
+    const status = error?.response?.status as number | undefined
+    const body = error?.response?.data as
+      | { code?: unknown; message?: unknown; msg?: unknown; retryable?: unknown }
+      | undefined
+    const code = typeof body?.code === 'string' ? body.code : 'NETWORK_ERROR'
+    const message =
+      typeof body?.message === 'string'
+        ? body.message
+        : typeof body?.msg === 'string'
+          ? body.msg
+          : error?.message || '网络异常'
+    return Promise.reject(
+      new CallApiError(code, message, {
+        status,
+        retryable: Boolean(body?.retryable) || status == null || status >= 500
+      })
+    )
+  }
+)
+
+function useMainProcess(): boolean {
+  const platform = getPlatform()
+  return platform.kind === 'electron' && typeof platform.api?.invoke === 'function'
+}
+
+type CallOperation =
+  | 'calls.iceServers'
+  | 'calls.create'
+  | 'calls.detail'
+  | 'calls.accept'
+  | 'calls.reject'
+  | 'calls.hangup'
+  | 'calls.history'
+
+async function invokeOperation(
+  operation: CallOperation,
+  input: Record<string, unknown>
+): Promise<unknown> {
+  const platform = getPlatform()
+  const invoke = platform.api.invoke as unknown as (
+    operation: CallOperation,
+    input: Record<string, unknown>
+  ) => Promise<unknown>
+  try {
+    return await invoke(operation, input)
+  } catch (error) {
+    const err = error as { code?: string; message?: string; status?: number; retryable?: boolean }
+    throw new CallApiError(err?.code || 'CALL_REQUEST_FAILED', err?.message || '通话请求失败', {
+      status: err?.status,
+      retryable: err?.retryable ?? true
+    })
+  }
+}
+
+async function request<T>(
+  method: 'GET' | 'POST',
+  path: string,
+  options: {
+    operation: CallOperation
+    input?: Record<string, unknown>
+    params?: Record<string, unknown>
+    body?: unknown
+  }
+): Promise<T> {
+  if (useMainProcess()) {
+    return (await invokeOperation(options.operation, options.input ?? {})) as T
+  }
+  // The response interceptor already unwraps to the bare business object.
+  const payload = (await http.request({
+    method,
+    url: `${CALL_HTTP_PREFIX}${path}`,
+    params: options.params,
+    data: options.body
+  })) as unknown as T
+  return payload
+}
+
+export function newClientMutationId(): string {
+  const cryptoApi = globalThis.crypto
+  if (cryptoApi && typeof cryptoApi.randomUUID === 'function') {
+    return cryptoApi.randomUUID()
+  }
+  return `cm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+}
+
+/** Human-readable copy for the documented error codes. */
+export function describeCallError(error: unknown): string {
+  const code = error instanceof CallApiError ? error.code : ''
+  switch (code) {
+    case 'CALL_BUSY':
+      return '对方正在通话中'
+    case 'CALL_NOT_FOUND':
+      return '通话已不存在'
+    case 'CALL_ACCESS_DENIED':
+      return '无权访问该通话'
+    case 'CALL_STATE_CONFLICT':
+      return '通话状态已变化'
+    case 'CALL_SELF_INVITE':
+      return '不能呼叫自己'
+    case 'CALL_PARTICIPANT_LIMIT':
+      return '群聊通话人数已满'
+    case 'CALL_DISABLED':
+      return '服务端已关闭通话功能'
+    case 'RATE_LIMITED':
+      return '操作过于频繁，请稍后再试'
+    case 'AUTH_REQUIRED':
+      return '登录已失效，请重新登录'
+    default:
+      return error instanceof Error ? error.message : '通话请求失败'
+  }
 }
 
 export const callService = {
-  /** STUN + 带时效签名的 TURN 临时凭证 */
-  async iceServers(): Promise<IceServerConfig> {
-    const res = await imHttp.get<IceServerConfig>('/im/v1/calls/ice-servers')
-    return res.data
-  },
-
-  async create(body: CreateCallRequest): Promise<CallView> {
-    const res = await imHttp.post<CallView>('/im/v1/calls', body)
-    return res.data
-  },
-
-  async get(callId: string): Promise<CallView> {
-    const res = await imHttp.get<CallView>(`/im/v1/calls/${callId}`)
-    return res.data
-  },
-
-  async accept(callId: string): Promise<CallView> {
-    const res = await imHttp.post<CallView>(`/im/v1/calls/${callId}/accept`, {})
-    return res.data
-  },
-
-  async reject(callId: string, reason?: string): Promise<CallView> {
-    const res = await imHttp.post<CallView>(`/im/v1/calls/${callId}/reject`, { reason })
-    return res.data
-  },
-
-  async hangup(callId: string): Promise<CallView> {
-    const res = await imHttp.post<CallView>(`/im/v1/calls/${callId}/hangup`, {})
-    return res.data
-  },
-
-  async history(cursor?: string | null, limit = 30): Promise<CallHistoryPage> {
-    const res = await imHttp.get<CallHistoryPage>('/im/v1/calls/history', {
-      params: { cursor: cursor || undefined, limit }
+  /** STUN/TURN with temporary TURN credentials; cache for ttlSeconds - 60. */
+  iceServers(): Promise<CallIceServersDto> {
+    return request<CallIceServersDto>('GET', '/calls/ice-servers', {
+      operation: 'calls.iceServers',
+      input: {}
     })
-    return res.data
-  }
-}
+  },
 
-/** 后端要求 callId / userId 为十进制字符串，这里生成客户端幂等键 */
-export function newClientMutationId(): string {
-  const c: any = globalThis.crypto
-  if (c && typeof c.randomUUID === 'function') {
-    return c.randomUUID()
+  create(input: CreateCallInput): Promise<CallViewDto> {
+    const body: CreateCallInput = {
+      ...input,
+      clientMutationId: input.clientMutationId ?? newClientMutationId()
+    }
+    return request<CallViewDto>('POST', '/calls', {
+      operation: 'calls.create',
+      input: body as unknown as Record<string, unknown>,
+      body
+    })
+  },
+
+  detail(callId: string): Promise<CallViewDto> {
+    return request<CallViewDto>('GET', `/calls/${encodeURIComponent(callId)}`, {
+      operation: 'calls.detail',
+      input: { callId }
+    })
+  },
+
+  accept(callId: string): Promise<CallViewDto> {
+    return request<CallViewDto>('POST', `/calls/${encodeURIComponent(callId)}/accept`, {
+      operation: 'calls.accept',
+      input: { callId },
+      body: {}
+    })
+  },
+
+  reject(callId: string, reason: CallEndReasonCode = 'REJECTED'): Promise<CallViewDto> {
+    return request<CallViewDto>('POST', `/calls/${encodeURIComponent(callId)}/reject`, {
+      operation: 'calls.reject',
+      input: { callId, reason },
+      body: { reason }
+    })
+  },
+
+  hangup(callId: string): Promise<CallViewDto> {
+    return request<CallViewDto>('POST', `/calls/${encodeURIComponent(callId)}/hangup`, {
+      operation: 'calls.hangup',
+      input: { callId },
+      body: {}
+    })
+  },
+
+  history(cursor?: string | null, limit = 30): Promise<CallHistoryPageDto> {
+    return request<CallHistoryPageDto>('GET', '/calls/history', {
+      operation: 'calls.history',
+      input: { cursor: cursor ?? null, limit },
+      params: { cursor: cursor ?? undefined, limit }
+    })
   }
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (ch) => {
-    const r = (Math.random() * 16) | 0
-    const v = ch === 'x' ? r : (r & 0x3) | 0x8
-    return v.toString(16)
-  })
 }
 
 export default callService

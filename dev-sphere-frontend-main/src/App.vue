@@ -3,6 +3,7 @@ import { ref, watch, onMounted } from 'vue' // onMounted 仍然保留，以防�
 import { useRoute, useRouter } from 'vue-router'
 // 👇 1. 引入所有需要的 store
 import { useUserStore } from './stores/userStore'
+import { useChatStore } from './stores/chatStore'
 import { useNotificationStore } from './stores/notificationStore' // 引入通知 store
 import wsService from './services/WebSocketService'
 import AppHeader from './components/AppHeader.vue'
@@ -17,6 +18,7 @@ const route = useRoute()
 const router = useRouter()
 // 👇 2. 初始化所有 store
 const userStore = useUserStore()
+useChatStore() // bind WS chat/ack/error handlers (no Pinia import inside WS)
 const notificationStore = useNotificationStore() // 初始化通知 store
 const authModalRef = ref<InstanceType<typeof AuthModal> | null>(null)
 

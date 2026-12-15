@@ -213,14 +213,9 @@ export const useChatStore = defineStore('chat', () => {
       messageType: messageType, // [Added]
     }
 
-    if (!messageMap.value[conv.id]) {
-      messageMap.value[conv.id] = []
-    }
     // append 到末尾（UI 已按顺序渲染）
-    if (!messageMap.value[conv.id]) {
-      messageMap.value[conv.id] = []
-    }
-    messageMap.value[conv.id].push(newMessage)
+    const roomMessages = messageMap.value[conv.id] ?? (messageMap.value[conv.id] = [])
+    roomMessages.push(newMessage)
 
     const chatVo: ChatMessageVo = {
       type: conv.type,
@@ -334,10 +329,8 @@ export const useChatStore = defineStore('chat', () => {
       messageType: messageType,
     }
 
-    if (!messageMap.value[conv.id]) {
-      messageMap.value[conv.id] = []
-    }
-    messageMap.value[conv.id].push(newMessage)
+    const callRoomMessages = messageMap.value[conv.id] ?? (messageMap.value[conv.id] = [])
+    callRoomMessages.push(newMessage)
 
     // 3. 发送 WS
     const chatVo = {
@@ -432,7 +425,6 @@ export const useChatStore = defineStore('chat', () => {
     if (!data) return
     const roomId = Number(data.roomId ?? null) as number
     // compatibility: ChatMessageResp in your backend has roomId, fromUser, message, tempId
-    const senderId = data.fromUser?.uid ? String(data.fromUser.uid) : ''
     const tempId = data.tempId
     const msgObj = data.message ?? {}
 
@@ -982,6 +974,22 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
+  // Transport no longer imports Pinia; bind handlers from the store side.
+  wsService.registerChatHandler((data) => receiveMessage(data as ChatMessageResp))
+  wsService.registerAckHandler((data) => ackMessage(data as WSACK))
+  wsService.registerErrorHandler((data) => {
+    const payload = data as { tempId?: string; message?: string }
+    if (!payload?.tempId) return
+    const roomId = activeRoomId.value
+    if (roomId == null) return
+    const list = messageMap.value[roomId]
+    if (!list) return
+    const target = list.find((m) => m.tempId === payload.tempId || m.id === payload.tempId)
+    if (target && target.status !== 'sent') {
+      target.status = 'error'
+    }
+  })
+
   // 公开的方法导出（包含 ackMessage 以便 WebSocket 层调用）
   return {
     // state
@@ -1021,7 +1029,6 @@ export const useChatStore = defineStore('chat', () => {
     contactGroups,
     isLoadingContacts,
     loadContactList,
-    deleteFriend,
     updateFriendRemark,
     inviteToGroup,
     kickFromGroup,

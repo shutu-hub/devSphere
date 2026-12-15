@@ -3,6 +3,17 @@ import { ref } from 'vue'
 
 export type CallState = 'idle' | 'calling' | 'incoming' | 'connected' | 'ended'
 export type CallType = 'audio' | 'video'
+export type CallEndReason =
+  | 'COMPLETED'
+  | 'CANCELLED'
+  | 'REJECTED'
+  | 'MISSED'
+  | 'BUSY'
+  | 'FAILED'
+  | 'LOST'
+
+/** Ringing beyond this is judged MISSED by the server (45s). */
+export const CALL_RING_TIMEOUT_MS = 45_000
 
 export interface RemoteUserInfo {
     id: string
@@ -44,20 +55,13 @@ export const useCallStore = defineStore('call', () => {
         callType: CallType
     } | null>(null)
 
-    // 服务端通话会话标识（由 POST /im/v1/calls 返回），用于信令携带与结束上报
+    // Server-side session id (snowflake string). Never generated on the client.
     const currentCallId = ref<string | null>(null)
-    // 服务端判定的结束原因：COMPLETED/CANCELLED/REJECTED/MISSED/BUSY/FAILED/LOST
-    const endReason = ref<string | null>(null)
-
-    function setCurrentCallId(callId: string | null) {
-        currentCallId.value = callId
-    }
-
-    function setEndReason(reason: string | null) {
-        endReason.value = reason
-    }
+    const endReason = ref<CallEndReason | null>(null)
 
     let callingTimeout: any = null
+    /** Registered by WebRTCService so ring timeouts can cancel/clean server state. */
+    let callTimeoutHandler: (() => void) | null = null
 
     // Actions
     function startCall(userInfo: RemoteUserInfo, type: CallType = 'audio', mode: 'p2p' | 'group' = 'p2p') {
@@ -65,6 +69,8 @@ export const useCallStore = defineStore('call', () => {
         callType.value = type
         callMode.value = mode
         remoteUserInfo.value = userInfo
+        currentCallId.value = null
+        endReason.value = null
         isMuted.value = false
         isCameraOn.value = type === 'video'
         isSpeakerOn.value = type === 'video' // Default to speaker for video calls
@@ -76,16 +82,30 @@ export const useCallStore = defineStore('call', () => {
             // addParticipant(userInfo) 
         }
 
-        // 60s timeout for no answer
+        // Ring timeout aligned with the server (45s -> MISSED).
         if (callingTimeout) clearTimeout(callingTimeout)
         callingTimeout = setTimeout(() => {
-            if (callState.value === 'calling') {
-                // Timeout - cancel call
-                endCall()
-                // Ideally we should send a "cancel" signal here too, but for now just end local state
-                // In a real app, WebRTCService should handle the signaling part of "cancel"
+            if (callState.value !== 'calling') return
+            if (callTimeoutHandler) {
+                // The handler cancels the server session and ends the call.
+                callTimeoutHandler()
+                return
             }
-        }, 60000)
+            endReason.value = 'MISSED'
+            endCall()
+        }, CALL_RING_TIMEOUT_MS)
+    }
+
+    function setCallTimeoutHandler(handler: (() => void) | null) {
+        callTimeoutHandler = handler
+    }
+
+    function setCurrentCallId(callId: string | null) {
+        currentCallId.value = callId ? String(callId) : null
+    }
+
+    function setEndReason(reason: CallEndReason | null) {
+        endReason.value = reason
     }
 
     function incomingCall(userInfo: RemoteUserInfo, type: CallType = 'audio', mode: 'p2p' | 'group' = 'p2p') {
@@ -93,6 +113,7 @@ export const useCallStore = defineStore('call', () => {
         callType.value = type
         callMode.value = mode
         remoteUserInfo.value = userInfo
+        endReason.value = null
         isMuted.value = false
         isCameraOn.value = type === 'video'
         isSpeakerOn.value = type === 'video'
@@ -101,6 +122,18 @@ export const useCallStore = defineStore('call', () => {
         if (mode === 'group') {
             addParticipant(userInfo, 'connected') // The caller is already "connected" in terms of presence
         }
+
+        // Ringing must expire on the callee too (caller may die before canceling).
+        if (callingTimeout) clearTimeout(callingTimeout)
+        callingTimeout = setTimeout(() => {
+            if (callState.value !== 'incoming') return
+            if (callTimeoutHandler) {
+                callTimeoutHandler()
+                return
+            }
+            endReason.value = 'MISSED'
+            endCall()
+        }, CALL_RING_TIMEOUT_MS)
     }
 
     function addParticipant(user: RemoteUserInfo, status: 'connecting' | 'connected' | 'audio-only' = 'connecting') {
@@ -194,13 +227,14 @@ export const useCallStore = defineStore('call', () => {
         activeGroupCall,
         currentCallId,
         endReason,
-        setCurrentCallId,
-        setEndReason,
         startCall,
         incomingCall,
         connectCall,
         endCall,
         reset,
+        setCurrentCallId,
+        setEndReason,
+        setCallTimeoutHandler,
         addParticipant,
         updateParticipantStatus,
         removeParticipant,

@@ -1,12 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useChatStore } from '../../stores/chatStore'
-import { useUserStore } from '../../stores/userStore'
-import { chatService } from '../../services/chatService'
 import { formatImageUrl } from '@/utils/image'
 
 const chatStore = useChatStore()
-const userStore = useUserStore()
 
 // 当前会话信息
 const currentConversation = computed(() => chatStore.activeConversation)
