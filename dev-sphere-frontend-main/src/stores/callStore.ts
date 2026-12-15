@@ -44,6 +44,19 @@ export const useCallStore = defineStore('call', () => {
         callType: CallType
     } | null>(null)
 
+    // 服务端通话会话标识（由 POST /im/v1/calls 返回），用于信令携带与结束上报
+    const currentCallId = ref<string | null>(null)
+    // 服务端判定的结束原因：COMPLETED/CANCELLED/REJECTED/MISSED/BUSY/FAILED/LOST
+    const endReason = ref<string | null>(null)
+
+    function setCurrentCallId(callId: string | null) {
+        currentCallId.value = callId
+    }
+
+    function setEndReason(reason: string | null) {
+        endReason.value = reason
+    }
+
     let callingTimeout: any = null
 
     // Actions
@@ -139,6 +152,8 @@ export const useCallStore = defineStore('call', () => {
         participants.value.clear()
         groupCallInvite.value = null
         activeGroupCall.value = null
+        currentCallId.value = null
+        endReason.value = null
     }
 
     // Group Call Invite Methods
@@ -177,6 +192,10 @@ export const useCallStore = defineStore('call', () => {
         isSpeakerOn,
         groupCallInvite,
         activeGroupCall,
+        currentCallId,
+        endReason,
+        setCurrentCallId,
+        setEndReason,
         startCall,
         incomingCall,
         connectCall,

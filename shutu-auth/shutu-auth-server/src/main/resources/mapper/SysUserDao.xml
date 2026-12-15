@@ -37,6 +37,15 @@
         update sys_user set password = #{newPassword} where id = #{id}
     </update>
 
+    <update id="updateHeadUrl">
+        update sys_user
+        set head_url = #{headUrl},
+            updater = #{updater},
+            update_date = CURRENT_TIMESTAMP
+        where id = #{id}
+          and del_flag = 0
+    </update>
+
     <select id="getCountByDeptId" resultType="int">
         select count(*) from sys_user where dept_id = #{value} and del_flag = 0
     </select>
@@ -113,7 +122,7 @@
 
     <!--  根据手机号查询用户信息   -->
     <select id="getUserDetailByPhone" resultType="com.shutu.model.entity.SysUserEntity">
-        SELECT * FROM sys_user where phone = #{phone}
+        SELECT * FROM sys_user where mobile = #{phone}
     </select>
 
 </mapper>

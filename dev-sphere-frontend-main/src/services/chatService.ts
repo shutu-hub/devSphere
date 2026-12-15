@@ -22,13 +22,15 @@ export interface MessageQueryReq {
 }
 
 // === 1. 房间 (会话) 相关定义 ===
+// 与后端 dev_sphere_message.type 对齐：1文本 3图片 6文件 7群通话邀请 8语音通话记录 9视频通话记录
+// 注意：历史上前端曾把 FILE 写成 4、VIDEO_CALL 写成 6，会与后端语音/视频消息语义冲突
 export const MessageContentType = {
   TEXT: 1,
   IMAGE: 3,
-  FILE: 4,
-  VOICE_CALL: 5,
-  VIDEO_CALL: 6,
+  FILE: 6,
   GROUP_CALL_INVITE: 7, // 群聊通话邀请
+  VOICE_CALL: 8,        // 语音通话记录（仅服务端写入）
+  VIDEO_CALL: 9,        // 视频通话记录（仅服务端写入）
 } as const
 
 export type MessageContentType = typeof MessageContentType[keyof typeof MessageContentType]

@@ -3,7 +3,7 @@ package com.shutu.model.dto;
 import lombok.Data;
 
 /**
- * 桌面设备会话契约 DTO。阶段一仅冻结字段，不提供可调用 Controller。
+ * 桌面设备会话契约 DTO。
  * 与旧 sys_user_token 并存：旧表偏单用户单记录；新表按 deviceId 独立会话。
  */
 public final class DesktopSessionDTO {

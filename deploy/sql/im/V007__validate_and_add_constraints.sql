@@ -57,36 +57,111 @@ FROM (
   UNION ALL SELECT temp_id FROM dev_sphere_message_2 WHERE temp_id IS NULL OR temp_id = ''
   UNION ALL SELECT temp_id FROM dev_sphere_message_archive WHERE temp_id IS NULL OR temp_id = ''
 ) t;
-
--- 仅当以上 bad/cnt 全为 0 时执行：
-
 ALTER TABLE dev_sphere_message_0
   MODIFY COLUMN room_seq BIGINT NOT NULL,
-  ADD UNIQUE KEY uk_room_seq (room_id, room_seq),
-  ADD UNIQUE KEY uk_room_from_temp (room_id, from_uid, temp_id);
+  MODIFY COLUMN server_msg_id BIGINT NOT NULL,
+  MODIFY COLUMN temp_id VARCHAR(64) NOT NULL;
+-- 仅当以上 bad/cnt 全为 0 时执行：
+-- 先 NOT NULL，再 UNIQUE。MySQL UNIQUE 允许多个 NULL，未加 NOT NULL 会留下未定义身份/序号。
+-- 索引添加幂等：已存在则跳过（与 ImSchemaMigrator.addUniqueIndex 一致），可安全重跑。
+
+-- helper: 仅当索引不存在时 ADD UNIQUE KEY
+-- 用法：CALL 等价逻辑内联（避免依赖存储过程 / DELIMITER）
+
+
+
+SET @idx := (SELECT COUNT(*) FROM information_schema.statistics
+  WHERE table_schema = DATABASE() AND table_name = 'dev_sphere_message_0' AND index_name = 'uk_room_seq');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE dev_sphere_message_0 ADD UNIQUE KEY uk_room_seq (room_id, room_seq)',
+  'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @idx := (SELECT COUNT(*) FROM information_schema.statistics
+  WHERE table_schema = DATABASE() AND table_name = 'dev_sphere_message_0' AND index_name = 'uk_room_from_temp');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE dev_sphere_message_0 ADD UNIQUE KEY uk_room_from_temp (room_id, from_uid, temp_id)',
+  'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 ALTER TABLE dev_sphere_message_1
   MODIFY COLUMN room_seq BIGINT NOT NULL,
-  ADD UNIQUE KEY uk_room_seq (room_id, room_seq),
-  ADD UNIQUE KEY uk_room_from_temp (room_id, from_uid, temp_id);
+  MODIFY COLUMN server_msg_id BIGINT NOT NULL,
+  MODIFY COLUMN temp_id VARCHAR(64) NOT NULL;
+
+SET @idx := (SELECT COUNT(*) FROM information_schema.statistics
+  WHERE table_schema = DATABASE() AND table_name = 'dev_sphere_message_1' AND index_name = 'uk_room_seq');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE dev_sphere_message_1 ADD UNIQUE KEY uk_room_seq (room_id, room_seq)',
+  'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @idx := (SELECT COUNT(*) FROM information_schema.statistics
+  WHERE table_schema = DATABASE() AND table_name = 'dev_sphere_message_1' AND index_name = 'uk_room_from_temp');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE dev_sphere_message_1 ADD UNIQUE KEY uk_room_from_temp (room_id, from_uid, temp_id)',
+  'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 ALTER TABLE dev_sphere_message_2
   MODIFY COLUMN room_seq BIGINT NOT NULL,
-  ADD UNIQUE KEY uk_room_seq (room_id, room_seq),
-  ADD UNIQUE KEY uk_room_from_temp (room_id, from_uid, temp_id);
+  MODIFY COLUMN server_msg_id BIGINT NOT NULL,
+  MODIFY COLUMN temp_id VARCHAR(64) NOT NULL;
 
--- 归档：规范 ID + 房间序号，不靠跨表自增 id；temp_id 同样要求非空后加唯一
+SET @idx := (SELECT COUNT(*) FROM information_schema.statistics
+  WHERE table_schema = DATABASE() AND table_name = 'dev_sphere_message_2' AND index_name = 'uk_room_seq');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE dev_sphere_message_2 ADD UNIQUE KEY uk_room_seq (room_id, room_seq)',
+  'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @idx := (SELECT COUNT(*) FROM information_schema.statistics
+  WHERE table_schema = DATABASE() AND table_name = 'dev_sphere_message_2' AND index_name = 'uk_room_from_temp');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE dev_sphere_message_2 ADD UNIQUE KEY uk_room_from_temp (room_id, from_uid, temp_id)',
+  'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- 归档：规范 ID + 房间序号，不靠跨表自增 id；server_msg_id / room_seq / temp_id 均须非空后再加唯一
 ALTER TABLE dev_sphere_message_archive
   MODIFY COLUMN room_seq BIGINT NOT NULL,
-  ADD UNIQUE KEY uk_room_message_id (room_id, server_msg_id),
-  ADD UNIQUE KEY uk_room_seq (room_id, room_seq),
-  ADD UNIQUE KEY uk_room_from_temp (room_id, from_uid, temp_id);
+  MODIFY COLUMN server_msg_id BIGINT NOT NULL,
+  MODIFY COLUMN temp_id VARCHAR(64) NOT NULL;
 
-ALTER TABLE dev_sphere_user_room_relate
-  ADD UNIQUE KEY uk_user_room (user_id, room_id);
+SET @idx := (SELECT COUNT(*) FROM information_schema.statistics
+  WHERE table_schema = DATABASE() AND table_name = 'dev_sphere_message_archive' AND index_name = 'uk_room_message_id');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE dev_sphere_message_archive ADD UNIQUE KEY uk_room_message_id (room_id, server_msg_id)',
+  'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
-ALTER TABLE dev_sphere_room_group
-  ADD UNIQUE KEY uk_room (room_id);
+SET @idx := (SELECT COUNT(*) FROM information_schema.statistics
+  WHERE table_schema = DATABASE() AND table_name = 'dev_sphere_message_archive' AND index_name = 'uk_room_seq');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE dev_sphere_message_archive ADD UNIQUE KEY uk_room_seq (room_id, room_seq)',
+  'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @idx := (SELECT COUNT(*) FROM information_schema.statistics
+  WHERE table_schema = DATABASE() AND table_name = 'dev_sphere_message_archive' AND index_name = 'uk_room_from_temp');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE dev_sphere_message_archive ADD UNIQUE KEY uk_room_from_temp (room_id, from_uid, temp_id)',
+  'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @idx := (SELECT COUNT(*) FROM information_schema.statistics
+  WHERE table_schema = DATABASE() AND table_name = 'dev_sphere_user_room_relate' AND index_name = 'uk_user_room');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE dev_sphere_user_room_relate ADD UNIQUE KEY uk_user_room (user_id, room_id)',
+  'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @idx := (SELECT COUNT(*) FROM information_schema.statistics
+  WHERE table_schema = DATABASE() AND table_name = 'dev_sphere_room_group' AND index_name = 'uk_room');
+SET @sql := IF(@idx = 0,
+  'ALTER TABLE dev_sphere_room_group ADD UNIQUE KEY uk_room (room_id)',
+  'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 -- 注意：MySQL 允许多个 NULL temp_id；唯一约束对 NULL 不冲突。
 -- 应用层发送必须提供 clientMessageId。

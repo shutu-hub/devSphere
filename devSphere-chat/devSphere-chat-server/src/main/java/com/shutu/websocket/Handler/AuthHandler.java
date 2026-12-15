@@ -5,13 +5,12 @@ import cn.hutool.extra.spring.SpringUtil;
 import com.shutu.commons.security.cache.TokenStoreCache;
 import com.shutu.commons.security.user.UserDetail;
 import com.shutu.commons.tools.exception.UnauthorizedException;
+import com.shutu.im.ws.ImWsAttributes;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.handler.codec.http.*;
-import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
-import io.netty.util.AttributeKey;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
@@ -24,7 +23,8 @@ public class AuthHandler extends SimpleChannelInboundHandler<FullHttpRequest> {
 
     private static final String WEBSOCKET_PATH = "/ws";
     private static final String TOKEN_PARAM = "accessToken";
-    public static final AttributeKey<Long> USER_ID_KEY = AttributeKey.valueOf("userId");
+    /** @deprecated 使用 {@link ImWsAttributes#USER_ID} */
+    public static final io.netty.util.AttributeKey<Long> USER_ID_KEY = ImWsAttributes.USER_ID;
 
     public TokenStoreCache getTokenStoreCache() {
         return SpringUtil.getBean(TokenStoreCache.class);
@@ -64,9 +64,29 @@ public class AuthHandler extends SimpleChannelInboundHandler<FullHttpRequest> {
                 throw new UnauthorizedException("Token无效或已过期");
             }
 
-            // 3. 绑定用户ID到 Channel
-            ctx.channel().attr(USER_ID_KEY).set(user.getId());
-            log.info("WS用户上线: {} (Remote: {})", user.getId(), ctx.channel().remoteAddress());
+            // 3. 绑定用户/令牌到 Channel（发送前可再次校验撤销）
+            ctx.channel().attr(ImWsAttributes.USER_ID).set(user.getId());
+            ctx.channel().attr(ImWsAttributes.ACCESS_TOKEN).set(token);
+            QueryStringDecoder q = new QueryStringDecoder(request.uri());
+            List<String> sessionIds = q.parameters().get("sessionId");
+            List<String> deviceIds = q.parameters().get("deviceId");
+            List<String> connectionIds = q.parameters().get("connectionId");
+            if (sessionIds != null && !sessionIds.isEmpty()) {
+                ctx.channel().attr(ImWsAttributes.SESSION_ID).set(sessionIds.get(0));
+            }
+            if (deviceIds != null && !deviceIds.isEmpty()) {
+                ctx.channel().attr(ImWsAttributes.DEVICE_ID).set(deviceIds.get(0));
+            }
+            String connectionId = (connectionIds != null && !connectionIds.isEmpty())
+                    ? connectionIds.get(0)
+                    : java.util.UUID.randomUUID().toString();
+            ctx.channel().attr(ImWsAttributes.CONNECTION_ID).set(connectionId);
+            log.info("WS用户上线: userId={} sessionId={} deviceId={} connectionId={} remote={}",
+                    user.getId(),
+                    ctx.channel().attr(ImWsAttributes.SESSION_ID).get(),
+                    ctx.channel().attr(ImWsAttributes.DEVICE_ID).get(),
+                    connectionId,
+                    ctx.channel().remoteAddress());
 
             // 4. 【关键】重写 URI，去掉查询参数
             // 否则后续的 WebSocketServerProtocolHandler 可能因为精确匹配 "/ws" 而失败

@@ -1,6 +1,8 @@
 server:
   port: 8081
 spring:
+  codec:
+    max-in-memory-size: 8MB
   profiles:
     active: dev
   application:
@@ -19,14 +21,22 @@ spring:
         locator:
           enabled: true
     nacos:
+      username: ${nacos_username:nacos}
+      password: ${nacos_password:nacos}
       discovery:
         metadata:
           management:
             context-path: /actuator
-        server-addr: ${nacos_host:nacos-host}:${nacos_port:8848}
+        server-addr: ${nacos_host:127.0.0.1}:${nacos_port:8848}
+        ip: ${nacos_discovery_ip:127.0.0.1}
+        prefer-ip-address: true
         #nacos的命名空间ID，默认是public
         namespace: 629b307b-d91b-4c54-974f-a121ba0947ac
+        username: ${spring.cloud.nacos.username}
+        password: ${spring.cloud.nacos.password}
       config:
+        username: ${spring.cloud.nacos.username}
+        password: ${spring.cloud.nacos.password}
         server-addr: ${spring.cloud.nacos.discovery.server-addr}
         namespace: ${spring.cloud.nacos.discovery.namespace}
         group: DEFAULT_GROUP

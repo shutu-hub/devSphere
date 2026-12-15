@@ -1,2 +1,6 @@
 ignore_urls:
   - /file/upload
+  # 仍走 Spring Security ignore，但 Controller 强制校验 X-Internal-Token，禁止无密钥匿名访问
+  - /internal/im/v1/attachments/**
+  - /internal/im/v1/avatars
+  - /internal/im/v1/avatars/**

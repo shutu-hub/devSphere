@@ -1,0 +1,32 @@
+# =============================================================================
+# 本地/单机 coturn 最小部署
+#   cp coturn.conf.example coturn.conf 并替换 static-auth-secret
+#   docker compose -f docker-compose.coturn.yml up -d
+#   验证：turnutils_uclient -u <user> -w <cred> -v <host>
+# 注意：
+#   - network_mode=host 仅 Linux 有效；Windows/macOS 请改用下方 ports 映射（注释块）。
+#   - 中继端口段必须与 coturn.conf 的 min-port/max-port 一致。
+#   - 生产需在安全组放行 3478/udp、3478/tcp、5349/tcp 与 49160-49200/udp。
+# =============================================================================
+services:
+  coturn:
+    image: coturn/coturn:4.6.2
+    container_name: devsphere-coturn
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./coturn.conf:/etc/coturn/turnserver.conf:ro
+      - ./certs:/etc/coturn/certs:ro
+    command: ["-c", "/etc/coturn/turnserver.conf"]
+    healthcheck:
+      test: ["CMD-SHELL", "turnutils_uclient -h 127.0.0.1 -p 3478 -u 1 -w 1 -y -n 1 -c || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+# --- Windows / macOS 备选（删除上面 network_mode，启用下面 ports）---
+#    ports:
+#      - "3478:3478/udp"
+#      - "3478:3478/tcp"
+#      - "5349:5349/tcp"
+#      - "49160-49200:49160-49200/udp"

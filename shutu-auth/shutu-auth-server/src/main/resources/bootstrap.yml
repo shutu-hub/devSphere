@@ -5,6 +5,11 @@ server:
 spring:
   application:
     name: shutu-auth-server
+  servlet:
+    multipart:
+      max-file-size: 6MB
+      max-request-size: 8MB
+      resolve-lazily: true
   #环境 dev|test|prod
   profiles:
     active: dev
@@ -13,17 +18,24 @@ spring:
     basename: i18n/messages_common
   cloud:
     nacos:
-      username: nacos
-      password: Zhao991023
+      username: ${nacos_username:nacos}
+      password: ${nacos_password:nacos}
       discovery:
         metadata:
           management:
             context-path: ${server.servlet.context-path}/actuator
-        server-addr: ${nacos_host:nacos-host}:${nacos_port:8848}
+        server-addr: ${nacos_host:127.0.0.1}:${nacos_port:8848}
+        # 本地开发强制注册本机 IP，避免网关打到云上实例
+        ip: ${nacos_discovery_ip:127.0.0.1}
+        prefer-ip-address: true
         #nacos的命名空间ID，默认是public
         namespace: 629b307b-d91b-4c54-974f-a121ba0947ac
         service: shutu-auth-server
+        username: ${spring.cloud.nacos.username}
+        password: ${spring.cloud.nacos.password}
       config:
+        username: ${spring.cloud.nacos.username}
+        password: ${spring.cloud.nacos.password}
         server-addr: ${spring.cloud.nacos.discovery.server-addr}
         namespace: ${spring.cloud.nacos.discovery.namespace}
         group: DEFAULT_GROUP
@@ -41,3 +53,12 @@ logging:
     org:
       springframework:
         security=DEBUG:
+im:
+  attachment:
+    # 与 OSS 内部接口共用。本地默认 devsphere-local；生产用环境变量 IM_INTERNAL_TOKEN 覆盖。
+    internal-token: ${IM_INTERNAL_TOKEN:devsphere-local}
+  avatar:
+    max-bytes: 5242880
+    max-width: 4096
+    max-height: 4096
+    max-pixels: 16777216

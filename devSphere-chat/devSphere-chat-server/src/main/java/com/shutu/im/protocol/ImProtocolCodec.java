@@ -93,7 +93,33 @@ public final class ImProtocolCodec {
     }
 
     public ImRequests.SendMessage parseSendMessage(Object dataNode) {
-        ImRequests.SendMessage req = mapper.convertValue(dataNode, ImRequests.SendMessage.class);
+        return parseSendMessage(dataNode, false);
+    }
+
+    /**
+     * 服务端组装路径（通话记录卡片）：允许 CALL_AUDIO / CALL_VIDEO，其余校验与客户端一致。
+     * 客户端发送入口必须拒绝通话卡片，避免伪造通话记录。
+     */
+    public ImRequests.SendMessage parseServerSendMessage(Object dataNode) {
+        return parseSendMessage(dataNode, true);
+    }
+
+    private ImRequests.SendMessage parseSendMessage(Object dataNode, boolean serverSide) {
+        ImRequests.SendMessage req;
+        try {
+            if (dataNode == null) {
+                throw new ImProtocolException(ImErrorCode.VALIDATION_FAILED, "send data is required");
+            }
+            req = mapper.convertValue(dataNode, ImRequests.SendMessage.class);
+        } catch (ImProtocolException ex) {
+            throw ex;
+        } catch (IllegalArgumentException ex) {
+            throw new ImProtocolException(ImErrorCode.VALIDATION_FAILED,
+                    "invalid send payload: " + rootMessage(ex));
+        }
+        if (req == null) {
+            throw new ImProtocolException(ImErrorCode.VALIDATION_FAILED, "send data is required");
+        }
         try {
             ImIdRules.requireDecimalId("roomId", req.roomId());
             ImIdRules.requireClientMessageId(req.clientMessageId());
@@ -109,6 +135,9 @@ public final class ImProtocolCodec {
         if (kind == ImMessageKind.RECALL_LEGACY || kind == ImMessageKind.VOICE_LEGACY || kind == ImMessageKind.VIDEO_LEGACY) {
             throw new ImProtocolException(ImErrorCode.VALIDATION_FAILED, "kind not allowed for send: " + kind);
         }
+        if (!serverSide && kind.isCallRecord()) {
+            throw new ImProtocolException(ImErrorCode.VALIDATION_FAILED, "kind reserved for server: " + kind);
+        }
         if (req.replyToMessageId() != null) {
             try {
                 ImIdRules.requireDecimalId("replyToMessageId", req.replyToMessageId());
@@ -120,6 +149,15 @@ public final class ImProtocolCodec {
         return req;
     }
 
+    private static String rootMessage(Throwable ex) {
+        Throwable cur = ex;
+        while (cur.getCause() != null && cur.getCause() != cur) {
+            cur = cur.getCause();
+        }
+        String msg = cur.getMessage();
+        return msg == null || msg.isBlank() ? ex.getClass().getSimpleName() : msg;
+    }
+
     public void validateBody(ImMessageKind kind, ImRequests.MessageBody body) {
         if (body == null) {
             throw new ImProtocolException(ImErrorCode.VALIDATION_FAILED, "body is required");
@@ -129,7 +167,8 @@ public final class ImProtocolCodec {
                 if (body.text() == null || body.text().isBlank()) {
                     throw new ImProtocolException(ImErrorCode.VALIDATION_FAILED, "text required");
                 }
-                if (body.text().length() > 4000) {
+                // content 列 VARCHAR(1024)；完整正文在 body_json
+                if (body.text().length() > 1024) {
                     throw new ImProtocolException(ImErrorCode.VALIDATION_FAILED, "text too long");
                 }
             }
@@ -142,8 +181,17 @@ public final class ImProtocolCodec {
                 }
             }
             case IMAGE, FILE -> {
-                if (body.attachments() == null || body.attachments().isEmpty()) {
-                    throw new ImProtocolException(ImErrorCode.VALIDATION_FAILED, "attachments required");
+                boolean hasAttachments = body.attachments() != null && !body.attachments().isEmpty();
+                if (!hasAttachments) {
+                    // 旧 WS：仅 content/URL，无 attachmentId
+                    if (body.text() == null || body.text().isBlank()) {
+                        throw new ImProtocolException(ImErrorCode.VALIDATION_FAILED,
+                                "attachments or text required");
+                    }
+                    if (body.text().length() > 1024) {
+                        throw new ImProtocolException(ImErrorCode.VALIDATION_FAILED, "text too long");
+                    }
+                    break;
                 }
                 if (body.attachments().size() > 9) {
                     throw new ImProtocolException(ImErrorCode.VALIDATION_FAILED, "too many attachments");
@@ -154,6 +202,15 @@ public final class ImProtocolCodec {
             }
             case SYSTEM -> {
                 // system body validated by server composers, not client send
+            }
+            case CALL_AUDIO, CALL_VIDEO -> {
+                // 服务端组装：text 承载 DURATION:MM:SS / CANCELLED / MISSED / BUSY 等令牌
+                if (body.text() == null || body.text().isBlank()) {
+                    throw new ImProtocolException(ImErrorCode.VALIDATION_FAILED, "call record token required");
+                }
+                if (body.text().length() > 64) {
+                    throw new ImProtocolException(ImErrorCode.VALIDATION_FAILED, "call record token too long");
+                }
             }
             default -> throw new ImProtocolException(ImErrorCode.VALIDATION_FAILED, "unsupported kind");
         }

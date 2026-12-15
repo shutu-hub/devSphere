@@ -1,0 +1,52 @@
+# =============================================================================
+# coturn TURN/STUN 配置模板（复制为 coturn.conf 后修改）
+# 与后端 ImCallIceService 的 use-auth-secret 模式配套：
+#   username   = <expiryEpoch>:<userId>
+#   credential = Base64(HMAC-SHA1(static-auth-secret, username))
+# 后端配置项：im.call.turn-urls / im.call.turn-secret / im.call.turn-ttl-seconds
+# =============================================================================
+
+# ---- 监听 ----
+listening-port=3478
+tls-listening-port=5349
+listening-ip=0.0.0.0
+
+# ---- 认证：临时凭证模式，禁止静态用户 ----
+lt-cred-mech
+use-auth-secret
+static-auth-secret=REPLACE_WITH_A_LONG_RANDOM_SECRET
+realm=devsphere.local
+server-name=devsphere
+
+# ---- 中继端口段：必须在安全组/防火墙放行 UDP ----
+min-port=49160
+max-port=49200
+
+# ---- TLS（生产必须；自签证书需客户端信任或改用公有 CA）----
+# cert=/etc/coturn/certs/turn_server_cert.pem
+# pkey=/etc/coturn/certs/turn_server_pkey.pem
+
+# ---- NAT 部署：填写公网 IP，否则返回私网候选导致连不通 ----
+# external-ip=203.0.113.10/10.0.0.5
+
+# ---- 安全 ----
+no-multicast-peers
+no-cli
+no-tcp-relay
+fingerprint
+
+# ---- 配额与限速 ----
+total-quota=200
+user-quota=12
+max-bps=1000000
+stale-nonce=600
+
+# ---- 日志 ----
+log-file=stdout
+simple-log
+no-software-attribute
+
+# 说明：
+# 1) 客户端 ICE 配置由 GET /im/v1/calls/ice-servers 下发，不需要在前端硬编码 secret。
+# 2) 若只有 1v1 且双方网络可达，可先不部署 TURN；此时接口自动降级为仅 STUN。
+# 3) 生产建议：5349/tcp+tls 与 3478/udp 同时开启，覆盖只放行 TCP 的企业网络。

@@ -5,6 +5,8 @@ ignore_urls:
   - /user/save
   - /user/info
   - /login
+  - /auth/desktop/v1/sessions/login
+  - /auth/desktop/v1/sessions/refresh
   - /verify/access-token
   - /monitor/**
   - /user/getRealNameList

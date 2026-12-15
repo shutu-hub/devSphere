@@ -15,6 +15,10 @@ public abstract class AbstractCloudStorageService {
     /** 云存储配置信息 */
     CloudStorageConfig config;
 
+    public CloudStorageConfig getConfig() {
+        return config;
+    }
+
     /**
      * 文件路径
      * @param prefix 前缀

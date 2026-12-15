@@ -91,6 +91,68 @@ class ImProtocolCodecTest {
     }
 
     @Test
+    void parseSendMessageUnknownKindIsValidationFailedNotIllegalArgument() {
+        Map<String, Object> unknownKind = Map.of(
+                "roomId", "10001",
+                "clientMessageId", "11111111-1111-1111-1111-111111111111",
+                "kind", "TOTALLY_UNKNOWN",
+                "body", Map.of("text", "x")
+        );
+        ImProtocolException ex = assertThrows(ImProtocolException.class,
+                () -> codec.parseSendMessage(unknownKind));
+        assertEquals(ImErrorCode.VALIDATION_FAILED, ex.getCode());
+        assertTrue(ex.getMessage().contains("unknown kind"));
+    }
+
+    @Test
+    void parseSendMessageMissingRequiredFieldsIsValidationFailed() {
+        Map<String, Object> missingRoom = Map.of(
+                "clientMessageId", "11111111-1111-1111-1111-111111111111",
+                "kind", "TEXT",
+                "body", Map.of("text", "hello")
+        );
+        ImProtocolException missingRoomEx = assertThrows(ImProtocolException.class,
+                () -> codec.parseSendMessage(missingRoom));
+        assertEquals(ImErrorCode.VALIDATION_FAILED, missingRoomEx.getCode());
+
+        Map<String, Object> missingBody = Map.of(
+                "roomId", "10001",
+                "clientMessageId", "11111111-1111-1111-1111-111111111111",
+                "kind", "TEXT"
+        );
+        ImProtocolException missingBodyEx = assertThrows(ImProtocolException.class,
+                () -> codec.parseSendMessage(missingBody));
+        assertEquals(ImErrorCode.VALIDATION_FAILED, missingBodyEx.getCode());
+
+        ImProtocolException nullDataEx = assertThrows(ImProtocolException.class,
+                () -> codec.parseSendMessage(null));
+        assertEquals(ImErrorCode.VALIDATION_FAILED, nullDataEx.getCode());
+    }
+
+    @Test
+    void parseSendMessageWrongFieldTypesIsValidationFailed() {
+        Map<String, Object> bodyAsString = Map.of(
+                "roomId", "10001",
+                "clientMessageId", "11111111-1111-1111-1111-111111111111",
+                "kind", "TEXT",
+                "body", "not-an-object"
+        );
+        ImProtocolException bodyEx = assertThrows(ImProtocolException.class,
+                () -> codec.parseSendMessage(bodyAsString));
+        assertEquals(ImErrorCode.VALIDATION_FAILED, bodyEx.getCode());
+
+        Map<String, Object> attachmentsWrongType = Map.of(
+                "roomId", "10001",
+                "clientMessageId", "11111111-1111-1111-1111-111111111111",
+                "kind", "FILE",
+                "body", Map.of("attachments", "not-a-list")
+        );
+        ImProtocolException attEx = assertThrows(ImProtocolException.class,
+                () -> codec.parseSendMessage(attachmentsWrongType));
+        assertEquals(ImErrorCode.VALIDATION_FAILED, attEx.getCode());
+    }
+
+    @Test
     void idempotencyConflictOnDifferentPayload() {
         String h1 = ImIdempotencyRules.payloadHash("{\"text\":\"a\"}");
         String h2 = ImIdempotencyRules.payloadHash("{\"text\":\"b\"}");
@@ -138,5 +200,17 @@ class ImProtocolCodecTest {
         codec.validateBody(ImMessageKind.FILE, new ImRequests.MessageBody(
                 null, null, null,
                 List.of(new ImRequests.AttachmentRef("att-1", "a.png", "image/png", 10L, "abc"))));
+        // 旧 WS：无 attachmentId，仅 content/URL
+        codec.validateBody(ImMessageKind.IMAGE, new ImRequests.MessageBody(
+                "https://cdn.example/a.png", null, null, null));
+    }
+
+    @Test
+    void textBodyRejectsOverContentColumnLimit() {
+        String tooLong = "x".repeat(1025);
+        assertThrows(ImProtocolException.class, () -> codec.validateBody(
+                ImMessageKind.TEXT, new ImRequests.MessageBody(tooLong, null, null, null)));
+        codec.validateBody(ImMessageKind.TEXT, new ImRequests.MessageBody(
+                "x".repeat(1024), null, null, null));
     }
 }

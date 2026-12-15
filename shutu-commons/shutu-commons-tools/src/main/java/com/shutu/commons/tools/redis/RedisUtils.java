@@ -78,6 +78,10 @@ public class RedisUtils {
         redisTemplate.delete(key);
     }
 
+    public void convertAndSend(String channel, Object message) {
+        redisTemplate.convertAndSend(channel, message);
+    }
+
     public void delete(Collection<String> keys) {
         redisTemplate.delete(keys);
     }

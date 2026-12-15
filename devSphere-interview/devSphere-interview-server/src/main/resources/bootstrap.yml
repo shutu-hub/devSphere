@@ -23,7 +23,7 @@ spring:
         namespace: 629b307b-d91b-4c54-974f-a121ba0947ac
         service: devSphere-interview-server
         username: ${nacos_username:nacos}
-        password: ${nacos_password:Zhao991023}
+        password: ${nacos_password:nacos}
       config:
         username: ${spring.cloud.nacos.discovery.username}
         password: ${spring.cloud.nacos.discovery.password}

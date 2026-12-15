@@ -2,6 +2,9 @@ package com.shutu.config;
 
 import com.shutu.common.listener.RouteMessageListener;
 import com.shutu.constant.RedisKeyConstant;
+import com.shutu.im.messaging.ImEventBroadcastListener;
+import com.shutu.im.messaging.ImSessionRevokeListener;
+import com.shutu.im.messaging.RedisImEventBroker;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -20,6 +23,8 @@ public class RedisPubSubConfig {
 
     private final NodeConfig nodeConfig;
     private final RouteMessageListener routeMessageListener;
+    private final ImEventBroadcastListener eventBroadcastListener;
+    private final ImSessionRevokeListener sessionRevokeListener;
 
     @Bean
     public RedisMessageListenerContainer redisMessageListenerContainer(RedisConnectionFactory connectionFactory) {
@@ -31,6 +36,8 @@ public class RedisPubSubConfig {
 
         // 使用 MessageListenerAdapter 也可以，或者直接用实现类
         container.addMessageListener(routeMessageListener, new PatternTopic(topic));
+        container.addMessageListener(eventBroadcastListener, new PatternTopic(RedisImEventBroker.BROADCAST_TOPIC));
+        container.addMessageListener(sessionRevokeListener, new PatternTopic(ImSessionRevokeListener.TOPIC));
 
         System.out.println(">>> [Redis PubSub] Listening on topic: " + topic);
         return container;

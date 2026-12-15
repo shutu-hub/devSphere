@@ -9,10 +9,12 @@ dataSources:
     dataSourceClassName: com.alibaba.druid.pool.DruidDataSource
     type: com.alibaba.druid.pool.DruidDataSource
     driver-class-name: com.mysql.cj.jdbc.Driver
-    # 使用用户提供的数据源配置
-    url: jdbc:mysql://10.104.0.111:3306/dev_sphere?useUnicode=true&characterEncoding=UTF-8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai&nullCatalogMeansCurrent=true
-    username: root
-    password: 132465wbs
+    # 凭证解析见 ShardingDataSourceConfig：
+    # IM_JDBC_*（环境变量/系统属性）> Nacos spring.datasource.druid.* > 下方默认值
+    # 勿把真实密码写入仓库
+    url: ${IM_JDBC_URL:jdbc:mysql://127.0.0.1:3306/dev_sphere?useUnicode=true&characterEncoding=UTF-8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai&nullCatalogMeansCurrent=true}
+    username: ${IM_JDBC_USERNAME:root}
+    password: ${IM_JDBC_PASSWORD:}
 
 rules:
   - !SHARDING

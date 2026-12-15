@@ -51,14 +51,12 @@ public class UserLocationServiceImpl implements UserLocationService {
     }
 
     /**
-     * 移除用户位置（下线）
+     * 移除用户位置（下线）。仅当本节点仍是登记节点时删除，避免旧回调杀掉其他节点/新连接。
      */
     @Override
     public void remove(Long uid) {
         String key = RedisKeyConstant.KEY_USER_LOCATION + uid;
         String currentNodeId = nodeConfig.getNodeId();
-
-        // 使用 Lua 脚本保证原子性
         redisTemplate.execute(removeScript, Collections.singletonList(key), currentNodeId);
     }
 

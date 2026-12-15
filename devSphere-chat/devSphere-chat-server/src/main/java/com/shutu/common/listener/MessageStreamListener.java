@@ -4,11 +4,15 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.shutu.config.NodeConfig;
 import com.shutu.config.RedisStreamConfig;
+import com.shutu.im.application.ImLegacySendAdapter;
+import com.shutu.im.application.ImMessageCommandService;
+import com.shutu.im.domain.ImActor;
+import com.shutu.im.protocol.ImMessageKind;
+import com.shutu.im.protocol.ImRequests;
+import com.shutu.im.protocol.ImViews;
 import com.shutu.model.entity.Message;
-import com.shutu.model.entity.Room;
 import com.shutu.model.entity.RoomFriend;
 import com.shutu.model.entity.UserRoomRelate;
-import com.shutu.model.enums.chat.MessageStatusEnum;
 import com.shutu.model.enums.chat.MessageTypeEnum;
 import com.shutu.model.enums.chat.RoomTypeEnum;
 import com.shutu.model.enums.ws.WSReqTypeEnum;
@@ -16,10 +20,9 @@ import com.shutu.model.vo.ws.response.ChatMessageResp;
 import com.shutu.model.vo.ws.response.WSBaseResp;
 import com.shutu.service.MessageService;
 import com.shutu.service.RoomFriendService;
-import com.shutu.service.RoomService;
 import com.shutu.service.UserRoomRelateService;
-import com.shutu.websocket.service.WebSocketService;
 import com.shutu.websocket.adapter.WSAdapter;
+import com.shutu.websocket.service.WebSocketService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Range;
@@ -30,10 +33,10 @@ import org.springframework.data.redis.connection.stream.PendingMessages;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.stream.StreamListener;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.support.TransactionTemplate;
+
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
-import java.util.Date;
 
 /**
  * 消息日志消费者
@@ -45,14 +48,14 @@ import java.util.Date;
 public class MessageStreamListener implements StreamListener<String, MapRecord<String, String, String>> {
 
     private final MessageService messageService;
-    private final RoomService roomService;
     private final UserRoomRelateService userRoomRelateService;
     private final RoomFriendService roomFriendService;
     private final WebSocketService webSocketService;
     private final WSAdapter wsAdapter;
-    private final TransactionTemplate transactionTemplate;
     private final StringRedisTemplate redisTemplate;
     private final NodeConfig nodeConfig;
+    private final ImMessageCommandService imMessageCommandService;
+    private final ImLegacySendAdapter imLegacySendAdapter;
 
     // 死信队列 Key
     private static final String DLQ_STREAM_KEY = "im:message:dlq";
@@ -91,11 +94,15 @@ public class MessageStreamListener implements StreamListener<String, MapRecord<S
                 return;
             }
 
-            // 4. 数据库事务处理
-            Message savedMessage = saveMessageTransaction(roomId, fromUserId, targetId, content, messageType,
-                    serverMsgId, tempId);
+            // 4. 统一写入服务（事务内序号/幂等/事件）
+            Message savedMessage = saveViaCommandService(roomId, fromUserId, content, messageType, tempId,
+                    serverMsgId);
             if (savedMessage == null) {
-                return; // 事务失败或已处理
+                // 写入返回空时，按旧 serverMsgId / tempId 再做一次幂等回收并 ACK，避免 pending 悬挂
+                if (checkIdempotency(serverMsgId, tempId, type, record.getId())) {
+                    return;
+                }
+                return;
             }
 
             // 5. 推送 WebSocket
@@ -151,55 +158,79 @@ public class MessageStreamListener implements StreamListener<String, MapRecord<S
     }
 
     /**
-     * 数据库事务：保存消息 + 更新会话状态
+     * 委托 {@link ImMessageCommandService}；禁止本类直接 messageService.save。
      */
-    private Message saveMessageTransaction(Long roomId, Long fromUserId, Long targetId, String content, int messageType,
-            Long serverMsgId, String tempId) {
-        return transactionTemplate.execute(status -> {
-            try {
-                // 1. 保存消息主体
-                Message message = new Message();
-                message.setRoomId(roomId);
-                message.setFromUid(fromUserId);
-                message.setContent(content);
-                message.setType(messageType);
-                message.setStatus(MessageStatusEnum.NORMAL.getStatus());
-                if (serverMsgId != null) {
-                    message.setServerMsgId(serverMsgId);
-                }
-                if (tempId != null) {
-                    message.setTempId(tempId);
-                }
-                Date now = new Date();
-                message.setCreateTime(now);
-                message.setUpdateTime(now);
-                messageService.save(message);
-
-                // 2. 更新发送者已读位置
-                userRoomRelateService.update(new LambdaUpdateWrapper<UserRoomRelate>()
-                        .eq(UserRoomRelate::getUserId, fromUserId)
-                        .eq(UserRoomRelate::getRoomId, roomId)
-                        .set(UserRoomRelate::getLatestReadMsgId, message.getId()));
-
-                // 3. 激活被隐藏的会话
-                userRoomRelateService.update(new LambdaUpdateWrapper<UserRoomRelate>()
-                        .eq(UserRoomRelate::getRoomId, roomId)
-                        .set(UserRoomRelate::getIsDeleted, 0));
-
-                // 4. 更新房间活跃时间
-                Room room = new Room();
-                room.setId(roomId);
-                room.setLastMsgId(message.getId());
-                room.setActiveTime(message.getCreateTime());
-                roomService.updateById(room);
-
-                return message;
-            } catch (Exception e) {
-                status.setRollbackOnly();
-                log.error("[事务失败] 消息落库失败: roomId={}, from={}", roomId, fromUserId, e);
-                throw e; // 抛出异常触发外层重试
+    private Message saveViaCommandService(Long roomId, Long fromUserId, String content, int messageType,
+            String tempId, Long serverMsgId) {
+        // 旧 Stream 重试：若已按 server_msg_id 落库，直接复用，保持幂等与原消息 ID
+        if (serverMsgId != null) {
+            Message byServerId = messageService.getOne(new LambdaQueryWrapper<Message>()
+                    .eq(Message::getServerMsgId, serverMsgId)
+                    .eq(Message::getRoomId, roomId)
+                    .last("limit 1"));
+            if (byServerId != null) {
+                return byServerId;
             }
-        });
+        }
+        ImMessageKind kind;
+        try {
+            kind = ImMessageKind.fromLegacyType(messageType);
+        } catch (Exception e) {
+            kind = ImMessageKind.TEXT;
+        }
+        ImViews.MessageView view;
+        try {
+            if (kind == ImMessageKind.TEXT || kind == ImMessageKind.CODE) {
+                if (kind == ImMessageKind.TEXT) {
+                    view = imLegacySendAdapter.sendText(fromUserId, roomId, tempId, content);
+                } else {
+                    ImRequests.SendMessage req = new ImRequests.SendMessage(
+                            Long.toString(roomId),
+                            ImLegacySendAdapter.toClientMessageId(tempId),
+                            ImMessageKind.CODE.name(),
+                            new ImRequests.MessageBody(null, "text", content, null),
+                            null
+                    );
+                    view = imMessageCommandService.send(ImActor.ofUser(fromUserId), req);
+                }
+            } else if (kind == ImMessageKind.IMAGE) {
+                view = imLegacySendAdapter.sendImage(fromUserId, roomId, tempId,
+                        content == null || content.isBlank() ? "[image]" : content);
+            } else if (kind == ImMessageKind.FILE) {
+                view = imLegacySendAdapter.sendFile(fromUserId, roomId, tempId,
+                        content == null || content.isBlank() ? "[file]" : content);
+            } else {
+                view = imLegacySendAdapter.sendText(fromUserId, roomId, tempId, content);
+            }
+        } catch (RuntimeException ex) {
+            // 并发重试下可能已写入：交还给调用方走 serverMsgId/tempId 幂等回收
+            log.warn("[Stream消费] 写入异常，尝试幂等回收: tempId={}, serverMsgId={}, err={}",
+                    tempId, serverMsgId, ex.getMessage());
+            return null;
+        }
+
+        // 激活被隐藏会话（个人偏好，不在消息写事务核心路径内）
+        userRoomRelateService.update(new LambdaUpdateWrapper<UserRoomRelate>()
+                .eq(UserRoomRelate::getRoomId, roomId)
+                .set(UserRoomRelate::getIsDeleted, 0));
+
+        Message message = messageService.getOne(new LambdaQueryWrapper<Message>()
+                .eq(Message::getServerMsgId, Long.valueOf(view.messageId()))
+                .eq(Message::getRoomId, roomId)
+                .last("limit 1"));
+        if (message == null) {
+            // 裸分表场景下逻辑查询可能失败时，构造推送兼容对象
+            message = new Message();
+            message.setServerMsgId(Long.valueOf(view.messageId()));
+            message.setRoomId(roomId);
+            message.setFromUid(fromUserId);
+            message.setContent(content);
+            message.setTempId(view.clientMessageId());
+            message.setRoomSeq(Long.valueOf(view.messageSeq()));
+            message.setType(messageType);
+            message.setCreateTime(new Date());
+        }
+        return message;
     }
 
     /**

@@ -32,6 +32,12 @@
         </dependency>
 
         <dependency>
+            <groupId>com.shutu</groupId>
+            <artifactId>shutu-oss-client</artifactId>
+            <version>0.0.1-SNAPSHOT</version>
+        </dependency>
+
+        <dependency>
             <groupId>cn.hutool</groupId>
             <artifactId>hutool-all</artifactId>
             <version>5.8.8</version>
@@ -114,29 +120,50 @@
             <artifactId>jackson-databind</artifactId>
         </dependency>
 
-        <!-- 阶段一：隔离 MySQL 集成测试（Testcontainers）。不在默认 unit 阶段跑 *IT。 -->
+        <!-- 隔离 MySQL 集成测试。2.x 默认 Docker API >=1.44，兼容 Docker Engine 29；模块名已加 testcontainers- 前缀。 -->
+        <!-- Testcontainers 2.x / commons-compress 需要 ArrayFill（lang3 >= 3.14）；主代码亦依赖 lang3 -->
+        <dependency>
+            <groupId>org.apache.commons</groupId>
+            <artifactId>commons-lang3</artifactId>
+            <version>3.18.0</version>
+        </dependency>
         <dependency>
             <groupId>org.testcontainers</groupId>
-            <artifactId>junit-jupiter</artifactId>
-            <version>1.19.8</version>
+            <artifactId>testcontainers</artifactId>
+            <version>2.0.5</version>
             <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>org.testcontainers</groupId>
-            <artifactId>mysql</artifactId>
-            <version>1.19.8</version>
+            <artifactId>testcontainers-junit-jupiter</artifactId>
+            <version>2.0.5</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>testcontainers-mysql</artifactId>
+            <version>2.0.5</version>
             <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>com.mysql</groupId>
             <artifactId>mysql-connector-j</artifactId>
-            <scope>test</scope>
+            <scope>runtime</scope>
         </dependency>
 
     </dependencies>
 
     <dependencyManagement>
-
+        <dependencies>
+            <!-- 覆盖 Spring Boot BOM 锁定的 Testcontainers 1.19.x -->
+            <dependency>
+                <groupId>org.testcontainers</groupId>
+                <artifactId>testcontainers-bom</artifactId>
+                <version>2.0.5</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
     </dependencyManagement>
 
     <build>
@@ -192,6 +219,10 @@
                     <includes>
                         <include>**/*IT.java</include>
                     </includes>
+                    <!-- Docker Engine 29 最低 API 1.44；旧 client 会被 Desktop 代理以假 400 拒绝 -->
+                    <systemPropertyVariables>
+                        <api.version>1.44</api.version>
+                    </systemPropertyVariables>
                 </configuration>
             </plugin>
         </plugins>

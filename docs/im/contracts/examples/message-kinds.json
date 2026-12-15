@@ -5,13 +5,26 @@
     "3": "IMAGE",
     "4": "VOICE_LEGACY",
     "5": "VIDEO_LEGACY",
-    "6": "FILE"
+    "6": "FILE",
+    "7": "GROUP_CALL_INVITE (群聊通话邀请卡片，content 为 JSON)",
+    "8": "CALL_AUDIO (语音通话记录卡片，仅服务端写入)",
+    "9": "CALL_VIDEO (视频通话记录卡片，仅服务端写入)"
   },
   "frontendConflicts": [
     "部分前端曾用 FILE=4，与后端语音=4 冲突",
     "WebRTCService 曾用 video=6，与后端文件=6 冲突",
-    "新协议禁止数字 kind，一律使用字符串枚举"
+    "新协议禁止数字 kind，一律使用字符串枚举",
+    "【2026-12 已修复】前端 MessageContentType 统一为 FILE=6 / GROUP_CALL_INVITE=7 / VOICE_CALL=8 / VIDEO_CALL=9"
   ],
+  "callRecordTokens": {
+    "DURATION:MM:SS": "已接通并正常挂断，MM 可超过 99",
+    "CANCELLED": "主叫在接听前取消",
+    "REJECTED": "被叫明确拒接",
+    "MISSED": "响铃超时无人接听",
+    "BUSY": "对方忙线",
+    "FAILED": "媒体协商失败",
+    "LOST": "连接异常中断"
+  },
   "bodies": {
     "TEXT": { "text": "hello" },
     "CODE": { "language": "java", "code": "class A {}" },
@@ -37,6 +50,8 @@
         }
       ]
     },
-    "SYSTEM": { "text": "user joined", "code": null }
+    "SYSTEM": { "text": "user joined", "code": null },
+    "CALL_AUDIO": { "text": "DURATION:02:13" },
+    "CALL_VIDEO": { "text": "MISSED" }
   }
 }

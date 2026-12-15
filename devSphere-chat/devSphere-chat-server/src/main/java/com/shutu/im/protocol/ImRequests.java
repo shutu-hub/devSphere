@@ -88,4 +88,66 @@ public final class ImRequests {
             String clientMutationId
     ) {
     }
+
+    public record CreateReceptionPoint(
+            String name,
+            String avatar,
+            String description,
+            String status,
+            String timezone,
+            Integer queueLimit,
+            Integer agentConcurrencyLimit,
+            String welcomeMessage,
+            String allowedMessageKinds,
+            Boolean allowAttachments,
+            String clientMutationId
+    ) {
+    }
+
+    public record UpdateReceptionPoint(
+            String name,
+            String avatar,
+            String description,
+            String status,
+            String timezone,
+            Integer queueLimit,
+            Integer agentConcurrencyLimit,
+            String welcomeMessage,
+            String allowedMessageKinds,
+            Boolean allowAttachments,
+            Integer expectedConfigVersion,
+            String clientMutationId
+    ) {
+    }
+
+    public record UpsertReceptionAgent(
+            String agentUserId,
+            String role,
+            Integer capacity,
+            String clientMutationId
+    ) {
+    }
+
+    public record CreateReceptionSession(
+            String receptionPointId,
+            String subject,
+            String metadata,
+            Integer priority,
+            String clientMutationId
+    ) {
+    }
+
+    public record ReceptionSessionAction(
+            String reason,
+            String expectedVersion,
+            String targetAgentUserId,
+            String clientMutationId
+    ) {
+    }
+
+    public record UpdateReceptionAgentStatus(
+            String status,
+            String clientMutationId
+    ) {
+    }
 }

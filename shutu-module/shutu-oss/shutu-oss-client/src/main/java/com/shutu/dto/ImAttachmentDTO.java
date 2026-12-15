@@ -4,7 +4,6 @@ import lombok.Data;
 
 /**
  * IM 私有附件内部元数据契约。不暴露磁盘绝对路径和长期公开 URL。
- * 阶段一：仅冻结模型，业务接口待阶段二实现。
  */
 @Data
 public class ImAttachmentDTO {

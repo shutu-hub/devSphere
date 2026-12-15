@@ -2,16 +2,14 @@ import { useCallStore, type CallType } from '../stores/callStore'
 import { useChatStore } from '../stores/chatStore'
 import { useUserStore } from '../stores/userStore'
 import wsService, { WSReqType } from './WebSocketService'
+import { callService, newClientMutationId } from './callService'
 import { shallowRef } from 'vue'
 
-// STUN 服务器配置
-const rtcConfig = {
-    iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' },
-        { urls: 'stun:stun2.l.google.com:19302' },
-    ]
-}
+// 兜底 STUN：启动后会由 GET /im/v1/calls/ice-servers 覆盖为 STUN + 临时 TURN 凭证
+const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' }
+]
 
 class WebRTCService {
     // 多对等连接支持: Map<用户ID, RTCPeerConnection>
@@ -29,12 +27,62 @@ class WebRTCService {
 
     private targetId: string = ''
 
+    // ICE 配置（含临时 TURN 凭证），到期前自动刷新
+    private rtcConfig: RTCConfiguration = { iceServers: DEFAULT_ICE_SERVERS }
+    private iceExpiresAt = 0
+
+    // 来电信令携带的 callId，接听/拒接时用于 HTTP 上报
+    private pendingCallId: string | null = null
+
     // 待处理的 offer 和 ICE 候选队列
     private pendingOffers: Map<string, RTCSessionDescriptionInit> = new Map()
     private candidateQueues: Map<string, RTCIceCandidateInit[]> = new Map()
 
     constructor() {
         wsService.registerRtcHandler(this.handleSignal.bind(this))
+    }
+
+    /**
+     * 拉取服务端下发的 ICE 配置并缓存。失败时保留公共 STUN，不阻断通话。
+     */
+    private async ensureIceServers() {
+        if (Date.now() < this.iceExpiresAt) return
+        try {
+            const config = await callService.iceServers()
+            if (config && config.iceServers && config.iceServers.length > 0) {
+                this.rtcConfig = { ...this.rtcConfig, iceServers: config.iceServers }
+                const ttl = config.ttlSeconds && config.ttlSeconds > 0 ? config.ttlSeconds : 600
+                // 提前 60s 过期，避免凭证临界失效
+                this.iceExpiresAt = Date.now() + Math.max(ttl - 60, 30) * 1000
+            } else {
+                this.iceExpiresAt = Date.now() + 60_000
+            }
+        } catch (e) {
+            console.warn('[WebRTC] 拉取 ICE 配置失败，降级为公共 STUN', e)
+            this.iceExpiresAt = Date.now() + 60_000
+        }
+    }
+
+    /**
+     * 服务端建会话：拿到 callId 供信令携带与结束上报。失败时降级为 WS 隐式建会话。
+     */
+    private async createServerCall(scope: 'P2P' | 'GROUP', targetId: string, type: CallType) {
+        const callStore = useCallStore()
+        try {
+            const call = await callService.create({
+                scope,
+                calleeUserId: scope === 'P2P' ? String(targetId) : undefined,
+                groupId: scope === 'GROUP' ? String(targetId) : undefined,
+                callType: type === 'video' ? 'VIDEO' : 'AUDIO',
+                clientMutationId: newClientMutationId()
+            })
+            if (call && call.callId) {
+                callStore.setCurrentCallId(call.callId)
+                this.pendingCallId = call.callId
+            }
+        } catch (e) {
+            console.warn('[WebRTC] 创建通话会话失败，降级为 WS 隐式建会话', e)
+        }
     }
 
     // 发起通话
@@ -57,12 +105,10 @@ class WebRTCService {
         callStore.startCall(targetUserInfo, type, mode)
 
         if (mode === 'p2p') {
-            // P2P 模式
+            // P2P 模式：先建服务端会话（幂等），再由信令携带 callId 协商
             await this.initLocalMedia()
-
-            const messageType = type === 'video' ? 6 : 5
-            const content = `发起${type === 'video' ? '视频' : '语音'}通话`
-            chatStore.sendCallMessage(targetId, content, messageType, 'p2p')
+            await this.ensureIceServers()
+            await this.createServerCall('P2P', targetId, type)
 
             await this.createPeerConnection(targetId)
 
@@ -75,6 +121,8 @@ class WebRTCService {
         } else {
             // 群聊模式
             console.log('[WebRTC] 发送群聊通话邀请')
+            await this.ensureIceServers()
+            await this.createServerCall('GROUP', targetId, type)
 
             const content = JSON.stringify({
                 type: 'GROUP_CALL_INVITE',
@@ -168,6 +216,7 @@ class WebRTCService {
             data: JSON.stringify({
                 type,
                 payload,
+                callId: callStore.currentCallId || undefined,
                 senderId: senderUserInfo.id,
                 senderUserInfo
             })
@@ -208,6 +257,17 @@ class WebRTCService {
             return
         }
 
+        const incomingCallId = callStore.currentCallId || this.pendingCallId
+        if (incomingCallId) {
+            try {
+                await callService.accept(incomingCallId)
+                callStore.setCurrentCallId(incomingCallId)
+            } catch (e) {
+                console.warn('[WebRTC] 接听状态上报失败', e)
+            }
+        }
+
+        await this.ensureIceServers()
         await this.initLocalMedia()
         await this.createPeerConnection(targetId)
         const pc = this.peerConnections.get(targetId)
@@ -236,6 +296,10 @@ class WebRTCService {
     // 拒绝通话
     rejectCall() {
         const callStore = useCallStore()
+        const callId = callStore.currentCallId || this.pendingCallId
+        if (callId) {
+            callService.reject(callId).catch((e) => console.warn('[WebRTC] 拒接状态上报失败', e))
+        }
 
         // 立即更新 UI 状态
         callStore.reset()
@@ -250,6 +314,13 @@ class WebRTCService {
     // 挂断通话
     hangup() {
         const callStore = useCallStore()
+
+        const callId = callStore.currentCallId
+        if (callId) {
+            callService.hangup(callId)
+                .then((view) => callStore.setEndReason(view?.endReason || null))
+                .catch((e) => console.warn('[WebRTC] 挂断状态上报失败', e))
+        }
 
         // 立即更新 UI 状态
         callStore.endCall()
@@ -266,7 +337,15 @@ class WebRTCService {
     // 处理信令消息
     async handleSignal(data: any) {
         const callStore = useCallStore()
-        const { type, payload, senderId, senderUserInfo } = data
+        const { type, payload, senderId, senderUserInfo, callId } = data
+
+        // 服务端会在转发报文中注入 callId，接听/拒接时用它上报 HTTP
+        if (callId) {
+            this.pendingCallId = String(callId)
+            if (!callStore.currentCallId) {
+                callStore.setCurrentCallId(String(callId))
+            }
+        }
 
         switch (type) {
             case 'offer':
@@ -414,7 +493,7 @@ class WebRTCService {
         if (this.peerConnections.has(targetId)) return
 
         console.log('[WebRTC] Creating PC for', targetId)
-        const pc = new RTCPeerConnection(rtcConfig)
+        const pc = new RTCPeerConnection(this.rtcConfig)
 
         // 添加本地轨道
         if (this.localMediaStream) {
@@ -511,6 +590,7 @@ class WebRTCService {
             data: JSON.stringify({
                 type,
                 payload,
+                callId: callStore.currentCallId || undefined,
                 senderId: senderUserInfo.id,
                 senderUserInfo
             })
@@ -586,6 +666,7 @@ class WebRTCService {
         this.localStream.value = null
         this.pendingOffers.clear()
         this.candidateQueues.clear()
+        this.pendingCallId = null
     }
 }
 

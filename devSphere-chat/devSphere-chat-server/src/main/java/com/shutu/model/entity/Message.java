@@ -29,8 +29,14 @@ public class Message implements Serializable {
 
     private Long serverMsgId;
 
+    /** 房间内消息序号（对外 messageSeq） */
+    private Long roomSeq;
+
+    /** 消息版本 */
+    private Integer messageVersion;
+
     /**
-     * 客户端临时ID (幂等去重)
+     * 客户端临时ID (幂等去重) → 协议 clientMessageId
      */
     private String tempId;
 
@@ -49,6 +55,12 @@ public class Message implements Serializable {
      */
     private String content;
 
+    /** 结构化正文 JSON */
+    private String bodyJson;
+
+    /** 搜索文本 */
+    private String searchText;
+
     /**
      * 回复的消息内容
      */
@@ -58,6 +70,9 @@ public class Message implements Serializable {
      * 消息状态 0正常 1删除
      */
     private Integer status;
+
+    /** 撤回时间 */
+    private Date recalledAt;
 
     /**
      * 与回复的消息间隔多少条

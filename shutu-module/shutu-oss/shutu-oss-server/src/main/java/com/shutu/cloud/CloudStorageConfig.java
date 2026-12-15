@@ -52,4 +52,7 @@ public class CloudStorageConfig implements Serializable {
     @Schema(description = "MinIO上传路径前缀")
     private String minioPrefix;
 
+    @Schema(description = "客户端可访问的 MinIO S3 API 地址。不要填写控制台端口 9001。为空时头像地址回退到 minioEndPoint。")
+    private String minioPublicEndPoint;
+
 }

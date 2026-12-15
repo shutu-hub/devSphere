@@ -3,8 +3,9 @@ info:
   title: DevSphere Desktop IM API
   version: 1.0.0-phase1
   description: |
-    阶段一冻结契约。所有 /im/v1 与桌面会话、私有附件接口均为 **已冻结、待业务实现**，
-    当前不可调用。实现状态字段 x-implementation-status: CONTRACT_ONLY。
+    Desktop IM 契约。每条路径带 x-implementation-status：
+    IMPLEMENTED=可调用；CONTRACT_ONLY=仅契约未实现。
+    阶段四已实现公开接待 MVP（接待点/会话/坐席/审计/指标）；用户搜索仍为数字 ID 最小实现。
 servers:
   - url: https://{gatewayHost}
     description: 外部前缀以 Nacos 网关为准
@@ -16,6 +17,11 @@ tags:
   - name: sync
   - name: auth-desktop
   - name: attachments
+  - name: reception
+  - name: calls
+  - name: message-actions
+  - name: favorites
+  - name: reminders
 x-id-rules:
   allIds: string
   clientMessageId: 发送幂等 (roomId,fromUserId,clientMessageId)
@@ -30,7 +36,7 @@ paths:
     get:
       tags: [conversations]
       summary: 会话分页
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       parameters:
         - in: query
@@ -55,7 +61,7 @@ paths:
     get:
       tags: [conversations]
       summary: 会话详情
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/RoomId"
@@ -71,7 +77,7 @@ paths:
     patch:
       tags: [conversations]
       summary: 置顶/免打扰/隐藏
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/RoomId"
@@ -90,7 +96,7 @@ paths:
     post:
       tags: [conversations]
       summary: 个人历史清空（minVisibleSeq，不删他人消息）
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/RoomId"
@@ -110,7 +116,7 @@ paths:
     post:
       tags: [conversations]
       summary: 显式已读（查询接口不得隐式更新已读）
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/RoomId"
@@ -131,7 +137,7 @@ paths:
     post:
       tags: [messages]
       summary: HTTP 发送
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -152,7 +158,7 @@ paths:
     get:
       tags: [messages]
       summary: 历史游标分页（只读，不改已读）
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/RoomId"
@@ -174,7 +180,7 @@ paths:
     get:
       tags: [messages]
       summary: 定位单条
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/RoomId"
@@ -191,7 +197,7 @@ paths:
     post:
       tags: [messages]
       summary: 撤回
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/RoomId"
@@ -216,7 +222,7 @@ paths:
     get:
       tags: [messages]
       summary: 房间内搜索
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/RoomId"
@@ -239,7 +245,7 @@ paths:
     get:
       tags: [messages]
       summary: 可见附件列表
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/RoomId"
@@ -251,18 +257,126 @@ paths:
   /im/v1/contacts:
     get:
       tags: [contacts]
-      summary: 联系人列表
-      x-implementation-status: CONTRACT_ONLY
+      summary: 联系人列表（含昵称/头像/备注/标签，按备注名或昵称排序）
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: tagId
+          required: false
+          schema: { type: string }
+          description: 仅返回打了该标签的好友
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ContactView" }
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/contacts/{userId}/tags:
+    put:
+      tags: [contacts]
+      summary: 全量替换某位好友的标签集合
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: userId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                tagIds:
+                  type: array
+                  maxItems: 20
+                  items: { type: string }
+      responses:
+        "200":
+          description: "{ userId, tagIds }"
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/contact-tags:
+    get:
+      tags: [contacts]
+      summary: 本人标签列表（含联系人计数，首次调用自动创建"特别关心"系统标签）
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       responses:
-        "200": { description: ContactView[] }
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ContactTagView" }
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      tags: [contacts]
+      summary: 创建标签（同名冲突返回 VALIDATION_FAILED）
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 32 }
+                color: { type: string, maxLength: 16, nullable: true }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContactTagView" }
+        default:
+          $ref: "#/components/responses/Error"
+  /im/v1/contact-tags/{tagId}:
+    patch:
+      tags: [contacts]
+      summary: 修改标签名称或颜色
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: tagId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, maxLength: 32 }
+                color: { type: string, maxLength: 16, nullable: true }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContactTagView" }
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      tags: [contacts]
+      summary: 删除标签（系统标签不可删除）
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: tagId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: "{ tagId, deleted }"
         default:
           $ref: "#/components/responses/Error"
   /im/v1/users/search:
     get:
       tags: [contacts]
       summary: 用户搜索
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       parameters:
         - in: query
@@ -277,7 +391,7 @@ paths:
     get:
       tags: [contacts]
       summary: 最小公开名片
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       parameters:
         - in: path
@@ -292,7 +406,7 @@ paths:
     post:
       tags: [contacts]
       summary: 好友申请
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       requestBody:
         content:
@@ -312,7 +426,7 @@ paths:
     post:
       tags: [contacts]
       summary: 接受/拒绝
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       parameters:
         - in: path
@@ -336,7 +450,7 @@ paths:
     post:
       tags: [groups]
       summary: 建群
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       requestBody:
         content:
@@ -351,7 +465,7 @@ paths:
     patch:
       tags: [groups]
       summary: 群资料
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/RoomId"
@@ -363,7 +477,7 @@ paths:
     post:
       tags: [groups]
       summary: 邀请成员
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/RoomId"
@@ -375,7 +489,7 @@ paths:
     get:
       tags: [sync]
       summary: 一致快照 Bootstrap
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       responses:
         "200":
@@ -389,7 +503,7 @@ paths:
     get:
       tags: [sync]
       summary: 用户事件增量
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       parameters:
         - in: query
@@ -404,7 +518,7 @@ paths:
     get:
       tags: [sync]
       summary: 房间事件增量
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/RoomId"
@@ -419,7 +533,7 @@ paths:
     get:
       tags: [attachments]
       summary: 鉴权流式下载（聊天侧代理）
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/RoomId"
@@ -436,7 +550,7 @@ paths:
     post:
       tags: [auth-desktop]
       summary: 桌面登录签发会话
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       requestBody:
         content:
           application/json:
@@ -454,7 +568,7 @@ paths:
     post:
       tags: [auth-desktop]
       summary: 刷新轮换（短窗口幂等回放）
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       requestBody:
         content:
           application/json:
@@ -472,7 +586,7 @@ paths:
     post:
       tags: [auth-desktop]
       summary: 退出当前会话
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       responses:
         "204": { description: logged out }
@@ -482,17 +596,17 @@ paths:
     get:
       tags: [auth-desktop]
       summary: 设备列表
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       responses:
-        "200": { description: SessionView[] }
+        "200": { description: "SessionView[]" }
         default:
           $ref: "#/components/responses/Error"
   /auth/desktop/v1/sessions/{sessionId}/revoke:
     post:
       tags: [auth-desktop]
       summary: 按设备撤销
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       parameters:
         - in: path
@@ -503,11 +617,81 @@ paths:
         "204": { description: revoked }
         default:
           $ref: "#/components/responses/Error"
+  /auth/desktop/v1/me/avatar:
+    post:
+      tags: [auth-desktop]
+      summary: 上传当前桌面用户头像
+      description: >
+        认证服务 context-path 是 /auth，Controller 映射是 /desktop/v1/me/avatar，
+        因此客户端路径为 POST /auth/desktop/v1/me/avatar。网关需保留 /auth 前缀转发，不要再 StripPrefix。
+        成功响应直接返回 DTO，不使用管理端 Result 包装。userId 是字符串。
+        客户端只提交 file，服务端忽略伪造的 userId、headUrl、bucket 和 objectKey。
+        错误体为 ErrorBody。401：AUTH_REQUIRED、SESSION_EXPIRED、SESSION_REVOKED。
+        400：FILE_EMPTY、IMAGE_DECODE_FAILED、IMAGE_DIMENSIONS_EXCEEDED、ANIMATED_IMAGE_REJECTED、VALIDATION_FAILED。
+        404：USER_NOT_FOUND。413：FILE_TOO_LARGE。415：UNSUPPORTED_MEDIA_TYPE。
+        503：STORAGE_UNAVAILABLE、AVATAR_UPDATE_FAILED、SERVICE_UNAVAILABLE。
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: JPEG、PNG 或 WebP，默认最大 5 MiB
+      responses:
+        "200":
+          description: 已持久化的当前用户头像
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DesktopAvatarView"
+        "400":
+          description: FILE_EMPTY / IMAGE_DECODE_FAILED / IMAGE_DIMENSIONS_EXCEEDED / ANIMATED_IMAGE_REJECTED / VALIDATION_FAILED
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+        "401":
+          description: AUTH_REQUIRED / SESSION_EXPIRED / SESSION_REVOKED
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+        "404":
+          description: USER_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+        "413":
+          description: FILE_TOO_LARGE
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+        "415":
+          description: UNSUPPORTED_MEDIA_TYPE
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+        "503":
+          description: STORAGE_UNAVAILABLE / AVATAR_UPDATE_FAILED / SERVICE_UNAVAILABLE
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
   /oss/im/v1/attachments:
     post:
       tags: [attachments]
       summary: 私有附件流式上传 → status=READY
-      x-implementation-status: CONTRACT_ONLY
+      x-implementation-status: IMPLEMENTED
       security: [{ bearerAuth: [] }]
       responses:
         "200":
@@ -517,6 +701,633 @@ paths:
                 $ref: "#/components/schemas/AttachmentView"
         default:
           $ref: "#/components/responses/Error"
+  /im/v1/reception-points:
+    get:
+      tags: [reception]
+      summary: 列出可见公开接待点（签名游标）
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [OPEN, CLOSED, PAUSED] } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer } }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CursorPageReceptionPoint" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [reception]
+      summary: 创建接待点（创建者成为 ADMIN）
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateReceptionPoint" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReceptionPointView" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/reception-points/{receptionPointId}:
+    get:
+      tags: [reception]
+      summary: 接待点公开详情（不含坐席隐私）
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: receptionPointId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReceptionPointView" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [reception]
+      summary: 更新接待点配置（ADMIN）
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: receptionPointId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateReceptionPoint" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReceptionPointView" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/reception-points/{receptionPointId}/agents:
+    post:
+      tags: [reception]
+      summary: 授权/更新坐席（SUPERVISOR/ADMIN）
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: receptionPointId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpsertReceptionAgent" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReceptionAgentView" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/reception-points/{receptionPointId}/agents/{agentUserId}:
+    delete:
+      tags: [reception]
+      summary: 撤销坐席授权（不删审计）
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: receptionPointId, in: path, required: true, schema: { type: string } }
+        - { name: agentUserId, in: path, required: true, schema: { type: string } }
+        - { name: clientMutationId, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { type: object }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/reception-points/{receptionPointId}/metrics:
+    get:
+      tags: [reception]
+      summary: 基础运营指标（有界时间范围）
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: receptionPointId, in: path, required: true, schema: { type: string } }
+        - { name: from, in: query, required: true, schema: { type: string, format: date-time } }
+        - { name: to, in: query, required: true, schema: { type: string, format: date-time } }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReceptionMetricsView" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/reception-sessions:
+    get:
+      tags: [reception]
+      summary: 访客自己的会话，或坐席按接待点查队列/活跃
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: receptionPointId, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer } }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CursorPageReceptionSession" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [reception]
+      summary: 创建接待会话并绑定 room
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateReceptionSession" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReceptionSessionView" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/reception-sessions/{sessionId}:
+    get:
+      tags: [reception]
+      summary: 接待会话详情
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReceptionSessionView" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/reception-sessions/{sessionId}/claim:
+    post:
+      tags: [reception]
+      summary: 坐席领取
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReceptionSessionAction" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReceptionSessionView" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/reception-sessions/{sessionId}/release:
+    post:
+      tags: [reception]
+      summary: 释放回队列
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReceptionSessionAction" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReceptionSessionView" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/reception-sessions/{sessionId}/assign:
+    post:
+      tags: [reception]
+      summary: 主管转派
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReceptionSessionAction" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReceptionSessionView" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/reception-sessions/{sessionId}/pause:
+    post:
+      tags: [reception]
+      summary: 暂停
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReceptionSessionAction" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReceptionSessionView" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/reception-sessions/{sessionId}/resume:
+    post:
+      tags: [reception]
+      summary: 恢复
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReceptionSessionAction" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReceptionSessionView" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/reception-sessions/{sessionId}/close:
+    post:
+      tags: [reception]
+      summary: 结束会话
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReceptionSessionAction" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReceptionSessionView" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/reception-sessions/{sessionId}/reopen:
+    post:
+      tags: [reception]
+      summary: 重新入队（持久化为 WAITING）
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReceptionSessionAction" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReceptionSessionView" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/reception-sessions/{sessionId}/audit:
+    get:
+      tags: [reception]
+      summary: 审计记录（SUPERVISOR/ADMIN）
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer } }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CursorPageReceptionAudit" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/reception-agents:
+    get:
+      tags: [reception]
+      summary: 列出接待点坐席
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: receptionPointId, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ReceptionAgentView" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/reception-agents/me/status:
+    patch:
+      tags: [reception]
+      summary: 更新当前坐席状态
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: receptionPointId, in: query, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateReceptionAgentStatus" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReceptionAgentView" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/rooms/{roomId}/messages/{messageId}:
+    delete:
+      tags: [message-actions]
+      summary: 个人删除（仅当前用户不可见）
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: roomId, in: path, required: true, schema: { type: string } }
+        - { name: messageId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeleteResult" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/rooms/{roomId}/messages/batch-delete:
+    post:
+      tags: [message-actions]
+      summary: 批量个人删除（上限 100）
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: roomId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BatchDelete" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BatchDeleteResult" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/rooms/{sourceRoomId}/messages/forward:
+    post:
+      tags: [message-actions]
+      summary: 转发到多个目标会话（本期仅文本/代码）
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: sourceRoomId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ForwardMessages" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ForwardResult" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/rooms/{roomId}/messages/{messageId}/translate:
+    post:
+      tags: [message-actions]
+      summary: 翻译单条消息（默认关闭，需配置私有化 Provider）
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: roomId, in: path, required: true, schema: { type: string } }
+        - { name: messageId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TranslateMessage" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TranslationView" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/favorites:
+    get:
+      tags: [favorites]
+      summary: 本人收藏游标分页
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: cursor
+          schema: { type: string }
+        - in: query
+          name: limit
+          schema: { type: integer, maximum: 100 }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CursorPageFavorite" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [favorites]
+      summary: 收藏消息（幂等）
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateFavorite" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FavoriteView" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/favorites/{messageId}:
+    delete:
+      tags: [favorites]
+      summary: 取消收藏（幂等）
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: messageId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: "{ messageId, removed }"
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/reminders:
+    get:
+      tags: [reminders]
+      summary: 本人提醒游标分页
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: status
+          schema: { type: string, enum: [PENDING, FIRED, CANCELLED] }
+        - in: query
+          name: cursor
+          schema: { type: string }
+        - in: query
+          name: limit
+          schema: { type: integer, maximum: 100 }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CursorPageReminder" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [reminders]
+      summary: 创建提醒（同一消息同一时间点幂等）
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateReminder" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReminderView" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/reminders/{reminderId}:
+    delete:
+      tags: [reminders]
+      summary: 取消提醒（幂等）
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: reminderId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: "{ reminderId, cancelled }"
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/calls/ice-servers:
+    get:
+      tags: [calls]
+      summary: 下发 STUN 与带时效签名的 TURN 临时凭证
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: 未配置 turn-secret 时自动降级为仅 STUN
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IceServerConfig" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/calls:
+    post:
+      tags: [calls]
+      summary: 创建通话会话（P2P 需好友，GROUP 需群成员）
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateCall" }
+      responses:
+        "200":
+          description: clientMutationId 重复时返回同一 callId
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CallView" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/calls/history:
+    get:
+      tags: [calls]
+      summary: 本人通话记录游标分页（仅已结束会话）
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: cursor
+          schema: { type: string }
+        - in: query
+          name: limit
+          schema: { type: integer, maximum: 100 }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CursorPageCall" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/calls/{callId}:
+    get:
+      tags: [calls]
+      summary: 通话详情与参与者状态
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: callId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CallView" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/calls/{callId}/accept:
+    post:
+      tags: [calls]
+      summary: 接听（RINGING→ACTIVE，重复调用幂等）
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: callId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CallView" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/calls/{callId}/reject:
+    post:
+      tags: [calls]
+      summary: 拒接
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: callId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CallAction" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CallView" }
+        default: { $ref: "#/components/responses/Error" }
+  /im/v1/calls/{callId}/hangup:
+    post:
+      tags: [calls]
+      summary: 挂断；ACTIVE→COMPLETED，RINGING 主叫→CANCELLED
+      x-implementation-status: IMPLEMENTED
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: callId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CallView" }
+        default: { $ref: "#/components/responses/Error" }
 components:
   securitySchemes:
     bearerAuth:
@@ -541,6 +1352,219 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorBody"
   schemas:
+    ContactView:
+      type: object
+      properties:
+        userId: { type: string }
+        displayName: { type: string, nullable: true, description: "auth 服务 realName 优先，回退 username" }
+        avatar: { type: string, nullable: true }
+        remark: { type: string, nullable: true }
+        relationshipStatus: { type: string }
+        tagIds:
+          type: array
+          items: { type: string }
+        specialCare: { type: boolean, description: "是否打了 SPECIAL_CARE 系统标签" }
+    ContactTagView:
+      type: object
+      properties:
+        tagId: { type: string }
+        name: { type: string }
+        color: { type: string, nullable: true }
+        sysKey: { type: string, nullable: true, enum: [SPECIAL_CARE] }
+        sortOrder: { type: integer }
+        contactCount: { type: integer }
+    ReplyPreviewView:
+      type: object
+      description: 被引用消息的安全摘要；不可见时 snippet 为空
+      properties:
+        messageId: { type: string }
+        fromUserId: { type: string, nullable: true }
+        kind: { type: string, nullable: true }
+        snippet: { type: string }
+        recalled: { type: boolean }
+        deleted: { type: boolean }
+    DeleteResult:
+      type: object
+      properties:
+        messageId: { type: string }
+        deleted: { type: boolean }
+    BatchDelete:
+      type: object
+      required: [messageIds]
+      properties:
+        messageIds:
+          type: array
+          maxItems: 100
+          items: { type: string }
+        clientMutationId: { type: string, nullable: true }
+    BatchDeleteResult:
+      type: object
+      properties:
+        deleted: { type: array, items: { type: string } }
+        missing: { type: array, items: { type: string } }
+        denied: { type: array, items: { type: string } }
+    ForwardMessages:
+      type: object
+      required: [messageIds, targetRoomIds]
+      properties:
+        messageIds:
+          type: array
+          maxItems: 20
+          items: { type: string }
+        targetRoomIds:
+          type: array
+          maxItems: 10
+          items: { type: string }
+        note: { type: string, nullable: true }
+        clientMutationId: { type: string, nullable: true }
+    ForwardResult:
+      type: object
+      properties:
+        results:
+          type: array
+          items:
+            type: object
+            properties:
+              targetRoomId: { type: string }
+              messageIds: { type: array, items: { type: string } }
+              error: { type: string, nullable: true }
+        skipped:
+          type: array
+          items:
+            type: object
+            properties:
+              messageId: { type: string }
+              reason: { type: string, enum: [MESSAGE_NOT_FOUND, UNSUPPORTED_KIND, INVALID_ID] }
+    TranslateMessage:
+      type: object
+      required: [targetLanguage]
+      properties:
+        targetLanguage: { type: string, example: "zh-CN" }
+        clientRequestId: { type: string, nullable: true }
+    TranslationView:
+      type: object
+      properties:
+        messageId: { type: string }
+        targetLanguage: { type: string }
+        sourceLanguage: { type: string, nullable: true }
+        translatedText: { type: string }
+        provider: { type: string }
+        cached: { type: boolean }
+        messageVersion: { type: integer }
+    CreateFavorite:
+      type: object
+      required: [roomId, messageId]
+      properties:
+        roomId: { type: string }
+        messageId: { type: string }
+        clientMutationId: { type: string, nullable: true }
+    FavoriteView:
+      type: object
+      properties:
+        messageId: { type: string }
+        roomId: { type: string }
+        createdAt: { type: string, nullable: true }
+        status: { type: string, enum: [OK, EXPIRED] }
+        message:
+          type: object
+          nullable: true
+          properties:
+            kind: { type: string, nullable: true }
+            fromUserId: { type: string, nullable: true }
+            snippet: { type: string }
+            createdAt: { type: string, nullable: true }
+    CursorPageFavorite:
+      type: object
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/FavoriteView" } }
+        nextCursor: { type: string, nullable: true }
+        hasMore: { type: boolean }
+        upperBound: { type: string, nullable: true }
+    CreateReminder:
+      type: object
+      required: [roomId, messageId, remindAt]
+      properties:
+        roomId: { type: string }
+        messageId: { type: string }
+        remindAt: { type: string, example: "2026-12-13T09:00:00Z" }
+        clientMutationId: { type: string, nullable: true }
+    ReminderView:
+      type: object
+      properties:
+        reminderId: { type: string }
+        roomId: { type: string }
+        messageId: { type: string }
+        remindAt: { type: string, nullable: true }
+        status: { type: string, enum: [PENDING, FIRED, CANCELLED] }
+        createdAt: { type: string, nullable: true }
+        firedAt: { type: string, nullable: true }
+    CursorPageReminder:
+      type: object
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/ReminderView" } }
+        nextCursor: { type: string, nullable: true }
+        hasMore: { type: boolean }
+        upperBound: { type: string, nullable: true }
+    CreateCall:
+      type: object
+      required: [scope, callType]
+      properties:
+        scope: { type: string, enum: [P2P, GROUP] }
+        calleeUserId: { type: string, nullable: true, description: "P2P 必填" }
+        groupId: { type: string, nullable: true, description: "GROUP 必填，值为会话 ID" }
+        callType: { type: string, enum: [AUDIO, VIDEO] }
+        clientMutationId: { type: string, nullable: true, description: "创建幂等键" }
+    CallAction:
+      type: object
+      properties:
+        reason: { type: string, nullable: true }
+        clientMutationId: { type: string, nullable: true }
+    CallParticipantView:
+      type: object
+      properties:
+        userId: { type: string }
+        role: { type: string, enum: [CALLER, CALLEE, MEMBER] }
+        state: { type: string, enum: [INVITED, JOINED, LEFT, REJECTED, MISSED] }
+        joinedAt: { type: string, nullable: true }
+        leftAt: { type: string, nullable: true }
+    CallView:
+      type: object
+      properties:
+        callId: { type: string }
+        scope: { type: string, enum: [P2P, GROUP] }
+        roomId: { type: string }
+        groupId: { type: string, nullable: true }
+        callType: { type: string, enum: [AUDIO, VIDEO] }
+        status: { type: string, enum: [RINGING, ACTIVE, ENDED] }
+        endReason:
+          type: string
+          nullable: true
+          enum: [COMPLETED, CANCELLED, REJECTED, MISSED, BUSY, FAILED, LOST]
+        initiatorUserId: { type: string }
+        calleeUserId: { type: string, nullable: true }
+        durationSeconds: { type: integer, nullable: true }
+        startedAt: { type: string }
+        answeredAt: { type: string, nullable: true }
+        endedAt: { type: string, nullable: true }
+        participants:
+          type: array
+          items: { $ref: "#/components/schemas/CallParticipantView" }
+    IceServerConfig:
+      type: object
+      properties:
+        iceServers:
+          type: array
+          items: { type: object, additionalProperties: true }
+        ttlSeconds: { type: integer }
+    CursorPageCall:
+      type: object
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/CallView" }
+        nextCursor: { type: string, nullable: true }
+        hasMore: { type: boolean }
+        upperBound: { type: string, nullable: true }
     ErrorBody:
       type: object
       required: [code, message, retryable]
@@ -658,6 +1682,7 @@ components:
           properties:
             unreadCount: { type: integer }
             pendingRequests: { type: integer }
+        contactVersion: { type: string }
     DesktopLogin:
       type: object
       required: [username, password, deviceId]
@@ -683,6 +1708,16 @@ components:
         sessionId: { type: string }
         userId: { type: string }
         deviceId: { type: string }
+    DesktopAvatarView:
+      type: object
+      required: [userId, headUrl]
+      properties:
+        userId:
+          type: string
+          description: 当前登录用户 ID，使用字符串避免大整数精度丢失
+        headUrl:
+          type: string
+          description: 持久化后的稳定头像地址，不是预签名 URL
     AttachmentView:
       type: object
       properties:
@@ -692,3 +1727,173 @@ components:
         sizeBytes: { type: integer, format: int64 }
         sha256: { type: string }
         status: { type: string, enum: [UPLOADING, READY, FAILED, DELETED] }
+    CreateReceptionPoint:
+      type: object
+      required: [name, clientMutationId]
+      properties:
+        name: { type: string }
+        avatar: { type: string }
+        description: { type: string }
+        status: { type: string, enum: [OPEN, CLOSED, PAUSED] }
+        timezone: { type: string }
+        queueLimit: { type: integer }
+        agentConcurrencyLimit: { type: integer }
+        welcomeMessage: { type: string }
+        allowedMessageKinds: { type: string }
+        allowAttachments: { type: boolean }
+        clientMutationId: { type: string }
+    UpdateReceptionPoint:
+      type: object
+      required: [clientMutationId]
+      properties:
+        name: { type: string }
+        avatar: { type: string }
+        description: { type: string }
+        status: { type: string, enum: [OPEN, CLOSED, PAUSED] }
+        timezone: { type: string }
+        queueLimit: { type: integer }
+        agentConcurrencyLimit: { type: integer }
+        welcomeMessage: { type: string }
+        allowedMessageKinds: { type: string }
+        allowAttachments: { type: boolean }
+        expectedConfigVersion: { type: integer }
+        clientMutationId: { type: string }
+    UpsertReceptionAgent:
+      type: object
+      required: [agentUserId, clientMutationId]
+      properties:
+        agentUserId: { type: string }
+        role: { type: string, enum: [AGENT, SUPERVISOR, ADMIN] }
+        capacity: { type: integer }
+        clientMutationId: { type: string }
+    CreateReceptionSession:
+      type: object
+      required: [receptionPointId, clientMutationId]
+      properties:
+        receptionPointId: { type: string }
+        subject: { type: string }
+        metadata: { type: string }
+        priority: { type: integer }
+        clientMutationId: { type: string }
+    ReceptionSessionAction:
+      type: object
+      required: [clientMutationId]
+      properties:
+        reason: { type: string }
+        expectedVersion: { type: string }
+        targetAgentUserId: { type: string }
+        clientMutationId: { type: string }
+    UpdateReceptionAgentStatus:
+      type: object
+      required: [status, clientMutationId]
+      properties:
+        status: { type: string, enum: [OFFLINE, AVAILABLE, BUSY, PAUSED] }
+        clientMutationId: { type: string }
+    ReceptionPointView:
+      type: object
+      properties:
+        receptionPointId: { type: string }
+        name: { type: string }
+        avatar: { type: string }
+        description: { type: string }
+        status: { type: string }
+        timezone: { type: string }
+        queueLimit: { type: integer }
+        agentConcurrencyLimit: { type: integer }
+        welcomeMessage: { type: string }
+        allowedMessageKinds: { type: string }
+        allowAttachments: { type: boolean }
+        configVersion: { type: integer, format: int64 }
+        acceptingVisitors: { type: boolean }
+        approximateQueueLength: { type: integer, nullable: true }
+        updatedAt: { type: string, format: date-time }
+    ReceptionSessionView:
+      type: object
+      properties:
+        sessionId: { type: string }
+        receptionPointId: { type: string }
+        visitorUserId: { type: string }
+        roomId: { type: string }
+        status: { type: string, enum: [NEW, WAITING, ASSIGNED, ACTIVE, PAUSED, CLOSED, EXPIRED] }
+        priority: { type: integer }
+        assignedAgentUserId: { type: string, nullable: true }
+        stateVersion: { type: string }
+        subject: { type: string, nullable: true }
+        queuePosition: { type: integer, nullable: true }
+        queueEnteredAt: { type: string, format: date-time, nullable: true }
+        assignedAt: { type: string, format: date-time, nullable: true }
+        lastActivityAt: { type: string, format: date-time }
+        closedAt: { type: string, format: date-time, nullable: true }
+        createdAt: { type: string, format: date-time }
+    ReceptionAgentView:
+      type: object
+      properties:
+        receptionPointId: { type: string }
+        agentUserId: { type: string }
+        role: { type: string }
+        status: { type: string }
+        capacity: { type: integer }
+        activeAssignments: { type: integer }
+        authorizationStatus: { type: string }
+        stateVersion: { type: string }
+        updatedAt: { type: string, format: date-time }
+    ReceptionAuditView:
+      type: object
+      properties:
+        auditId: { type: string }
+        sessionId: { type: string }
+        receptionPointId: { type: string }
+        actorUserId: { type: string }
+        action: { type: string }
+        fromStatus: { type: string }
+        toStatus: { type: string }
+        reason: { type: string }
+        requestId: { type: string }
+        clientMutationId: { type: string }
+        createdAt: { type: string, format: date-time }
+    ReceptionMetricsView:
+      type: object
+      properties:
+        receptionPointId: { type: string }
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        waitingCount: { type: integer, format: int64 }
+        activeCount: { type: integer, format: int64 }
+        closedCount: { type: integer, format: int64 }
+        averageWaitSeconds: { type: number, nullable: true }
+        agentLoads:
+          type: array
+          items:
+            type: object
+            properties:
+              agentUserId: { type: string }
+              status: { type: string }
+              capacity: { type: integer }
+              activeAssignments: { type: integer }
+    CursorPageReceptionPoint:
+      type: object
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/ReceptionPointView" }
+        nextCursor: { type: string, nullable: true }
+        hasMore: { type: boolean }
+        upperBound: { type: string, nullable: true }
+    CursorPageReceptionSession:
+      type: object
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/ReceptionSessionView" }
+        nextCursor: { type: string, nullable: true }
+        hasMore: { type: boolean }
+        upperBound: { type: string, nullable: true }
+    CursorPageReceptionAudit:
+      type: object
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/ReceptionAuditView" }
+        nextCursor: { type: string, nullable: true }
+        hasMore: { type: boolean }
+        upperBound: { type: string, nullable: true }

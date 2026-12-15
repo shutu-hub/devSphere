@@ -13,6 +13,9 @@ import com.shutu.commons.tools.utils.Result;
 import com.shutu.commons.tools.utils.SpringContextUtils;
 import com.shutu.dto.SysUserDTO;
 import com.shutu.feign.UserFeignClient;
+import com.shutu.im.application.ImMessageCommandService;
+import com.shutu.im.domain.ImActor;
+import com.shutu.im.protocol.ImProtocolException;
 import com.shutu.mapper.MessageMapper;
 import com.shutu.model.dto.chat.CursorPage;
 import com.shutu.model.dto.chat.MessageQueryRequest;
@@ -65,8 +68,7 @@ public class MessageServiceImpl extends ServiceImpl<MessageMapper, Message>
         Long loginUserId = SecurityUser.getUserId();
         Long minMsgId = getMinMsgId(roomId, loginUserId);
 
-        // 2. 异步更新已读状态
-        updateReadStatusAsync(roomId, loginUserId);
+        // 查询不得改已读；已读仅走显式 report-read / conversation API
 
         // 获取房间最新消息ID，用于缓存新鲜度校验,避免缓存和数据库的不一致性
         Room room = Db.lambdaQuery(Room.class).select(Room::getLastMsgId)
@@ -144,24 +146,34 @@ public class MessageServiceImpl extends ServiceImpl<MessageMapper, Message>
     public void recallMessage(Long messageId) {
         Long userId = SecurityUser.getUserId();
         Message message = this.getById(messageId);
+        if (message == null && messageId != null) {
+            message = this.getOne(new LambdaQueryWrapper<Message>()
+                    .eq(Message::getServerMsgId, messageId)
+                    .last("limit 1"));
+        }
         if (message == null) {
             throw new CommonException("消息不存在", ErrorCode.DATA_NOT_EXIST);
         }
-
-        if (!message.getFromUid().equals(userId)) {
-            throw new CommonException("只能撤回自己的消息", ErrorCode.FORBIDDEN);
+        try {
+            ImMessageCommandService commandService =
+                    SpringContextUtils.getBean(ImMessageCommandService.class);
+            commandService.recall(
+                    ImActor.ofUser(userId),
+                    Long.toString(message.getRoomId()),
+                    Long.toString(message.getServerMsgId()),
+                    "legacy-recall-" + UUID.randomUUID()
+            );
+        } catch (ImProtocolException ex) {
+            throw new CommonException(ex.getMessage(), mapRecallError(ex));
         }
+    }
 
-        // 检查时间 (2分钟内)
-        long diff = System.currentTimeMillis() - message.getCreateTime().getTime();
-        if (diff > 2 * 60 * 1000) {
-            throw new CommonException("超过2分钟的消息无法撤回", ErrorCode.FORBIDDEN);
-        }
-
-        // 修改消息类型为撤回
-        message.setType(com.shutu.model.enums.chat.MessageTypeEnum.RECALL.getType());
-        message.setContent("撤回了一条消息");
-        this.updateById(message);
+    private static int mapRecallError(ImProtocolException ex) {
+        return switch (ex.getCode()) {
+            case MESSAGE_NOT_FOUND -> ErrorCode.DATA_NOT_EXIST;
+            case MESSAGE_RECALL_EXPIRED, ROOM_ACCESS_DENIED -> ErrorCode.FORBIDDEN;
+            default -> ErrorCode.INTERNAL_SERVER_ERROR;
+        };
     }
 
     /**

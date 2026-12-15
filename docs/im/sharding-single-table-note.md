@@ -23,3 +23,13 @@
 ## 事务边界
 
 阶段一保持单物理源 `ds0`。消息、房间、事件本地事务；OSS 跨服务无分布式事务。
+
+## JDBC 凭证
+
+`ShardingDataSourceConfig` 解析顺序：
+
+1. 环境变量 / 系统属性 `IM_JDBC_URL`、`IM_JDBC_USERNAME`、`IM_JDBC_PASSWORD`（可选覆盖）
+2. Nacos `datasource.yaml` 中的 `spring.datasource.druid.*`（及 `spring.datasource.*` 兜底）
+3. `sharding-config.yml` 中的默认 URL/用户名；密码缺失则启动失败并提示
+
+IDEA 本地一般无需再配 `IM_JDBC_PASSWORD`，只要 Nacos 可达且 `datasource.yaml` 有密码即可。

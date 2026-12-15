@@ -25,6 +25,15 @@ public final class ImSchemaMigrator {
         // V005/V006 可同库演练
         applyV005(conn);
         applyV006(conn);
+        applyV008(conn);
+        applyV009(conn);
+        applyV010(conn);
+        applyV011(conn);
+        applyV012(conn);
+        applyV013(conn);
+        applyV014(conn);
+        applyV015(conn);
+        applyV016(conn);
         if (applyV007Constraints) {
             List<String> blockers = validateForV007(conn);
             if (!blockers.isEmpty()) {
@@ -292,6 +301,298 @@ public final class ImSchemaMigrator {
         }
     }
 
+    public static void applyV008(Connection conn) throws SQLException {
+        addIndex(conn, "im_event", "idx_event_created", "(created_at)");
+        // SESSION_REVOKED 按 session 幂等：仅该类型生成去重键，其它事件为 NULL（允许多行）
+        if (!columnExists(conn, "im_event", "session_revoke_key")) {
+            try (Statement st = conn.createStatement()) {
+                st.execute("""
+                        ALTER TABLE im_event
+                          ADD COLUMN session_revoke_key VARCHAR(160)
+                            GENERATED ALWAYS AS (
+                              IF(event_type = 'SESSION_REVOKED' AND reference_id IS NOT NULL,
+                                 CONCAT(scope_type, ':', scope_id, ':', reference_id),
+                                 NULL)
+                            ) STORED
+                        """);
+            }
+        }
+        addUniqueIndex(conn, "im_event", "uk_session_revoked_dedupe", "(session_revoke_key)");
+    }
+
+    public static void applyV009(Connection conn) throws SQLException {
+        try (Statement st = conn.createStatement()) {
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS im_reception_point (
+                      id BIGINT UNSIGNED NOT NULL,
+                      name VARCHAR(64) NOT NULL,
+                      avatar VARCHAR(512) NULL,
+                      description VARCHAR(512) NULL,
+                      status VARCHAR(16) NOT NULL DEFAULT 'OPEN',
+                      timezone VARCHAR(64) NOT NULL DEFAULT 'UTC',
+                      queue_limit INT NOT NULL DEFAULT 100,
+                      agent_concurrency_limit INT NOT NULL DEFAULT 5,
+                      welcome_message VARCHAR(1024) NULL,
+                      allowed_message_kinds VARCHAR(128) NOT NULL DEFAULT 'TEXT,IMAGE,FILE,CODE',
+                      allow_attachments TINYINT(1) NOT NULL DEFAULT 1,
+                      config_version BIGINT NOT NULL DEFAULT 1,
+                      created_by BIGINT NOT NULL,
+                      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+                      updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+                      PRIMARY KEY (id),
+                      KEY idx_point_status_updated (status, updated_at)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                    """);
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS im_reception_agent (
+                      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                      reception_point_id BIGINT UNSIGNED NOT NULL,
+                      user_id BIGINT NOT NULL,
+                      role VARCHAR(16) NOT NULL DEFAULT 'AGENT',
+                      status VARCHAR(16) NOT NULL DEFAULT 'OFFLINE',
+                      capacity INT NOT NULL DEFAULT 5,
+                      active_assignments INT NOT NULL DEFAULT 0,
+                      authorization_status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
+                      state_version BIGINT NOT NULL DEFAULT 1,
+                      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+                      updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+                      PRIMARY KEY (id),
+                      UNIQUE KEY uk_point_user (reception_point_id, user_id),
+                      KEY idx_agent_user (user_id, authorization_status),
+                      KEY idx_agent_point_status (reception_point_id, status, authorization_status)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                    """);
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS im_reception_session (
+                      session_id BIGINT UNSIGNED NOT NULL,
+                      reception_point_id BIGINT UNSIGNED NOT NULL,
+                      visitor_user_id BIGINT NOT NULL,
+                      room_id BIGINT UNSIGNED NOT NULL,
+                      status VARCHAR(16) NOT NULL,
+                      priority INT NOT NULL DEFAULT 0,
+                      assigned_agent_id BIGINT NULL,
+                      state_version BIGINT NOT NULL DEFAULT 1,
+                      subject VARCHAR(256) NULL,
+                      metadata_json JSON NULL,
+                      queue_entered_at DATETIME(3) NULL,
+                      assigned_at DATETIME(3) NULL,
+                      last_activity_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+                      closed_at DATETIME(3) NULL,
+                      expire_at DATETIME(3) NULL,
+                      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+                      updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+                      PRIMARY KEY (session_id),
+                      UNIQUE KEY uk_room (room_id),
+                      KEY idx_visitor_created (visitor_user_id, created_at),
+                      KEY idx_queue (reception_point_id, status, priority, created_at, session_id),
+                      KEY idx_agent_live (assigned_agent_id, status),
+                      KEY idx_point_closed (reception_point_id, closed_at)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                    """);
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS im_reception_session_active (
+                      reception_point_id BIGINT UNSIGNED NOT NULL,
+                      visitor_user_id BIGINT NOT NULL,
+                      session_id BIGINT UNSIGNED NOT NULL,
+                      PRIMARY KEY (reception_point_id, visitor_user_id),
+                      UNIQUE KEY uk_active_session (session_id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                    """);
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS im_reception_audit (
+                      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                      session_id BIGINT UNSIGNED NULL,
+                      reception_point_id BIGINT UNSIGNED NOT NULL,
+                      actor_user_id BIGINT NOT NULL,
+                      action VARCHAR(64) NOT NULL,
+                      from_status VARCHAR(16) NULL,
+                      to_status VARCHAR(16) NULL,
+                      reason VARCHAR(512) NULL,
+                      request_id VARCHAR(64) NULL,
+                      client_mutation_id VARCHAR(64) NULL,
+                      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+                      PRIMARY KEY (id),
+                      KEY idx_audit_session (session_id, id),
+                      KEY idx_audit_point (reception_point_id, created_at)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                    """);
+        }
+    }
+
+    public static void applyV010(Connection conn) throws SQLException {
+        try (Statement st = conn.createStatement()) {
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS im_call_session (
+                      call_id BIGINT UNSIGNED NOT NULL,
+                      scope_type VARCHAR(8) NOT NULL,
+                      room_id BIGINT UNSIGNED NOT NULL,
+                      group_id BIGINT UNSIGNED NULL,
+                      initiator_user_id BIGINT NOT NULL,
+                      callee_user_id BIGINT NULL,
+                      call_type VARCHAR(8) NOT NULL,
+                      status VARCHAR(16) NOT NULL,
+                      end_reason VARCHAR(16) NULL,
+                      ended_by_user_id BIGINT NULL,
+                      started_at DATETIME(3) NOT NULL,
+                      answered_at DATETIME(3) NULL,
+                      ended_at DATETIME(3) NULL,
+                      duration_seconds INT NULL,
+                      participant_count INT NOT NULL DEFAULT 0,
+                      last_signal_at DATETIME(3) NOT NULL,
+                      state_version BIGINT NOT NULL DEFAULT 1,
+                      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+                      updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+                      PRIMARY KEY (call_id),
+                      KEY idx_pair_live (scope_type, callee_user_id, status),
+                      KEY idx_group_live (group_id, status),
+                      KEY idx_initiator (initiator_user_id, started_at),
+                      KEY idx_reap (status, last_signal_at)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                    """);
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS im_call_participant (
+                      call_id BIGINT UNSIGNED NOT NULL,
+                      user_id BIGINT NOT NULL,
+                      role VARCHAR(16) NOT NULL,
+                      state VARCHAR(16) NOT NULL,
+                      device_id VARCHAR(64) NULL,
+                      joined_at DATETIME(3) NULL,
+                      left_at DATETIME(3) NULL,
+                      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+                      updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+                      PRIMARY KEY (call_id, user_id),
+                      KEY idx_participant_user (user_id, call_id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                    """);
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS im_call_active (
+                      user_id BIGINT NOT NULL,
+                      call_id BIGINT UNSIGNED NOT NULL,
+                      updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+                      PRIMARY KEY (user_id),
+                      KEY idx_active_call (call_id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                    """);
+        }
+    }
+
+    public static void applyV011(Connection conn) throws SQLException {
+        List<String> tables = new ArrayList<>(List.of(ImLegacyMessageBackfillJob.HOT_TABLES));
+        if (tableExists(conn, ImLegacyMessageBackfillJob.ARCHIVE_TABLE)) {
+            tables.add(ImLegacyMessageBackfillJob.ARCHIVE_TABLE);
+        }
+        for (String table : tables) {
+            addColumn(conn, table, "forwarded_from_message_id", "BIGINT NULL");
+            addColumn(conn, table, "forwarded_from_room_id", "BIGINT NULL");
+            addIndex(conn, table, "idx_forwarded_from", "(forwarded_from_room_id, forwarded_from_message_id)");
+        }
+    }
+
+    public static void applyV012(Connection conn) throws SQLException {
+        try (Statement st = conn.createStatement()) {
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS im_message_deletion (
+                      user_id BIGINT NOT NULL,
+                      message_id BIGINT NOT NULL,
+                      room_id BIGINT NOT NULL,
+                      deleted_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+                      PRIMARY KEY (user_id, message_id),
+                      KEY idx_deletion_room (room_id, user_id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                    """);
+        }
+    }
+
+    public static void applyV013(Connection conn) throws SQLException {
+        try (Statement st = conn.createStatement()) {
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS im_message_favorite (
+                      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                      user_id BIGINT NOT NULL,
+                      room_id BIGINT NOT NULL,
+                      message_id BIGINT NOT NULL,
+                      source_kind VARCHAR(32) NULL,
+                      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+                      PRIMARY KEY (id),
+                      UNIQUE KEY uk_user_message (user_id, message_id),
+                      KEY idx_user_created (user_id, created_at, id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                    """);
+        }
+    }
+
+    public static void applyV014(Connection conn) throws SQLException {
+        try (Statement st = conn.createStatement()) {
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS im_message_translation (
+                      message_id BIGINT NOT NULL,
+                      target_language VARCHAR(16) NOT NULL,
+                      provider VARCHAR(32) NOT NULL,
+                      provider_version VARCHAR(32) NOT NULL,
+                      content_hash CHAR(64) NOT NULL,
+                      source_language VARCHAR(16) NULL,
+                      translated_text TEXT NOT NULL,
+                      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+                      PRIMARY KEY (message_id, target_language, provider, provider_version, content_hash),
+                      KEY idx_translation_created (created_at)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                    """);
+        }
+    }
+
+    public static void applyV015(Connection conn) throws SQLException {
+        try (Statement st = conn.createStatement()) {
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS im_message_reminder (
+                      reminder_id BIGINT UNSIGNED NOT NULL,
+                      user_id BIGINT NOT NULL,
+                      room_id BIGINT NOT NULL,
+                      message_id BIGINT NOT NULL,
+                      remind_at DATETIME(3) NOT NULL,
+                      status VARCHAR(16) NOT NULL DEFAULT 'PENDING',
+                      fired_at DATETIME(3) NULL,
+                      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+                      updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+                      PRIMARY KEY (reminder_id),
+                      UNIQUE KEY uk_user_message_at (user_id, message_id, remind_at),
+                      KEY idx_due (status, remind_at),
+                      KEY idx_user_status (user_id, status, remind_at)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                    """);
+        }
+    }
+
+    public static void applyV016(Connection conn) throws SQLException {
+        try (Statement st = conn.createStatement()) {
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS im_contact_tag (
+                      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                      user_id BIGINT NOT NULL,
+                      name VARCHAR(32) NOT NULL,
+                      color VARCHAR(16) NULL,
+                      sys_key VARCHAR(32) NULL,
+                      sort_order INT NOT NULL DEFAULT 0,
+                      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+                      updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+                      PRIMARY KEY (id),
+                      UNIQUE KEY uk_user_name (user_id, name),
+                      UNIQUE KEY uk_user_sys (user_id, sys_key),
+                      KEY idx_user_sort (user_id, sort_order, id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                    """);
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS im_contact_tag_rel (
+                      user_id BIGINT NOT NULL,
+                      tag_id BIGINT UNSIGNED NOT NULL,
+                      contact_user_id BIGINT NOT NULL,
+                      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+                      PRIMARY KEY (user_id, tag_id, contact_user_id),
+                      KEY idx_contact (user_id, contact_user_id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                    """);
+        }
+    }
+
     public static List<String> validateForV007(Connection conn) throws SQLException {
         List<String> blockers = new ArrayList<>();
         List<String> tables = new ArrayList<>(List.of(ImLegacyMessageBackfillJob.HOT_TABLES));
@@ -312,15 +613,57 @@ public final class ImSchemaMigrator {
             if (blankTemp > 0) {
                 blockers.add(table + " blank temp_id=" + blankTemp);
             }
-            long dupSeq = scalar(conn, """
+        }
+        // 跨热分表 UNION：同一房间若误落在多个物理表且 room_seq 相同，必须阻断
+        long crossHotDupSeq = scalar(conn, """
+                SELECT COUNT(*) FROM (
+                  SELECT room_id, room_seq FROM (
+                    SELECT room_id, room_seq FROM dev_sphere_message_0 WHERE room_seq IS NOT NULL
+                    UNION ALL SELECT room_id, room_seq FROM dev_sphere_message_1 WHERE room_seq IS NOT NULL
+                    UNION ALL SELECT room_id, room_seq FROM dev_sphere_message_2 WHERE room_seq IS NOT NULL
+                  ) x
+                  GROUP BY room_id, room_seq HAVING COUNT(*) > 1
+                ) t
+                """);
+        if (crossHotDupSeq > 0) {
+            blockers.add("cross-hot-shard dup room_seq groups=" + crossHotDupSeq);
+        }
+        if (tableExists(conn, ImLegacyMessageBackfillJob.ARCHIVE_TABLE)) {
+            long archiveDupSeq = scalar(conn, """
                     SELECT COUNT(*) FROM (
-                      SELECT room_id, room_seq FROM %s WHERE room_seq IS NOT NULL
-                      GROUP BY room_id, room_seq HAVING COUNT(*)>1
+                      SELECT room_id, room_seq FROM dev_sphere_message_archive
+                      WHERE room_seq IS NOT NULL
+                      GROUP BY room_id, room_seq HAVING COUNT(*) > 1
                     ) t
-                    """.formatted(table));
-            if (dupSeq > 0) {
-                blockers.add(table + " dup room_seq groups=" + dupSeq);
+                    """);
+            if (archiveDupSeq > 0) {
+                blockers.add(ImLegacyMessageBackfillJob.ARCHIVE_TABLE + " dup room_seq groups=" + archiveDupSeq);
             }
+        }
+        StringBuilder tempUnion = new StringBuilder("""
+                SELECT room_id, from_uid, temp_id FROM dev_sphere_message_0
+                  WHERE temp_id IS NOT NULL AND temp_id <> ''
+                UNION ALL SELECT room_id, from_uid, temp_id FROM dev_sphere_message_1
+                  WHERE temp_id IS NOT NULL AND temp_id <> ''
+                UNION ALL SELECT room_id, from_uid, temp_id FROM dev_sphere_message_2
+                  WHERE temp_id IS NOT NULL AND temp_id <> ''
+                """);
+        if (tableExists(conn, ImLegacyMessageBackfillJob.ARCHIVE_TABLE)) {
+            tempUnion.append("""
+                    UNION ALL SELECT room_id, from_uid, temp_id FROM dev_sphere_message_archive
+                      WHERE temp_id IS NOT NULL AND temp_id <> ''
+                    """);
+        }
+        long crossTempDup = scalar(conn, """
+                SELECT COUNT(*) FROM (
+                  SELECT room_id, from_uid, temp_id FROM (
+                    %s
+                  ) x
+                  GROUP BY room_id, from_uid, temp_id HAVING COUNT(*) > 1
+                ) t
+                """.formatted(tempUnion));
+        if (crossTempDup > 0) {
+            blockers.add("cross-table dup temp_id groups=" + crossTempDup);
         }
         return blockers;
     }
@@ -328,7 +671,11 @@ public final class ImSchemaMigrator {
     public static void applyV007(Connection conn) throws SQLException {
         for (String table : ImLegacyMessageBackfillJob.HOT_TABLES) {
             try (Statement st = conn.createStatement()) {
-                st.execute("ALTER TABLE " + table + " MODIFY COLUMN room_seq BIGINT NOT NULL");
+                // 先 NOT NULL，再 UNIQUE，避免多个 NULL 绕过唯一约束
+                st.execute("ALTER TABLE " + table
+                        + " MODIFY COLUMN room_seq BIGINT NOT NULL,"
+                        + " MODIFY COLUMN server_msg_id BIGINT NOT NULL,"
+                        + " MODIFY COLUMN temp_id VARCHAR(64) NOT NULL");
             }
             addUniqueIndex(conn, table, "uk_room_seq", "(room_id, room_seq)");
             addUniqueIndex(conn, table, "uk_room_from_temp", "(room_id, from_uid, temp_id)");
@@ -336,7 +683,9 @@ public final class ImSchemaMigrator {
         if (tableExists(conn, ImLegacyMessageBackfillJob.ARCHIVE_TABLE)) {
             try (Statement st = conn.createStatement()) {
                 st.execute("ALTER TABLE " + ImLegacyMessageBackfillJob.ARCHIVE_TABLE
-                        + " MODIFY COLUMN room_seq BIGINT NOT NULL");
+                        + " MODIFY COLUMN room_seq BIGINT NOT NULL,"
+                        + " MODIFY COLUMN server_msg_id BIGINT NOT NULL,"
+                        + " MODIFY COLUMN temp_id VARCHAR(64) NOT NULL");
             }
             addUniqueIndex(conn, ImLegacyMessageBackfillJob.ARCHIVE_TABLE, "uk_room_message_id",
                     "(room_id, server_msg_id)");

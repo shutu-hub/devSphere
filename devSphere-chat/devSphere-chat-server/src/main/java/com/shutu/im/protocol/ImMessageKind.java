@@ -14,11 +14,15 @@ public enum ImMessageKind {
     /** 旧视频，首期只识别不完整实现 */
     VIDEO_LEGACY,
     /** 旧撤回类型兼容读取；新协议用 status=RECALLED + MESSAGE_RECALLED 事件 */
-    RECALL_LEGACY;
+    RECALL_LEGACY,
+    /** 语音通话记录卡片（仅服务端可写） */
+    CALL_AUDIO,
+    /** 视频通话记录卡片（仅服务端可写） */
+    CALL_VIDEO;
 
     /**
      * 后端旧数字 type → 新 kind。
-     * 后端：1文本 2撤回 3图片 4语音 5视频 6文件。
+     * 后端：1文本 2撤回 3图片 4语音 5视频 6文件 7群通话邀请 8语音通话记录 9视频通话记录。
      * 前端曾出现 FILE=4 / 视频=6 冲突，新协议禁止再用数字。
      */
     public static ImMessageKind fromLegacyType(Integer legacyType) {
@@ -32,6 +36,8 @@ public enum ImMessageKind {
             case 4 -> VOICE_LEGACY;
             case 5 -> VIDEO_LEGACY;
             case 6 -> FILE;
+            case 8 -> CALL_AUDIO;
+            case 9 -> CALL_VIDEO;
             default -> throw new IllegalArgumentException("Unknown legacy message type: " + legacyType);
         };
     }
@@ -44,7 +50,14 @@ public enum ImMessageKind {
             case VOICE_LEGACY -> 4;
             case VIDEO_LEGACY -> 5;
             case FILE -> 6;
+            case CALL_AUDIO -> 8;
+            case CALL_VIDEO -> 9;
             case CODE, SYSTEM -> null;
         };
+    }
+
+    /** 通话记录卡片；只允许服务端组装，客户端发送入口必须拒绝。 */
+    public boolean isCallRecord() {
+        return this == CALL_AUDIO || this == CALL_VIDEO;
     }
 }

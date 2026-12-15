@@ -153,6 +153,23 @@ public class SysUserServiceImpl extends BaseServiceImpl<SysUserDao, SysUserEntit
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    public String updateOwnHeadUrl(Long userId, String headUrl) {
+        if (userId == null || headUrl == null || headUrl.isBlank()) {
+            return null;
+        }
+        int rows = baseDao.updateHeadUrl(userId, headUrl, userId);
+        if (rows != 1) {
+            return null;
+        }
+        SysUserEntity fresh = baseDao.getById(userId);
+        if (fresh == null || fresh.getHeadUrl() == null || !headUrl.equals(fresh.getHeadUrl())) {
+            throw new IllegalStateException("avatar head url was not persisted");
+        }
+        return fresh.getHeadUrl();
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
     public void delete(Long[] ids) {
         //逻辑删除
         logicDelete(ids, SysUserEntity.class);

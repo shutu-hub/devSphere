@@ -15,16 +15,23 @@ spring:
     allow-bean-definition-overriding: true
   cloud:
     nacos:
-      username: nacos
-      password: Zhao991023
+      username: ${nacos_username:nacos}
+      password: ${nacos_password:nacos}
       discovery:
         metadata:
           management:
             context-path: /actuator
-        server-addr: ${nacos_host:nacos-host}:${nacos_port:8848}
+        server-addr: ${nacos_host:127.0.0.1}:${nacos_port:8848}
+        # 本地开发强制注册本机 IP，避免 Feign 打到不可达网卡地址
+        ip: ${nacos_discovery_ip:127.0.0.1}
+        prefer-ip-address: true
         #nacos的命名空间ID，默认是public
         namespace: 629b307b-d91b-4c54-974f-a121ba0947ac
+        username: ${spring.cloud.nacos.username}
+        password: ${spring.cloud.nacos.password}
       config:
+        username: ${spring.cloud.nacos.username}
+        password: ${spring.cloud.nacos.password}
         server-addr: ${spring.cloud.nacos.discovery.server-addr}
         namespace: ${spring.cloud.nacos.discovery.namespace}
         group: DEFAULT_GROUP

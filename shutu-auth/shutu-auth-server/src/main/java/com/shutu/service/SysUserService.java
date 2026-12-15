@@ -31,6 +31,12 @@ public interface SysUserService extends BaseService<SysUserEntity> {
 
     void updateUserInfo(SysUserDTO dto);
 
+    /**
+     * 只更新指定用户的 head_url、updater 和 update_date。
+     * 用户不存在或未更新时返回 null；成功时返回数据库中的 head_url。
+     */
+    String updateOwnHeadUrl(Long userId, String headUrl);
+
     void delete(Long[] ids);
 
     /**

@@ -143,10 +143,16 @@ public class ChatController {
     }
 
     /**
-     * 撤回消息
+     * 撤回消息。
+     *
+     * @deprecated 由 {@code POST /im/v1/rooms/{roomId}/messages/{messageId}/recall} 取代：
+     * 新接口要求提供 roomId，可同时校验房间成员与消息归属。
+     * 本接口仅保留兼容，按 messageId 定位后仍可尝试撤回，建议客户端尽快迁移。
      */
+    @Deprecated
     @PostMapping("/message/recall")
     public Result<Void> recallMessage(@RequestParam Long messageId) {
+        log.warn("deprecated recall endpoint used, messageId={}", messageId);
         messageService.recallMessage(messageId);
         return new Result<Void>().ok();
     }

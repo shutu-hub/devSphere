@@ -8,8 +8,8 @@ import java.time.format.DateTimeFormatter;
 import java.util.Date;
 
 /**
- * 消息发送确认 (Server ACK)
- * 仅用于告知前端：服务器已收到消息并写入队列，前端可将消息状态置为 "发送中/已发送(未持久化)"
+ * 消息发送确认 (Server ACK)。
+ * 旧 WS 路径与 v2 一致：仅在 DB 提交成功后发出（PERSISTED）。
  */
 @Data
 @AllArgsConstructor

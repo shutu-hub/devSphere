@@ -32,3 +32,14 @@ build/
 ### VS Code ###
 .vscode/
 
+### Local runtime artifacts ###
+hs_err_pid*.log
+replay_pid*.log
+logs/
+.tmp-restart/
+_nc.txt
+data/
+nacos_configs.json
+.codebuddy/
+ds.yaml
+

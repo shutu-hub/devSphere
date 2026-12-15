@@ -1,6 +1,8 @@
 ignore_urls:
   - /captcha
   - /login
+  - /auth/desktop/v1/sessions/login
+  - /auth/desktop/v1/sessions/refresh
   - /access-token
   - /actuator/**
   - /v3/api-docs/**
@@ -11,3 +13,5 @@ ignore_urls:
   - /swagger-ui/**
   - /doc.html
   - /oj/problems/query/*
+  # 供 OSS/Auth 等服务通过 Feign 读取系统参数（含云存储配置）
+  - /params/code/**

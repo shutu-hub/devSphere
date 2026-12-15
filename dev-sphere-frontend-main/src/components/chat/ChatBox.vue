@@ -116,10 +116,24 @@ const formatCallMessage = (msg: ChatMessage) => {
   if (msg.content === 'REJECTED') {
     return isSelf ? '已拒绝' : '对方已拒绝'
   }
+  if (msg.content === 'MISSED') {
+    return isSelf ? '未接来电' : '对方未接听'
+  }
+  if (msg.content === 'BUSY') {
+    return isSelf ? '对方忙线' : '忙线未接'
+  }
+  if (msg.content === 'FAILED') {
+    return '通话失败'
+  }
+  if (msg.content === 'LOST') {
+    return '连接已中断'
+  }
   if (msg.content.startsWith('DURATION:')) {
     const parts = msg.content.split(':');
-    // DURATION:HH:MM:SS or DURATION:MM:SS
-    const duration = parts.length === 3 ? `${parts[1]}:${parts[2]}` : `${parts[1]}:${parts[2]}:${parts[3]}`;
+    // DURATION:MM:SS（3 段）或 DURATION:HH:MM:SS（4 段）
+    const duration = parts.length >= 4
+      ? `${parts[1]}:${parts[2]}:${parts[3]}`
+      : `${parts[1]}:${parts[2]}`;
     return `通话时长 ${duration}`
   }
   return msg.content
@@ -139,13 +153,19 @@ const isCallMessage = (msg: ChatMessage) => {
     msg.messageType === MessageContentType.VIDEO_CALL ||
     msg.content === 'CANCELLED' || 
     msg.content === 'REJECTED' || 
+    msg.content === 'MISSED' ||
+    msg.content === 'BUSY' ||
+    msg.content === 'FAILED' ||
+    msg.content === 'LOST' ||
     msg.content.startsWith('DURATION:')
   )
 }
 
 // 判断是否是群聊邀请消息
 const isGroupCallInvite = (msg: ChatMessage) => {
-  return msg.messageType === MessageContentType.GROUP_CALL_INVITE
+  if (msg.messageType === MessageContentType.GROUP_CALL_INVITE) return true
+  // 群邀请落库时 type 会退化为文本，从服务端拉回的历史消息只能靠 content 识别
+  return typeof msg.content === 'string' && msg.content.includes('"GROUP_CALL_INVITE"')
 }
 
 // 解析群聊邀请消息

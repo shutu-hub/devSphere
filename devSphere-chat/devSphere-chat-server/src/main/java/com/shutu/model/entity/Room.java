@@ -47,6 +47,18 @@ public class Room implements Serializable {
      */
     private Long lastMsgId;
 
+    /** 最后消息序号 */
+    private Long lastMessageSeq;
+
+    /** 房间事件序号 */
+    private Long lastEventSeq;
+
+    /** 最后规范消息 ID（server_msg_id） */
+    private Long lastMessageServerId;
+
+    /** ACTIVE / ... */
+    private String roomStatus;
+
     /**
      * 额外信息（根据不同类型房间有不同存储的东西）
      */

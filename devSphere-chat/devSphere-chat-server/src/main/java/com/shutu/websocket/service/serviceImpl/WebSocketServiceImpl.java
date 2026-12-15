@@ -3,12 +3,17 @@ package com.shutu.websocket.service.serviceImpl;
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.toolkit.IdWorker;
-import com.shutu.config.RedisStreamConfig;
 import com.shutu.config.ThreadPoolConfig;
 import com.shutu.constant.RedisKeyConstant;
+import com.shutu.im.application.CallRecordCreatedEvent;
+import com.shutu.im.application.ImCallCommandService;
+import com.shutu.im.application.ImCallSignalRouter;
+import com.shutu.im.application.ImLegacySendAdapter;
+import com.shutu.im.protocol.ImViews;
 import com.shutu.model.dto.chat.RouteMessageDTO;
 import com.shutu.model.dto.ws.GroupMessageDTO;
+import com.shutu.model.entity.Message;
+import com.shutu.model.entity.RoomFriend;
 import com.shutu.model.entity.UserRoomRelate;
 import com.shutu.model.enums.chat.RoomTypeEnum;
 import com.shutu.model.enums.ws.WSReqTypeEnum;
@@ -18,6 +23,7 @@ import com.shutu.model.vo.ws.response.ChatMessageResp;
 import com.shutu.model.vo.ws.response.WSBaseResp;
 import com.shutu.model.vo.ws.response.WSErrorResp;
 import com.shutu.model.vo.ws.response.WSMessageAck;
+import com.shutu.service.RoomFriendService;
 import com.shutu.service.UserLocationService;
 import com.shutu.service.UserRoomRelateService;
 import com.shutu.websocket.service.WebSocketService;
@@ -28,7 +34,7 @@ import io.netty.util.AttributeKey;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.data.redis.connection.stream.RecordId;
+import org.springframework.context.event.EventListener;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Component;
@@ -52,6 +58,10 @@ public class WebSocketServiceImpl implements WebSocketService {
     public static final AttributeKey<Long> USER_ID_KEY = AttributeKey.valueOf("userId");
     private final WSAdapter wsAdapter;
     private final UserRoomRelateService userRoomRelateService;
+    private final RoomFriendService roomFriendService;
+    private final ImLegacySendAdapter imLegacySendAdapter;
+    private final ImCallSignalRouter imCallSignalRouter;
+    private final ImCallCommandService imCallCommandService;
 
     /**
      * 所有已连接的websocket连接列表和用户 id
@@ -84,11 +94,21 @@ public class WebSocketServiceImpl implements WebSocketService {
             CopyOnWriteArrayList<Channel> channels = ONLINE_UID_MAP.get(userId);
             if (channels != null) {
                 channels.remove(channel);
-                // 如果该用户没有其他连接了，从大 Map 中移除
+                // 如果该用户没有其他本机连接了，才尝试按节点 fencing 删除位置
                 if (channels.isEmpty()) {
                     ONLINE_UID_MAP.remove(userId);
-                    // 3. 从 Redis 移除用户位置
                     userLocationService.remove(userId);
+                    // 其他节点仍有连接时视为未离线，避免跨节点误判挂断
+                    boolean onlineElsewhere = userLocationService.getNode(userId) != null;
+                    if (!onlineElsewhere) {
+                        threadPoolTaskExecutor.execute(() -> {
+                            try {
+                                imCallCommandService.onConnectionClosed(userId);
+                            } catch (Exception ex) {
+                                log.warn("通话断线收尾失败 userId={}", userId, ex);
+                            }
+                        });
+                    }
                 }
             }
             log.info("用户下线: {}", userId);
@@ -168,68 +188,155 @@ public class WebSocketServiceImpl implements WebSocketService {
 
     @Override
     public void sendMessage(Channel channel, WSBaseReq req) {
-        String msg = req.getData();
-        ChatMessageVo chatMessage = JSONUtil.toBean(msg, ChatMessageVo.class);
-        String tempId = chatMessage.getTempId();
-
-        if (tempId == null)
-            return;
-
+        // 解析在调用方线程；落库与 ACK 投递业务池，ACK 仅在 DB 提交后发出（PERSISTED）
         Long fromUserId = channel.attr(USER_ID_KEY).get();
-        RoomTypeEnum roomType = RoomTypeEnum.of(chatMessage.getType());
+        threadPoolTaskExecutor.execute(() -> persistLegacyChatAndAck(channel, req, fromUserId));
+    }
 
-        // 1. 准备存入 Redis Stream 的消息体
-        String serverMsgId = String.valueOf(IdWorker.getId()); // MyBatis-Plus 的雪花算法
-        long serverTs = System.currentTimeMillis();
-        // 2. 构建 stream map
-        Map<String, String> streamMessage = new HashMap<>();
-        streamMessage.put("server_msg_id", serverMsgId);
-        streamMessage.put("tempId", tempId);
-        streamMessage.put("fromUserId", String.valueOf(fromUserId));
-        streamMessage.put("content", chatMessage.getContent());
-        streamMessage.put("type", String.valueOf(roomType.getType()));
-        // 传递消息内容类型 (默认文本)
-        Integer msgType = chatMessage.getMessageType();
-        streamMessage.put("messageType", String.valueOf(msgType != null ? msgType : 1));
-        streamMessage.put("createTime", String.valueOf(serverTs));
-
-        // 根据类型放入目标ID
-        if (roomType == RoomTypeEnum.PRIVATE) {
-            streamMessage.put("targetId", String.valueOf(req.getUserId())); // 对方UID
-        } else {
-            streamMessage.put("targetId", String.valueOf(req.getUserId())); // 房间ID
-        }
-
+    private void persistLegacyChatAndAck(Channel channel, WSBaseReq req, Long fromUserId) {
+        String tempId = null;
         try {
-            // 2.写入 Redis Stream 顺序写，极快
-            RecordId recordId = redisTemplate.opsForStream().add(
-                    RedisStreamConfig.IM_STREAM_KEY,
-                    streamMessage);
-            log.info("消息写入 Redis Stream 成功, StreamId: {}, TempId: {}", recordId, tempId);
+            if (fromUserId == null) {
+                return;
+            }
+            ChatMessageVo chatMessage = JSONUtil.toBean(req.getData(), ChatMessageVo.class);
+            tempId = chatMessage.getTempId();
+            if (tempId == null) {
+                return;
+            }
+            RoomTypeEnum roomType = RoomTypeEnum.of(chatMessage.getType());
+            Long targetId = req.getUserId();
+            Long roomId = resolveLegacyRoomId(roomType, fromUserId, targetId);
+            if (roomId == null) {
+                sendError(channel, tempId, "房间不存在");
+                return;
+            }
 
-            // 3.返回 ACK给发送者，这里的ACK只是告诉前端后端已经拿到数据，不需要重试发送消息
-            // 此时数据库还没落库，但我们已通过 Redis 保证了可靠性
-            WSMessageAck ackData = new WSMessageAck(tempId, serverMsgId, serverTs);
+            Integer messageType = chatMessage.getMessageType() != null ? chatMessage.getMessageType() : 1;
+            if (messageType == 8 || messageType == 9) {
+                // 通话记录卡片只能由服务端在通话结束时写入，禁止客户端伪造
+                sendError(channel, tempId, "通话记录由服务端写入");
+                return;
+            }
+            ImViews.MessageView view = switch (messageType) {
+                case 3 -> imLegacySendAdapter.sendImage(
+                        fromUserId, roomId, tempId, chatMessage.getContent());
+                case 6 -> imLegacySendAdapter.sendFile(
+                        fromUserId, roomId, tempId, chatMessage.getContent());
+                default -> imLegacySendAdapter.sendText(
+                        fromUserId, roomId, tempId, chatMessage.getContent());
+            };
+
+            WSMessageAck ackData = new WSMessageAck(tempId, view.messageId(), System.currentTimeMillis());
             sendAck(channel, ackData);
+
+            Message message = new Message();
+            message.setServerMsgId(Long.valueOf(view.messageId()));
+            message.setRoomId(roomId);
+            message.setFromUid(fromUserId);
+            message.setContent(chatMessage.getContent());
+            message.setTempId(view.clientMessageId());
+            message.setRoomSeq(Long.valueOf(view.messageSeq()));
+            message.setType(messageType);
+            message.setCreateTime(new Date());
+            message.setId(Long.valueOf(view.messageId()));
+
+            ChatMessageResp resp = wsAdapter.buildMessageResp(message, tempId);
+            WSBaseResp<ChatMessageResp> wsResp = new WSBaseResp<>();
+            wsResp.setType(WSReqTypeEnum.CHAT.getType());
+            wsResp.setData(resp);
+            sendToUid(wsResp, fromUserId);
+
+            List<UserRoomRelate> members = userRoomRelateService.list(new LambdaQueryWrapper<UserRoomRelate>()
+                    .eq(UserRoomRelate::getRoomId, roomId)
+                    .ne(UserRoomRelate::getUserId, fromUserId)
+                    .and(w -> w.eq(UserRoomRelate::getMembershipStatus, "ACTIVE")
+                            .or()
+                            .isNull(UserRoomRelate::getMembershipStatus)));
+            for (UserRoomRelate member : members) {
+                sendToUid(wsResp, member.getUserId());
+            }
         } catch (Exception e) {
-            log.error("消息写入 Redis 失败", e);
-            sendError(channel, tempId, "服务器繁忙");
+            log.error("旧 WS 落库失败 tempId={}", tempId, e);
+            if (tempId != null) {
+                sendError(channel, tempId, "发送失败");
+            }
         }
+    }
+
+    private Long resolveLegacyRoomId(RoomTypeEnum roomType, Long fromUserId, Long targetId) {
+        if (targetId == null) {
+            return null;
+        }
+        if (roomType == RoomTypeEnum.GROUP) {
+            return targetId;
+        }
+        long minUid = Math.min(fromUserId, targetId);
+        long maxUid = Math.max(fromUserId, targetId);
+        RoomFriend rf = roomFriendService.getOne(new LambdaQueryWrapper<RoomFriend>()
+                .eq(RoomFriend::getUid1, minUid)
+                .eq(RoomFriend::getUid2, maxUid)
+                .select(RoomFriend::getRoomId));
+        return rf != null ? rf.getRoomId() : null;
     }
 
     @Override
     public void handleRtcSignal(Channel channel, WSBaseReq req) {
-        Long targetUid = req.getUserId();
-        if (targetUid == null)
+        if (req == null || req.getUserId() == null) {
             return;
+        }
+        Long fromUserId = channel.attr(USER_ID_KEY).get();
+        if (fromUserId == null) {
+            log.warn("RTC 信令缺少认证身份，丢弃");
+            return;
+        }
+        // 严禁阻塞 Netty event loop：校验、状态机与落库全部投递到业务线程池
+        threadPoolTaskExecutor.execute(() -> {
+            try {
+                ImCallSignalRouter.RouteResult result = imCallSignalRouter.route(fromUserId, req);
+                if (result != null && result.frame() != null) {
+                    sendToUid(result.frame(), result.targetUserId());
+                }
+            } catch (Exception ex) {
+                log.warn("RTC 信令处理失败 from={} target={}", fromUserId, req.getUserId(), ex);
+            }
+        });
+    }
 
-        // 构造响应体
-        WSBaseResp<String> resp = new WSBaseResp<>();
-        resp.setType(WSReqTypeEnum.RTC_SIGNAL.getType());
-        resp.setData(req.getData()); // 透传信令数据
+    /**
+     * 通话记录卡片已落库：旧 WS 客户端只订阅 CHAT 帧，这里补一次房间广播。
+     */
+    @EventListener
+    public void onCallRecordCreated(CallRecordCreatedEvent event) {
+        try {
+            Message message = new Message();
+            message.setServerMsgId(Long.valueOf(event.messageId()));
+            message.setRoomId(event.roomId());
+            message.setFromUid(event.fromUserId());
+            message.setContent(event.content());
+            message.setTempId(event.clientMessageId());
+            message.setType(event.legacyType());
+            message.setCreateTime(new Date());
+            message.setId(Long.valueOf(event.messageId()));
 
-        // 发送给目标用户
-        sendToUid(resp, targetUid);
+            ChatMessageResp resp = wsAdapter.buildMessageResp(message, event.clientMessageId());
+            WSBaseResp<ChatMessageResp> wsResp = new WSBaseResp<>();
+            wsResp.setType(WSReqTypeEnum.CHAT.getType());
+            wsResp.setData(resp);
+
+            sendToUid(wsResp, event.fromUserId());
+            List<UserRoomRelate> members = userRoomRelateService.list(new LambdaQueryWrapper<UserRoomRelate>()
+                    .eq(UserRoomRelate::getRoomId, event.roomId())
+                    .ne(UserRoomRelate::getUserId, event.fromUserId())
+                    .and(w -> w.eq(UserRoomRelate::getMembershipStatus, "ACTIVE")
+                            .or()
+                            .isNull(UserRoomRelate::getMembershipStatus)));
+            for (UserRoomRelate member : members) {
+                sendToUid(wsResp, member.getUserId());
+            }
+        } catch (Exception ex) {
+            log.warn("通话记录广播失败 roomId={} messageId={}", event.roomId(), event.messageId(), ex);
+        }
     }
 
     /**

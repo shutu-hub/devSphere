@@ -21,6 +21,8 @@ public interface SysUserDao extends BaseDao<SysUserEntity> {
 
     int updatePassword(@Param("id") Long id, @Param("newPassword") String newPassword);
 
+    int updateHeadUrl(@Param("id") Long id, @Param("headUrl") String headUrl, @Param("updater") Long updater);
+
     /**
      * 根据部门ID，查询用户数
      */
