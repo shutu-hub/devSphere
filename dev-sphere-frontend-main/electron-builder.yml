@@ -1,0 +1,31 @@
+appId: com.devsphere.desktop
+productName: DevSphere
+directories:
+  output: release
+  buildResources: resources
+files:
+  - out/**/*
+  - package.json
+  - resources/runtime.defaults.json
+  - '!**/*.map'
+  - '!src/**'
+  - '!electron/**'
+  - '!shared/**'
+  - '!tests/**'
+  - '!dist/**'
+  - '!dist-desktop/**'
+  - '!.env*'
+  - '!*.md'
+extraMetadata:
+  main: out/main/index.js
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+asar: true

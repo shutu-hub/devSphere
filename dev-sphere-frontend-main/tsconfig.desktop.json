@@ -1,0 +1,7 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./tsconfig.desktop.renderer.json" },
+    { "path": "./tsconfig.electron.json" }
+  ]
+}

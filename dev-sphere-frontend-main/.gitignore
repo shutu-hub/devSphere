@@ -8,9 +8,46 @@ pnpm-debug.log*
 lerna-debug.log*
 
 node_modules
+
+# Web / desktop build outputs
 dist
 dist-ssr
+dist-desktop
+out
+release
 *.local
+
+# Local runtime / env (keep *.example tracked)
+.env
+.env.*.local
+.user-data-b
+
+# Probe / captured auth responses (may contain tokens/passwords)
+login_*.json
+*_login_ok.json
+probe-*.json
+*_probe*.json
+_probe_tmp.json
+**/auth-probe*.json
+/me.json
+/friends.json
+
+# Local build verification snapshots
+dist-desktop-*
+
+# Local dev scratch / probes (may contain tokens or captcha)
+build-*-out.txt
+typecheck-out.txt
+_agent_run*.txt
+_*.err
+_*.cmd
+login_headers.txt
+*.bin
+add_friend*.json
+oss*.json
+rooms*.json
+search*.json
+_im.json
 
 # Editor directories and files
 .vscode/*

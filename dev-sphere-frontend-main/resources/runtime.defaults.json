@@ -1,0 +1,12 @@
+{
+  "httpBaseUrl": "http://127.0.0.1:8081",
+  "imBaseUrl": "http://127.0.0.1:8081/devSphere/im/v1",
+  "desktopSessionsBaseUrl": "http://127.0.0.1:8071/auth/auth/desktop/v1/sessions",
+  "authUserBaseUrl": "http://127.0.0.1:8071/auth/user",
+  "captchaBaseUrl": "http://127.0.0.1:8071/auth/captcha",
+  "desktopAvatarUploadUrl": "http://127.0.0.1:8071/auth/desktop/v1/me/avatar",
+  "attachmentUploadUrl": "http://127.0.0.1:8083/oss/oss/im/v1/attachments",
+  "wsBaseUrl": "ws://127.0.0.1:9000/ws",
+  "ssePath": "/devSphere/notice/userConnect",
+  "allowedOrigins": ["http://127.0.0.1:5175", "http://localhost:5175"]
+}

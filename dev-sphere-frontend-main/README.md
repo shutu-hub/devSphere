@@ -31,55 +31,50 @@ Dev-Sphere IM 前端 是一个面向现代实时通信场景打造的轻量级�
 - **通知系统**: 提供通知功能。
 - **响应式设计**: 使用 Tailwind CSS 实现响应式布局。
 
+## 环境要求
+
+- Node.js：本机验证使用 `v24.15.0`（需满足 Vite 7 / electron-vite 6：`^20.19.0 || >=22.12.0`）
+- npm：本机验证使用 `11.12.1`
+- 包管理：npm + `package-lock.json`（不要改用 yarn/pnpm）
+
 ## 如何运行项目
 
 1. **安装依赖**:
    ```bash
-   npm install
+   npm ci
+   ```
+   如 Electron 二进制未下载成功（国内网络常见），可设置镜像后重装：
+   ```powershell
+   $env:ELECTRON_MIRROR="https://npmmirror.com/mirrors/electron/"
+   $env:ELECTRON_BUILDER_BINARIES_MIRROR="https://npmmirror.com/mirrors/electron-builder-binaries/"
+   node node_modules/electron/install.js
    ```
 
-2. **启动开发服务器**:
+2. **启动原 Web 开发服务器**:
    ```bash
    npm run dev
    ```
 
-3. **构建生产版本**:
+3. **构建原 Web 生产版本**:
    ```bash
    npm run build
    ```
 
-4. **运行测试**:
-   ```bash
-   npm run test
-   ```
+### 桌面端（阶段 A：外壳与基础契约）
 
-5. **代码检查**:
-   ```bash
-   npm run lint
-   ```
+桌面端使用独立入口 `desktop.html` → `src/main.desktop.ts`，**不**走原 `main.ts` / `App.vue` / `router/index.ts`。  
+原 Web 的 `src/layouts/MainLayout.vue` 保留不动；桌面外壳为 `src/layouts/DesktopMainLayout.vue`。
 
-## 技术栈
+| 命令 | 作用 |
+| --- | --- |
+| `npm run dev:desktop` | Electron 开发（main + preload + renderer） |
+| `npm run dev:desktop-preview` | 同一套桌面 UI 的浏览器预览（端口 5175，默认 Fixture） |
+| `npm run typecheck:desktop` | 检查 renderer / shared / main / preload / 桌面配置 |
+| `npm run build:desktop` | 类型检查 + Electron 三端构建 → `out/` |
+| `npm run build:desktop-preview` | 桌面 UI 浏览器构建 → `dist-desktop/` |
+| `npm run preview:desktop` | 预览 `dist-desktop/`（端口 4175） |
+| `npm run test:desktop` | 阶段 A 单元测试（vitest） |
+| `npm run dist:win` | 构建并打包 Windows 安装包 → `release/`（需额外验证） |
 
-- **Vue 3**: 使用 Vue 3 的 Composition API 和 `<script setup>` 语法。
-- **TypeScript**: 提供类型安全。
-- **Vite**: 快速的构建工具。
-- **Tailwind CSS**: 实用优先的 CSS 框架。
-- **Pinia**: Vue 的状态管理库。
-- **WebSocket**: 实现实时通信。
-
-## 贡献指南
-
-欢迎贡献代码！请遵循以下步骤：
-
-1. Fork 项目。
-2. 创建新分支。
-3. 提交你的更改。
-4. 创建 Pull Request。
-
-## 许可证
-
-本项目采用 MIT 许可证。详情请查看 [LICENSE](LICENSE) 文件。
-
----
-
-该项目是一个现代化的前端模板，适合用于开发各种 Web 应用程序。欢迎查看并贡献代码！
+开发加载：Electron 开发模式由 electron-vite 注入 `ELECTRON_RENDERER_URL`，主进程再打开 `/desktop.html`。  
+生产加载：主进程加载 `out/renderer/desktop.html`，preload 为沙箱兼容的 `out/preload/index.cjs`。
