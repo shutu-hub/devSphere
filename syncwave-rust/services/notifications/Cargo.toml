@@ -1,0 +1,85 @@
+[package]
+name = "syncwave-notifications"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "notifications-server"
+path = "src/bin/server.rs"
+
+[[bin]]
+name = "notifications-migrate"
+path = "src/bin/migrate.rs"
+
+[[bin]]
+name = "notifications-worker"
+path = "src/bin/worker.rs"
+
+[[bin]]
+name = "notifications-ops"
+path = "src/bin/ops.rs"
+
+[features]
+integration = []
+
+[[test]]
+name = "migration_contract"
+required-features = ["integration"]
+
+[[test]]
+name = "startup_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "nats_infrastructure_e2e"
+required-features = ["integration"]
+
+[[test]]
+name = "nats_setup_idempotency_e2e"
+required-features = ["integration"]
+
+[[test]]
+name = "worker_ownership_e2e"
+required-features = ["integration"]
+
+[[test]]
+name = "intent_processing_e2e"
+required-features = ["integration"]
+
+[[test]]
+name = "push_token_badge_e2e"
+required-features = ["integration"]
+
+[[test]]
+name = "task_delivery_e2e"
+required-features = ["integration"]
+
+[[test]]
+name = "provider_outage_decoupling_e2e"
+required-features = ["integration"]
+
+[dependencies]
+syncwave-platform.workspace = true
+tokio.workspace = true
+sqlx.workspace = true
+axum.workspace = true
+async-nats.workspace = true
+redis.workspace = true
+url.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+chrono.workspace = true
+sha2.workspace = true
+base64.workspace = true
+hex.workspace = true
+ring.workspace = true
+futures-util.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+libc = "=0.2.191"
+tokio-tungstenite.workspace = true

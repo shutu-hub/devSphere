@@ -1,0 +1,191 @@
+[package]
+name = "syncwave-collaboration"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "collaboration-server"
+path = "src/bin/server.rs"
+
+[[bin]]
+name = "collaboration-migrate"
+path = "src/bin/migrate.rs"
+
+[[bin]]
+name = "collaboration-outbox"
+path = "src/bin/outbox.rs"
+
+[[bin]]
+name = "collaboration-msgtransfer"
+path = "src/bin/msgtransfer.rs"
+
+[[bin]]
+name = "collaboration-msgpersist"
+path = "src/bin/msgpersist.rs"
+
+[[bin]]
+name = "collaboration-message-seq-init"
+path = "src/bin/message_seq_init.rs"
+
+[[bin]]
+name = "collaboration-stream-terminal"
+path = "src/bin/stream_terminal.rs"
+
+[[bin]]
+name = "collaboration-search-worker"
+path = "src/bin/search_worker.rs"
+
+[[bin]]
+name = "collaboration-search-rebuild"
+path = "src/bin/search_rebuild.rs"
+
+[features]
+integration = []
+
+[[test]]
+name = "schema_contract"
+required-features = ["integration"]
+
+[[test]]
+name = "migration_contract"
+required-features = ["integration"]
+
+[[test]]
+name = "room_message_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "message_metadata_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "message_dispatch_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "message_persist_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "message_pipeline_v5_e2e"
+required-features = ["integration"]
+
+[[test]]
+name = "message_event_cutover_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "identity_failure_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "contacts_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "relationship_batch_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "group_management_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "sync_v5_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "pin_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "files_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "object_grant_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "file_attachment_pipeline_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "outbox_files_e2e"
+required-features = ["integration"]
+
+[[test]]
+name = "stickers_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "favorites_outbox_e2e"
+required-features = ["integration"]
+
+[[test]]
+name = "message_status_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "message_send_status_e2e"
+required-features = ["integration"]
+
+[[test]]
+name = "message_stream_create_e2e"
+required-features = ["integration"]
+
+[[test]]
+name = "message_stream_state_e2e"
+required-features = ["integration"]
+
+[[test]]
+name = "message_stream_terminal_e2e"
+required-features = ["integration"]
+
+[[test]]
+name = "message_stream_terminal_fault_e2e"
+required-features = ["integration"]
+
+[[test]]
+name = "message_stream_ws_e2e"
+required-features = ["integration"]
+
+[[test]]
+name = "message_search_worker_e2e"
+required-features = ["integration"]
+
+[[test]]
+name = "message_search_api_e2e"
+required-features = ["integration"]
+
+[[test]]
+name = "message_search_performance_e2e"
+required-features = ["integration"]
+
+[dependencies]
+syncwave-platform.workspace = true
+tokio.workspace = true
+sqlx.workspace = true
+axum.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+base64.workspace = true
+hex.workspace = true
+tracing.workspace = true
+url.workspace = true
+subtle.workspace = true
+async-nats.workspace = true
+tokio-util.workspace = true
+redis.workspace = true
+futures-util.workspace = true
+
+[dev-dependencies]
+syncwave-identity = { path = "../identity" }
+tower.workspace = true
+tokio-tungstenite.workspace = true

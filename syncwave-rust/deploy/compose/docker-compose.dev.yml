@@ -1,0 +1,88 @@
+name: syncwave-p1
+services:
+  postgres:
+    image: postgres:17-alpine@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b
+    environment:
+      POSTGRES_USER: syncwave_fixture_admin
+      POSTGRES_DB: syncwave_fixture_admin
+      POSTGRES_PASSWORD: ${PG_ADMIN_PASSWORD:?set PG_ADMIN_PASSWORD}
+      IDENTITY_DB_PASSWORD: ${IDENTITY_DB_PASSWORD:?set IDENTITY_DB_PASSWORD}
+      COLLABORATION_DB_PASSWORD: ${COLLABORATION_DB_PASSWORD:?set COLLABORATION_DB_PASSWORD}
+      IDENTITY_MIGRATOR_PASSWORD: ${IDENTITY_MIGRATOR_PASSWORD:?set IDENTITY_MIGRATOR_PASSWORD}
+      COLLABORATION_MIGRATOR_PASSWORD: ${COLLABORATION_MIGRATOR_PASSWORD:?set COLLABORATION_MIGRATOR_PASSWORD}
+      FILES_DB_PASSWORD: ${FILES_DB_PASSWORD:?set FILES_DB_PASSWORD}
+      FILES_MIGRATOR_PASSWORD: ${FILES_MIGRATOR_PASSWORD:?set FILES_MIGRATOR_PASSWORD}
+      SOCIAL_DB_PASSWORD: ${SOCIAL_DB_PASSWORD:?set SOCIAL_DB_PASSWORD}
+      SOCIAL_MIGRATOR_PASSWORD: ${SOCIAL_MIGRATOR_PASSWORD:?set SOCIAL_MIGRATOR_PASSWORD}
+      NOTIFICATIONS_DB_PASSWORD: ${NOTIFICATIONS_DB_PASSWORD:?set NOTIFICATIONS_DB_PASSWORD}
+      NOTIFICATIONS_MIGRATOR_PASSWORD: ${NOTIFICATIONS_MIGRATOR_PASSWORD:?set NOTIFICATIONS_MIGRATOR_PASSWORD}
+    ports: ["127.0.0.1:${SYNCWAVE_PG_PORT:-15432}:5432"]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres-init.sql:/docker-entrypoint-initdb.d/10-syncwave.sql:ro
+      - ./provision-p1-roles.sql:/docker-entrypoint-initdb.d/20-p1-roles.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U syncwave_fixture_admin -d syncwave_fixture_admin"]
+      interval: 5s
+      timeout: 2s
+      retries: 10
+  redis:
+    image: redis:7-alpine@sha256:ff02b58f971e7d7d156a1267e283fcbbeee91773b6aa36c49dac28ecfe28eadf
+    environment:
+      REDIS_HEALTH_PASSWORD: ${REDIS_HEALTH_PASSWORD:?set REDIS_HEALTH_PASSWORD}
+      REDIS_FIXTURE_PASSWORD: ${REDIS_FIXTURE_PASSWORD:?set REDIS_FIXTURE_PASSWORD}
+      REDIS_IDENTITY_PASSWORD: ${REDIS_IDENTITY_PASSWORD:?set REDIS_IDENTITY_PASSWORD}
+      REDIS_REALTIME_PASSWORD: ${REDIS_REALTIME_PASSWORD:?set REDIS_REALTIME_PASSWORD}
+      REDIS_COLLABORATION_PASSWORD: ${REDIS_COLLABORATION_PASSWORD:?set REDIS_COLLABORATION_PASSWORD}
+      REDIS_REALTIME_PUSH_PASSWORD: ${REDIS_REALTIME_PUSH_PASSWORD:?set REDIS_REALTIME_PUSH_PASSWORD}
+      REDIS_NOTIFICATIONS_PASSWORD: ${REDIS_NOTIFICATIONS_PASSWORD:?set REDIS_NOTIFICATIONS_PASSWORD}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        # Redis 7.4 EXEC rechecks ACLs even for the internal AOF loader.
+        # Grant replay commands to the disabled default account; no client can log in as it.
+        printf 'user default reset off resetpass +@all ~* &*\nuser health on >%s -@all +ping\nuser fixture on >%s ~syncwave:fixture:* -@all +ping +set +get +ttl +del\nuser identity on >%s ~syncwave:identity:* -@all +ping +set +getdel +ttl\nuser realtime on >%s ~syncwave:realtime:* -@all +ping +get +mget +set +del +expire +ttl +sadd +srem +smembers +eval\nuser collaboration on >%s ~syncwave:message:* -@all +ping +get +set +del +exists +expire +pexpire +ttl +pttl +incr +eval +evalsha +mget +setnx +hget +hset +hdel +hgetall +hmget\nuser realtime-push on >%s ~syncwave:realtime:* ~syncwave:message:owner:* -@all +ping +get +mget +set +del +expire +pexpire +ttl +pttl +sadd +srem +smembers +eval +evalsha\nuser notifications on >%s ~syncwave:notification:* -@all +ping +get +set +del +exists +expire +pexpire +ttl +pttl +eval +evalsha\n' "$$REDIS_HEALTH_PASSWORD" "$$REDIS_FIXTURE_PASSWORD" "$$REDIS_IDENTITY_PASSWORD" "$$REDIS_REALTIME_PASSWORD" "$$REDIS_COLLABORATION_PASSWORD" "$$REDIS_REALTIME_PUSH_PASSWORD" "$$REDIS_NOTIFICATIONS_PASSWORD" > /tmp/syncwave.acl
+        exec redis-server --aclfile /tmp/syncwave.acl --appendonly yes
+    ports: ["127.0.0.1:${SYNCWAVE_REDIS_PORT:-16379}:6379"]
+    volumes: ["redis_data:/data"]
+  nats:
+    image: nats:2.11-alpine@sha256:e4bf19f15fd3218814a4e3c9e0064e1334bd8aa20d5984b9f1a0afd084f8cc00
+    command: ["--config", "/etc/nats/syncwave.conf"]
+    environment:
+      NATS_HEALTH_PASSWORD: ${NATS_HEALTH_PASSWORD:?set NATS_HEALTH_PASSWORD}
+      NATS_FIXTURE_PASSWORD: ${NATS_FIXTURE_PASSWORD:?set NATS_FIXTURE_PASSWORD}
+      NATS_OUTBOX_PASSWORD: ${NATS_OUTBOX_PASSWORD:?set NATS_OUTBOX_PASSWORD}
+      NATS_REALTIME_PASSWORD: ${NATS_REALTIME_PASSWORD:?set NATS_REALTIME_PASSWORD}
+      NATS_SETUP_PASSWORD: ${NATS_SETUP_PASSWORD:?set NATS_SETUP_PASSWORD}
+      NATS_FILES_PASSWORD: ${NATS_FILES_PASSWORD:?set NATS_FILES_PASSWORD}
+      NATS_MESSAGE_API_PASSWORD: ${NATS_MESSAGE_API_PASSWORD:?set NATS_MESSAGE_API_PASSWORD}
+      NATS_MESSAGE_SEQ_PASSWORD: ${NATS_MESSAGE_SEQ_PASSWORD:?set NATS_MESSAGE_SEQ_PASSWORD}
+      NATS_MESSAGE_PERSIST_PASSWORD: ${NATS_MESSAGE_PERSIST_PASSWORD:?set NATS_MESSAGE_PERSIST_PASSWORD}
+      NATS_MESSAGE_PUSH_PASSWORD: ${NATS_MESSAGE_PUSH_PASSWORD:?set NATS_MESSAGE_PUSH_PASSWORD}
+      NATS_SOCIAL_PASSWORD: ${NATS_SOCIAL_PASSWORD:?set NATS_SOCIAL_PASSWORD}
+      NATS_NOTIFICATIONS_PASSWORD: ${NATS_NOTIFICATIONS_PASSWORD:?set NATS_NOTIFICATIONS_PASSWORD}
+    ports: ["127.0.0.1:${SYNCWAVE_NATS_PORT:-14222}:4222"]
+    volumes:
+      - nats_data:/data
+      - ./nats.conf:/etc/nats/syncwave.conf:ro
+  minio:
+    image: minio/minio:RELEASE.2025-07-23T15-54-02Z@sha256:d249d1fb6966de4d8ad26c04754b545205ff15a62e4fd19ebd0f26fa5baacbc0
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD}
+    ports:
+      - "127.0.0.1:${SYNCWAVE_MINIO_PORT:-29000}:9000"
+      - "127.0.0.1:${SYNCWAVE_MINIO_CONSOLE_PORT:-29001}:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9000/minio/health/live"]
+      interval: 5s
+      timeout: 2s
+      retries: 10
+volumes:
+  postgres_data:
+  redis_data:
+  nats_data:
+  minio_data:

@@ -1,0 +1,258 @@
+{
+  "license": "MIT",
+  "upstreamCommit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+  "packs": [
+    {
+      "slug": "fluent-everyday",
+      "title": "日常",
+      "items": [
+        {
+          "slug": "grinning-face",
+          "title": "开心",
+          "keywords": [
+            "笑",
+            "高兴"
+          ],
+          "path": "fluent-everyday/grinning_face.png",
+          "sha256": "787e3da29efe8b6b7d50fac24c5527af9d8376e0c4a462ee9bb481abd7398fe7"
+        },
+        {
+          "slug": "grinning-face-with-smiling-eyes",
+          "title": "笑眯眯",
+          "keywords": [
+            "开心",
+            "笑"
+          ],
+          "path": "fluent-everyday/grinning_face_with_smiling_eyes.png",
+          "sha256": "391d62be13b61f38c431f69a703cad0c8a02962e31d408708b7e144e3febf3c6"
+        },
+        {
+          "slug": "smiling-face-with-hearts",
+          "title": "喜欢",
+          "keywords": [
+            "爱",
+            "爱心"
+          ],
+          "path": "fluent-everyday/smiling_face_with_hearts.png",
+          "sha256": "44f138d2733fd24a09273bd88246c520caeb38ad43cfff83cb8fa5c922c6cdaf"
+        },
+        {
+          "slug": "face-with-tears-of-joy",
+          "title": "笑哭",
+          "keywords": [
+            "哈哈",
+            "笑到流泪"
+          ],
+          "path": "fluent-everyday/face_with_tears_of_joy.png",
+          "sha256": "9185cab93cf440a5c1d09c7f630e923dc44d2f73979fcaa5c09ab781596b4f38"
+        },
+        {
+          "slug": "slightly-smiling-face",
+          "title": "微笑",
+          "keywords": [
+            "笑",
+            "问好"
+          ],
+          "path": "fluent-everyday/slightly_smiling_face.png",
+          "sha256": "6df08911578c8a357f7184fa3097e76b953b4349aca28c51302858cc78d5327b"
+        },
+        {
+          "slug": "winking-face",
+          "title": "眨眼",
+          "keywords": [
+            "默契",
+            "俏皮"
+          ],
+          "path": "fluent-everyday/winking_face.png",
+          "sha256": "3010901dfc48682890871d7dac524d9c432063c6251e79ec50e483ef3b3f3107"
+        },
+        {
+          "slug": "smiling-face-with-sunglasses",
+          "title": "墨镜",
+          "keywords": [
+            "酷",
+            "耍帅"
+          ],
+          "path": "fluent-everyday/smiling_face_with_sunglasses.png",
+          "sha256": "6a5e29a2bd1f64c65bf6aad5fa413a4779414f6faa8f0c95666e8e77f39f3e3a"
+        },
+        {
+          "slug": "thinking-face",
+          "title": "思考",
+          "keywords": [
+            "想",
+            "疑问"
+          ],
+          "path": "fluent-everyday/thinking_face.png",
+          "sha256": "2535ba02ca795268df3e5a89a2fc579ec358667578031ed387770fdab9c999c5"
+        },
+        {
+          "slug": "pleading-face",
+          "title": "拜托",
+          "keywords": [
+            "期待",
+            "委屈"
+          ],
+          "path": "fluent-everyday/pleading_face.png",
+          "sha256": "6016911a94aa769017b16d26be551c9c86257901dba4306560ac519e59e3f63d"
+        },
+        {
+          "slug": "loudly-crying-face",
+          "title": "大哭",
+          "keywords": [
+            "哭",
+            "难过"
+          ],
+          "path": "fluent-everyday/loudly_crying_face.png",
+          "sha256": "3ab495d18bffeadd36d3683e2e24da4301fac0ddf7528d293252b3c946732831"
+        },
+        {
+          "slug": "face-blowing-a-kiss",
+          "title": "飞吻",
+          "keywords": [
+            "亲亲",
+            "喜欢"
+          ],
+          "path": "fluent-everyday/face_blowing_a_kiss.png",
+          "sha256": "75dbcaaddee058beb3556fd1f04ff3fe1639238ca3be0c6789f4910fbe4cba71"
+        },
+        {
+          "slug": "party-popper",
+          "title": "庆祝",
+          "keywords": [
+            "祝贺",
+            "派对"
+          ],
+          "path": "fluent-everyday/party_popper.png",
+          "sha256": "df1596821b830dc15b7c78fa0a8504edc6d66c26b5d22e59252b69e1c832e674"
+        }
+      ]
+    },
+    {
+      "slug": "fluent-3d",
+      "title": "立体",
+      "items": [
+        {
+          "slug": "grinning-face",
+          "title": "开心",
+          "keywords": [
+            "笑",
+            "高兴"
+          ],
+          "path": "fluent-3d/grinning_face.png",
+          "sha256": "175d214df45fe18f6f106a9a094b695689d98abe6f343295fcbd690a7ee4f0ab"
+        },
+        {
+          "slug": "grinning-face-with-smiling-eyes",
+          "title": "笑眯眯",
+          "keywords": [
+            "开心",
+            "笑"
+          ],
+          "path": "fluent-3d/grinning_face_with_smiling_eyes.png",
+          "sha256": "4661c4c7f43fc3aeb2e452d4be40782b1957b3ca944b2620886cd22c102dfdcf"
+        },
+        {
+          "slug": "smiling-face-with-hearts",
+          "title": "喜欢",
+          "keywords": [
+            "爱",
+            "爱心"
+          ],
+          "path": "fluent-3d/smiling_face_with_hearts.png",
+          "sha256": "2b8c4abe57a81fe3805ec0c271f855984e9f4a7a1d10053050a4db7b6def778e"
+        },
+        {
+          "slug": "face-with-tears-of-joy",
+          "title": "笑哭",
+          "keywords": [
+            "哈哈",
+            "笑到流泪"
+          ],
+          "path": "fluent-3d/face_with_tears_of_joy.png",
+          "sha256": "8af20fb0c64c44a8d8c8d047c1410c5e529a37c3158d496832b380198ed2e9c3"
+        },
+        {
+          "slug": "slightly-smiling-face",
+          "title": "微笑",
+          "keywords": [
+            "笑",
+            "问好"
+          ],
+          "path": "fluent-3d/slightly_smiling_face.png",
+          "sha256": "6d7afa319ea9acf5d260ef019434ee37c6333fd20dcfa7a0fef4bb573f84ec1a"
+        },
+        {
+          "slug": "winking-face",
+          "title": "眨眼",
+          "keywords": [
+            "默契",
+            "俏皮"
+          ],
+          "path": "fluent-3d/winking_face.png",
+          "sha256": "f14edbaa23f127ee6ee7c4a17b35969405a3c441b3f79c3356cc6406c1bf9ae4"
+        },
+        {
+          "slug": "smiling-face-with-sunglasses",
+          "title": "墨镜",
+          "keywords": [
+            "酷",
+            "耍帅"
+          ],
+          "path": "fluent-3d/smiling_face_with_sunglasses.png",
+          "sha256": "e98cb43a7a531289c82eb57441eb20cd88cb53b895c212d8e3abf05dd2647da1"
+        },
+        {
+          "slug": "thinking-face",
+          "title": "思考",
+          "keywords": [
+            "想",
+            "疑问"
+          ],
+          "path": "fluent-3d/thinking_face.png",
+          "sha256": "cd29da5c3886e1e25726d3cf6ff79faa2f0d631b1c0873b115be287d358fc4be"
+        },
+        {
+          "slug": "pleading-face",
+          "title": "拜托",
+          "keywords": [
+            "期待",
+            "委屈"
+          ],
+          "path": "fluent-3d/pleading_face.png",
+          "sha256": "7dfc89c51118f0adecf886063b5eafce140a613075394ebe22ed9dd2bd9e9c4f"
+        },
+        {
+          "slug": "loudly-crying-face",
+          "title": "大哭",
+          "keywords": [
+            "哭",
+            "难过"
+          ],
+          "path": "fluent-3d/loudly_crying_face.png",
+          "sha256": "9e7b740110d12731e7416c8958b88bfadd75e0e7121ab0245e581e8f70491e02"
+        },
+        {
+          "slug": "face-blowing-a-kiss",
+          "title": "飞吻",
+          "keywords": [
+            "亲亲",
+            "喜欢"
+          ],
+          "path": "fluent-3d/face_blowing_a_kiss.png",
+          "sha256": "5a993350588f243ae13c011b5cb8cc4a5f497d2cc213adfefc5ded40196afe10"
+        },
+        {
+          "slug": "party-popper",
+          "title": "庆祝",
+          "keywords": [
+            "祝贺",
+            "派对"
+          ],
+          "path": "fluent-3d/party_popper.png",
+          "sha256": "70a8e2f9daf1646be9e773751b7f3b6b281a2415cf29c3c3aeebd9c923cdc3e0"
+        }
+      ]
+    }
+  ]
+}

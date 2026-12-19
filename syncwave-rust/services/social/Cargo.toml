@@ -1,0 +1,57 @@
+[package]
+name = "syncwave-social"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "social-server"
+path = "src/bin/server.rs"
+
+[[bin]]
+name = "social-migrate"
+path = "src/bin/migrate.rs"
+
+[[bin]]
+name = "social-outbox"
+path = "src/bin/outbox.rs"
+
+[features]
+integration = []
+
+[[test]]
+name = "moments_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "schema_contract"
+required-features = ["integration"]
+
+[[test]]
+name = "migration_contract"
+required-features = ["integration"]
+
+[dependencies]
+syncwave-platform.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+sqlx.workspace = true
+axum.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+base64.workspace = true
+subtle.workspace = true
+tracing.workspace = true
+url.workspace = true
+async-nats.workspace = true
+futures-util.workspace = true
+
+[dev-dependencies]
+tower.workspace = true
+syncwave-identity = { path = "../identity" }
+image.workspace = true

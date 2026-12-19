@@ -1,0 +1,51 @@
+[package]
+name = "syncwave-identity"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "identity-server"
+path = "src/bin/server.rs"
+
+[[bin]]
+name = "identity-migrate"
+path = "src/bin/migrate.rs"
+
+[features]
+integration = []
+
+[[test]]
+name = "schema_contract"
+required-features = ["integration"]
+
+[[test]]
+name = "migration_contract"
+required-features = ["integration"]
+
+[[test]]
+name = "auth_integration"
+required-features = ["integration"]
+
+[dependencies]
+syncwave-platform.workspace = true
+tokio.workspace = true
+sqlx.workspace = true
+axum.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+argon2.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+hex.workspace = true
+subtle.workspace = true
+rand.workspace = true
+tracing.workspace = true
+reqwest.workspace = true
+
+[dev-dependencies]
+tower.workspace = true
+redis.workspace = true
+url.workspace = true

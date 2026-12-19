@@ -1,0 +1,8 @@
+/target/
+.env
+*.local.env
+*.log
+# Isolated Social integration env files contain local credentials and are never
+# part of a change. Keep the committed *.env.example contracts available.
+*.social-it*.env
+social.it.infra.env

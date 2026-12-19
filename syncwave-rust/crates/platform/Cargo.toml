@@ -1,0 +1,33 @@
+[package]
+name = "syncwave-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+integration = []
+
+[dependencies]
+axum.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+sqlx.workspace = true
+redis.workspace = true
+async-nats.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+rand.workspace = true
+hex.workspace = true
+sonyflake.workspace = true
+futures-util.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true
+
+[[test]]
+name = "real_dependencies"
+required-features = ["integration"]

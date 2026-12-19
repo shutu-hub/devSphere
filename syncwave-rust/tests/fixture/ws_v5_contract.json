@@ -1,0 +1,667 @@
+{
+  "protocol": "syncwave.ws.v5",
+  "contract_version": 1,
+  "status": "frozen",
+  "generated_at": "2026-12-17",
+  "contract_doc": "docs/engineering/openim-ws-v5-protocol-contract.md",
+  "source": {
+    "repository": "openimsdk/open-im-server",
+    "commit": "a101d85ec16cc21bec60005169725adc1ae5649a",
+    "protocol": "v0.0.73-alpha.20",
+    "protocol_commit": "1a91e17bd182dd97e0229c0798f5428dfe2cd2ed"
+  },
+  "subprotocol_cases": [
+    { "id": "H-V5-EXACT", "headers": ["syncwave.ws.v5"], "expected": "accept" },
+    { "id": "H-V6", "headers": ["syncwave.ws.v6"], "expected": "reject" },
+    { "id": "H-MISSING", "headers": [], "expected": "reject" },
+    { "id": "H-LIST", "headers": ["syncwave.ws.v5, syncwave.ws.v6"], "expected": "reject" },
+    { "id": "H-DUPLICATE", "headers": ["syncwave.ws.v5", "syncwave.ws.v5"], "expected": "reject" },
+    { "id": "H-CASE", "headers": ["Syncwave.Ws.V5"], "expected": "reject" },
+    { "id": "H-WHITESPACE", "headers": [" syncwave.ws.v5"], "expected": "reject" },
+    { "id": "H-TRAILING", "headers": ["syncwave.ws.v5 "], "expected": "reject" },
+    { "id": "H-OTHER", "headers": ["other"], "expected": "reject" },
+    { "id": "H-EMPTY", "headers": [""], "expected": "reject" }
+  ],
+  "frame_types": [
+    { "direction": "client", "type": "ping" },
+    { "direction": "client", "type": "message.send" },
+    { "direction": "client", "type": "message.read" },
+    { "direction": "client", "type": "presence.subscriptions" },
+    { "direction": "client", "type": "presence.background" },
+    { "direction": "server", "type": "connection.ready" },
+    { "direction": "server", "type": "pong" },
+    { "direction": "server", "type": "error" },
+    { "direction": "server", "type": "message.accepted" },
+    { "direction": "server", "type": "message.created" },
+    { "direction": "server", "type": "message.updated" },
+    { "direction": "server", "type": "message.ephemeral" },
+    { "direction": "server", "type": "read.updated" },
+    { "direction": "server", "type": "stream.chunk" },
+    { "direction": "server", "type": "stream.completed" },
+    { "direction": "server", "type": "presence.snapshot" },
+    { "direction": "server", "type": "presence.updated" },
+    { "direction": "server", "type": "presence.background.updated" }
+  ],
+  "frames": [
+    {
+      "id": "C-PING",
+      "direction": "client",
+      "expected": "accept",
+      "frame": {
+        "type": "ping",
+        "version": 5,
+        "request_id": "req-ping-1"
+      }
+    },
+    {
+      "id": "C-SEND-MIN",
+      "direction": "client",
+      "expected": "accept",
+      "frame": {
+        "type": "message.send",
+        "version": 5,
+        "request_id": "req-send-min-1",
+        "room_id": "1000000000000000005",
+        "client_msg_id": "client-msg-min-1",
+        "content_type": "text/plain",
+        "content": "hello"
+      }
+    },
+    {
+      "id": "C-SEND-FULL",
+      "direction": "client",
+      "expected": "accept",
+      "frame": {
+        "type": "message.send",
+        "version": 5,
+        "request_id": "req-send-full-1",
+        "room_id": "1000000000000000005",
+        "client_msg_id": "client-msg-full-1",
+        "content_type": "text/plain",
+        "content": "hello with metadata",
+        "metadata": {
+          "is_online_only": false,
+          "not_offline_push": false,
+          "at_user_id_list": ["1000000000000000002"],
+          "at_all": false,
+          "attached_info": "{\"source\":\"ws-v5-contract\"}",
+          "ex": "{\"contract\":\"v5\"}",
+          "offline_push_info": {
+            "title": "Contract push",
+            "desc": "v5 metadata",
+            "ex": "{\"push\":true}",
+            "ios_push_sound": "default",
+            "ios_badge_count": 1
+          },
+          "client_format_version": 1
+        }
+      }
+    },
+    {
+      "id": "C-SEND-TYPING",
+      "direction": "client",
+      "expected": "accept",
+      "frame": {
+        "type": "message.send",
+        "version": 5,
+        "request_id": "req-send-typing-1",
+        "room_id": "1000000000000000005",
+        "client_msg_id": "client-msg-typing-1",
+        "content_type": "typing",
+        "content": "{}"
+      }
+    },
+    {
+      "id": "C-SEND-STREAM",
+      "direction": "client",
+      "expected": "accept",
+      "frame": {
+        "type": "message.send",
+        "version": 5,
+        "request_id": "req-send-stream-1",
+        "room_id": "1000000000000000005",
+        "client_msg_id": "client-msg-stream-1",
+        "content_type": "stream",
+        "content": "{\"type\":\"markdown\",\"content\":\"\",\"packets\":[],\"end\":false}"
+      }
+    },
+    {
+      "id": "C-READ",
+      "direction": "client",
+      "expected": "accept",
+      "frame": {
+        "type": "message.read",
+        "version": 5,
+        "request_id": "req-read-1",
+        "room_id": "1000000000000000005",
+        "last_read_seq": 42
+      }
+    },
+    {
+      "id": "C-PRESENCE-SUB",
+      "direction": "client",
+      "expected": "accept",
+      "frame": {
+        "type": "presence.subscriptions",
+        "version": 5,
+        "request_id": "req-presence-sub-1",
+        "subscribe_user_ids": ["1000000000000000002", "1000000000000000021"]
+      }
+    },
+    {
+      "id": "C-PRESENCE-UNSUB",
+      "direction": "client",
+      "expected": "accept",
+      "frame": {
+        "type": "presence.subscriptions",
+        "version": 5,
+        "request_id": "req-presence-unsub-1",
+        "unsubscribe_user_ids": ["1000000000000000002"]
+      }
+    },
+    {
+      "id": "C-PRESENCE-READ",
+      "direction": "client",
+      "expected": "accept",
+      "frame": {
+        "type": "presence.subscriptions",
+        "version": 5,
+        "request_id": "req-presence-read-1"
+      }
+    },
+    {
+      "id": "C-BACKGROUND",
+      "direction": "client",
+      "expected": "accept",
+      "frame": {
+        "type": "presence.background",
+        "version": 5,
+        "request_id": "req-background-1",
+        "background": true
+      }
+    },
+    {
+      "id": "S-READY",
+      "direction": "server",
+      "expected": "accept",
+      "frame": {
+        "type": "connection.ready",
+        "version": 5,
+        "connection_id": "1000000000000000006",
+        "user_id": "1000000000000000001",
+        "server_time": "2026-12-17T14:00:00Z"
+      }
+    },
+    {
+      "id": "S-PONG",
+      "direction": "server",
+      "expected": "accept",
+      "frame": {
+        "type": "pong",
+        "version": 5,
+        "request_id": "req-ping-1"
+      }
+    },
+    {
+      "id": "S-ACCEPTED",
+      "direction": "server",
+      "expected": "accept",
+      "frame": {
+        "type": "message.accepted",
+        "version": 5,
+        "request_id": "req-send-min-1",
+        "client_msg_id": "client-msg-min-1",
+        "message_id": "1000000000000000007",
+        "room_id": "1000000000000000005",
+        "created_at": "2026-12-17T14:00:00Z",
+        "server_time": "2026-12-17T14:00:00Z"
+      }
+    },
+    {
+      "id": "S-CREATED",
+      "direction": "server",
+      "expected": "accept",
+      "frame": {
+        "type": "message.created",
+        "version": 5,
+        "event_id": "1000000000000000011",
+        "data": {
+          "message_id": "1000000000000000022",
+          "room_id": "1000000000000000005",
+          "room_seq": 42,
+          "sender_id": "1000000000000000001",
+          "client_msg_id": "client-msg-full-1",
+          "message_version": 1,
+          "content_type": "text/plain",
+          "content": "hello with metadata",
+          "created_at": "2026-12-17T14:00:00Z",
+          "room_acl_version": 3,
+          "metadata": {
+            "sender_platform": "win32",
+            "options": {
+              "is_not_notification": false,
+              "is_send_msg": true,
+              "is_history": true,
+              "is_persistent": true,
+              "is_offline_push": true,
+              "is_unread_count": true,
+              "is_conversation_update": true,
+              "is_sender_sync": true,
+              "is_not_private": false,
+              "is_sender_conversation_update": true,
+              "is_reaction_from_cache": false
+            },
+            "at_user_id_list": ["1000000000000000002"],
+            "at_all": false,
+            "attached_info": "{\"source\":\"ws-v5-contract\"}",
+            "ex": "{\"contract\":\"v5\"}",
+            "offline_push_info": {
+              "title": "Contract push",
+              "desc": "v5 metadata",
+              "ex": "{\"push\":true}",
+              "ios_push_sound": "default",
+              "ios_badge_count": 1
+            },
+            "client_format_version": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "S-CREATED-STREAM",
+      "direction": "server",
+      "expected": "accept",
+      "frame": {
+        "type": "message.created",
+        "version": 5,
+        "event_id": "1000000000000000012",
+        "data": {
+          "message_id": "1000000000000000008",
+          "room_id": "1000000000000000005",
+          "room_seq": 43,
+          "sender_id": "1000000000000000001",
+          "client_msg_id": "client-msg-stream-1",
+          "message_version": 1,
+          "content_type": "stream",
+          "content": "{\"type\":\"markdown\",\"content\":\"\",\"packets\":[],\"end\":false}",
+          "created_at": "2026-12-17T14:00:01Z",
+          "room_acl_version": 3,
+          "metadata": {
+            "sender_platform": "win32",
+            "options": {
+              "is_not_notification": false,
+              "is_send_msg": true,
+              "is_history": true,
+              "is_persistent": true,
+              "is_offline_push": true,
+              "is_unread_count": true,
+              "is_conversation_update": true,
+              "is_sender_sync": true,
+              "is_not_private": false,
+              "is_sender_conversation_update": true,
+              "is_reaction_from_cache": false
+            },
+            "at_user_id_list": [],
+            "at_all": false,
+            "attached_info": "",
+            "ex": "",
+            "offline_push_info": null,
+            "client_format_version": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "S-EPHEMERAL-TYPING",
+      "direction": "server",
+      "expected": "accept",
+      "frame": {
+        "type": "message.ephemeral",
+        "version": 5,
+        "event_id": "1000000000000000013",
+        "data": {
+          "message_id": "1000000000000000009",
+          "room_id": "1000000000000000005",
+          "sender_id": "1000000000000000001",
+          "client_msg_id": "client-msg-typing-1",
+          "content_type": "typing",
+          "content": "{}",
+          "created_at": "2026-12-17T14:00:02Z",
+          "room_acl_version": 3,
+          "metadata": {
+            "sender_platform": "win32",
+            "options": {
+              "is_not_notification": false,
+              "is_send_msg": false,
+              "is_history": false,
+              "is_persistent": false,
+              "is_offline_push": false,
+              "is_unread_count": false,
+              "is_conversation_update": false,
+              "is_sender_sync": false,
+              "is_not_private": false,
+              "is_sender_conversation_update": false,
+              "is_reaction_from_cache": false
+            },
+            "at_user_id_list": [],
+            "at_all": false,
+            "attached_info": "",
+            "ex": "",
+            "offline_push_info": null,
+            "client_format_version": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "S-EPHEMERAL-ONLINE",
+      "direction": "server",
+      "expected": "accept",
+      "frame": {
+        "type": "message.ephemeral",
+        "version": 5,
+        "event_id": "1000000000000000014",
+        "data": {
+          "message_id": "1000000000000000010",
+          "room_id": "1000000000000000005",
+          "sender_id": "1000000000000000001",
+          "client_msg_id": "client-msg-online-1",
+          "content_type": "custom",
+          "content": "{\"kind\":\"online\"}",
+          "created_at": "2026-12-17T14:00:03Z",
+          "room_acl_version": 3,
+          "metadata": {
+            "sender_platform": "win32",
+            "options": {
+              "is_not_notification": false,
+              "is_send_msg": false,
+              "is_history": false,
+              "is_persistent": false,
+              "is_offline_push": false,
+              "is_unread_count": false,
+              "is_conversation_update": false,
+              "is_sender_sync": false,
+              "is_not_private": false,
+              "is_sender_conversation_update": false,
+              "is_reaction_from_cache": false
+            },
+            "at_user_id_list": [],
+            "at_all": false,
+            "attached_info": "",
+            "ex": "",
+            "offline_push_info": null,
+            "client_format_version": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "S-UPDATED-RECALL",
+      "direction": "server",
+      "expected": "accept",
+      "frame": {
+        "type": "message.updated",
+        "version": 5,
+        "event_id": "1000000000000000015",
+        "data": {
+          "message_id": "1000000000000000022",
+          "room_id": "1000000000000000005",
+          "room_seq": 42,
+          "message_version": 2,
+          "change_cursor": 101,
+          "room_acl_version": 3,
+          "recalled_at": "2026-12-17T14:00:04Z",
+          "recalled_by": "1000000000000000001"
+        }
+      }
+    },
+    {
+      "id": "S-READ",
+      "direction": "server",
+      "expected": "accept",
+      "frame": {
+        "type": "read.updated",
+        "version": 5,
+        "request_id": "req-read-1",
+        "room_id": "1000000000000000005",
+        "user_id": "1000000000000000001",
+        "last_read_seq": 42,
+        "server_time": "2026-12-17T14:00:04Z"
+      }
+    },
+    {
+      "id": "S-STREAM-CHUNK",
+      "direction": "server",
+      "expected": "accept",
+      "frame": {
+        "type": "stream.chunk",
+        "version": 5,
+        "event_id": "1000000000000000016",
+        "data": {
+          "message_id": "1000000000000000008",
+          "room_id": "1000000000000000005",
+          "room_seq": 43,
+          "sender_id": "1000000000000000001",
+          "client_msg_id": "client-msg-stream-1",
+          "start_index": 0,
+          "packets": ["AAAA"],
+          "end": false,
+          "room_acl_version": 3
+        }
+      }
+    },
+    {
+      "id": "S-STREAM-CHUNK-END",
+      "direction": "server",
+      "expected": "accept",
+      "frame": {
+        "type": "stream.chunk",
+        "version": 5,
+        "event_id": "1000000000000000017",
+        "data": {
+          "message_id": "1000000000000000008",
+          "room_id": "1000000000000000005",
+          "room_seq": 43,
+          "sender_id": "1000000000000000001",
+          "client_msg_id": "client-msg-stream-1",
+          "start_index": 1,
+          "packets": ["BBBB"],
+          "end": true,
+          "room_acl_version": 3
+        }
+      }
+    },
+    {
+      "id": "S-STREAM-COMPLETED",
+      "direction": "server",
+      "expected": "accept",
+      "frame": {
+        "type": "stream.completed",
+        "version": 5,
+        "event_id": "1000000000000000018",
+        "data": {
+          "message_id": "1000000000000000008",
+          "room_id": "1000000000000000005",
+          "room_seq": 43,
+          "sender_id": "1000000000000000001",
+          "client_msg_id": "client-msg-stream-1",
+          "message_version": 2,
+          "change_cursor": 102,
+          "room_acl_version": 3,
+          "content_type": "stream",
+          "content": "{\"type\":\"markdown\",\"content\":\"\",\"packets\":[\"AAAA\",\"BBBB\"],\"end\":true}",
+          "created_at": "2026-12-17T14:00:01Z",
+          "metadata": {
+            "sender_platform": "win32",
+            "options": {
+              "is_not_notification": false,
+              "is_send_msg": true,
+              "is_history": true,
+              "is_persistent": true,
+              "is_offline_push": true,
+              "is_unread_count": true,
+              "is_conversation_update": true,
+              "is_sender_sync": true,
+              "is_not_private": false,
+              "is_sender_conversation_update": true,
+              "is_reaction_from_cache": false
+            },
+            "at_user_id_list": [],
+            "at_all": false,
+            "attached_info": "",
+            "ex": "",
+            "offline_push_info": null,
+            "client_format_version": 1
+          },
+          "completed_at": "2026-12-17T14:00:05Z"
+        }
+      }
+    },
+    {
+      "id": "S-PRESENCE-SNAPSHOT",
+      "direction": "server",
+      "expected": "accept",
+      "frame": {
+        "type": "presence.snapshot",
+        "version": 5,
+        "request_id": "req-presence-sub-1",
+        "subscriptions": [
+          { "user_id": "1000000000000000002", "online_platforms": ["win32"] },
+          { "user_id": "1000000000000000021", "online_platforms": ["web"] }
+        ],
+        "server_time": "2026-12-17T14:00:05Z"
+      }
+    },
+    {
+      "id": "S-PRESENCE-UPDATED",
+      "direction": "server",
+      "expected": "accept",
+      "frame": {
+        "type": "presence.updated",
+        "version": 5,
+        "event_id": "1000000000000000019",
+        "data": {
+          "user_id": "1000000000000000002",
+          "online_platforms": ["web", "win32"]
+        }
+      }
+    },
+    {
+      "id": "S-BACKGROUND-UPDATED",
+      "direction": "server",
+      "expected": "accept",
+      "frame": {
+        "type": "presence.background.updated",
+        "version": 5,
+        "request_id": "req-background-1",
+        "background": true,
+        "server_time": "2026-12-17T14:00:06Z"
+      }
+    },
+    {
+      "id": "S-ERROR-PRESENCE",
+      "direction": "server",
+      "expected": "accept",
+      "frame": {
+        "type": "error",
+        "version": 5,
+        "code": "presence_not_allowed",
+        "message": "Presence subscription not allowed",
+        "retryable": false,
+        "request_id": "req-presence-error-1"
+      }
+    },
+    {
+      "id": "S-ERROR-MUTED",
+      "direction": "server",
+      "expected": "accept",
+      "frame": {
+        "type": "error",
+        "version": 5,
+        "code": "muted",
+        "message": "You are muted and cannot send new messages",
+        "retryable": false,
+        "request_id": "req-send-muted-1"
+      }
+    },
+    {
+      "id": "S-ERROR-FRIEND",
+      "direction": "server",
+      "expected": "accept",
+      "frame": {
+        "type": "error",
+        "version": 5,
+        "code": "friendship_required",
+        "message": "This action requires an active friendship",
+        "retryable": false,
+        "request_id": "req-send-friend-1"
+      }
+    },
+    {
+      "id": "S-ERROR-OPTION",
+      "direction": "server",
+      "expected": "accept",
+      "frame": {
+        "type": "error",
+        "version": 5,
+        "code": "invalid_option",
+        "message": "Message option is not allowed",
+        "retryable": false,
+        "request_id": "req-send-option-1"
+      }
+    }
+  ],
+  "capability_matrix": [
+    { "spec": "openim-identity", "requirement": "账户、会话与多端登录", "coverage": ["ws", "http"], "vectors": ["H-V5-EXACT", "H-V6", "S-READY"] },
+    { "spec": "openim-identity", "requirement": "用户公开资料与按权限查询", "coverage": ["http"], "vectors": [] },
+    { "spec": "openim-identity", "requirement": "用户设置与客户端扩展数据", "coverage": ["http", "sync"], "vectors": [] },
+    { "spec": "openim-identity", "requirement": "在线状态与状态订阅", "coverage": ["ws", "http"], "vectors": ["C-PRESENCE-SUB", "C-PRESENCE-UNSUB", "C-PRESENCE-READ", "S-PRESENCE-SNAPSHOT", "S-PRESENCE-UPDATED"] },
+    { "spec": "openim-identity", "requirement": "系统通知账号与通知发送权限", "coverage": ["http", "service"], "vectors": [] },
+    { "spec": "openim-identity", "requirement": "资料和设置变化的跨服务收敛", "coverage": ["sync", "service"], "vectors": [] },
+
+    { "spec": "openim-relationships", "requirement": "好友申请的完整生命周期与查询", "coverage": ["http", "sync"], "vectors": [] },
+    { "spec": "openim-relationships", "requirement": "好友关系的全量、增量与批量能力", "coverage": ["http", "sync"], "vectors": [] },
+    { "spec": "openim-relationships", "requirement": "黑名单与隐私边界", "coverage": ["http", "sync"], "vectors": [] },
+    { "spec": "openim-relationships", "requirement": "既有好友门禁与消息边界继续成立", "coverage": ["http", "ws"], "vectors": ["S-ERROR-FRIEND"] },
+    { "spec": "openim-relationships", "requirement": "关系状态的可靠查询与多端同步", "coverage": ["sync", "http"], "vectors": [] },
+
+    { "spec": "openim-groups", "requirement": "群创建、资料与生命周期", "coverage": ["http", "sync"], "vectors": [] },
+    { "spec": "openim-groups", "requirement": "群入群申请、审批与计数", "coverage": ["http", "sync"], "vectors": [] },
+    { "spec": "openim-groups", "requirement": "群成员、角色与权限矩阵", "coverage": ["http", "sync"], "vectors": [] },
+    { "spec": "openim-groups", "requirement": "禁言、公告与群策略生效", "coverage": ["http", "sync", "ws"], "vectors": ["S-ERROR-MUTED"] },
+    { "spec": "openim-groups", "requirement": "群全量/增量集合与资料刷新", "coverage": ["http", "sync"], "vectors": [] },
+    { "spec": "openim-groups", "requirement": "既有群权限边界与群内消息/推送一致", "coverage": ["ws", "sync"], "vectors": ["S-CREATED", "S-EPHEMERAL-ONLINE"] },
+
+    { "spec": "openim-conversations", "requirement": "按用户的会话视图、排序与集合", "coverage": ["http", "sync"], "vectors": [] },
+    { "spec": "openim-conversations", "requirement": "会话级接收、置顶和扩展设置", "coverage": ["http", "sync"], "vectors": [] },
+    { "spec": "openim-conversations", "requirement": "已读、未读与会话序号边界", "coverage": ["ws", "http", "sync"], "vectors": ["C-READ", "S-READ", "S-CREATED"] },
+    { "spec": "openim-conversations", "requirement": "清除、隐藏与删除的用户边界", "coverage": ["http", "sync"], "vectors": [] },
+    { "spec": "openim-conversations", "requirement": "消息保留与销毁策略", "coverage": ["http", "sync", "service"], "vectors": [] },
+    { "spec": "openim-conversations", "requirement": "会话集合、推送候选与多端收敛", "coverage": ["http", "sync", "service"], "vectors": [] },
+
+    { "spec": "openim-messages", "requirement": "扩展发送选项与内容类型安全接入消息主链", "coverage": ["ws", "http"], "vectors": ["C-SEND-MIN", "C-SEND-FULL", "C-SEND-TYPING", "S-ACCEPTED", "S-CREATED", "S-EPHEMERAL-TYPING", "S-ERROR-OPTION"] },
+    { "spec": "openim-messages", "requirement": "OpenIM 基线消息内容类型完整支持", "coverage": ["ws", "http"], "vectors": ["C-SEND-FULL", "C-SEND-TYPING", "C-SEND-STREAM", "S-CREATED", "S-CREATED-STREAM", "S-EPHEMERAL-TYPING", "S-EPHEMERAL-ONLINE"] },
+    { "spec": "openim-messages", "requirement": "简单/批量发送、业务通知与发送结果查询", "coverage": ["http", "ws"], "vectors": ["C-SEND-MIN", "S-ACCEPTED"] },
+    { "spec": "openim-messages", "requirement": "消息拉取、历史、序号与已读", "coverage": ["ws", "http", "sync"], "vectors": ["C-READ", "S-READ", "S-CREATED"] },
+    { "spec": "openim-messages", "requirement": "撤回、删除、清除与权限传播", "coverage": ["ws", "http", "sync"], "vectors": ["S-UPDATED-RECALL"] },
+    { "spec": "openim-messages", "requirement": "消息搜索", "coverage": ["http"], "vectors": [] },
+    { "spec": "openim-messages", "requirement": "流式消息创建、追加、读取与终态持久化", "coverage": ["ws", "http"], "vectors": ["C-SEND-STREAM", "S-CREATED-STREAM", "S-STREAM-CHUNK", "S-STREAM-CHUNK-END", "S-STREAM-COMPLETED"] },
+
+    { "spec": "openim-notifications", "requirement": "设备推送令牌的真实注册与生命周期", "coverage": ["http"], "vectors": [] },
+    { "spec": "openim-notifications", "requirement": "在线/离线目标选择与通知偏好", "coverage": ["ws", "http", "sync", "service"], "vectors": ["C-SEND-FULL", "C-BACKGROUND", "S-BACKGROUND-UPDATED"] },
+    { "spec": "openim-notifications", "requirement": "真实离线推送供应商适配与结果语义", "coverage": ["http", "service"], "vectors": [] },
+    { "spec": "openim-notifications", "requirement": "后台状态、角标与多端通知一致性", "coverage": ["ws", "http"], "vectors": ["C-BACKGROUND", "S-BACKGROUND-UPDATED"] },
+    { "spec": "openim-notifications", "requirement": "通知任务解耦、持久化与可恢复投递", "coverage": ["http", "service"], "vectors": [] },
+
+    { "spec": "openim-object-files", "requirement": "对象上传能力的完整性与幂等", "coverage": ["http"], "vectors": [] },
+    { "spec": "openim-object-files", "requirement": "对象访问控制、签名与生命周期", "coverage": ["http"], "vectors": [] },
+    { "spec": "openim-object-files", "requirement": "消息附件与文件引用的生命周期一致", "coverage": ["ws", "http", "service"], "vectors": ["S-CREATED", "S-UPDATED-RECALL"] },
+    { "spec": "openim-object-files", "requirement": "既有 Files 能力与所有权边界保持", "coverage": ["http", "service"], "vectors": [] },
+
+    { "spec": "openim-client", "requirement": "全部用户可见能力的真实界面入口", "coverage": ["ws", "sync", "http", "ui"], "vectors": ["H-V5-EXACT", "C-SEND-MIN", "S-READY"] },
+    { "spec": "openim-client", "requirement": "扩展消息类型、媒体和流式消息收发", "coverage": ["ws", "http", "ui"], "vectors": ["C-SEND-FULL", "C-SEND-TYPING", "C-SEND-STREAM", "S-CREATED", "S-EPHEMERAL-TYPING", "S-STREAM-CHUNK", "S-STREAM-COMPLETED"] },
+    { "spec": "openim-client", "requirement": "消息操作、搜索和通知设置", "coverage": ["ws", "http", "sync", "ui"], "vectors": ["S-UPDATED-RECALL", "S-READ", "C-BACKGROUND"] },
+    { "spec": "openim-client", "requirement": "多端状态、同步与大型数据性能", "coverage": ["ws", "sync", "http", "ui"], "vectors": ["S-READY", "S-CREATED", "S-UPDATED-RECALL", "S-READ", "S-PRESENCE-UPDATED"] },
+    { "spec": "openim-client", "requirement": "桌面 UI 合同、无障碍与真实打包验证", "coverage": ["ui"], "vectors": [] }
+  ]
+}

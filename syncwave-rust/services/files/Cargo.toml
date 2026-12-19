@@ -1,0 +1,108 @@
+[package]
+name = "syncwave-files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "files-server"
+path = "src/bin/server.rs"
+
+[[bin]]
+name = "files-worker"
+path = "src/bin/worker.rs"
+
+[[bin]]
+name = "files-migrate"
+path = "src/bin/migrate.rs"
+
+[[bin]]
+name = "files-sticker-catalog"
+path = "src/bin/sticker_catalog.rs"
+
+[features]
+integration = []
+
+[[test]]
+name = "schema_contract"
+required-features = ["integration"]
+
+[[test]]
+name = "migration_contract"
+required-features = ["integration"]
+
+[[test]]
+name = "upload_download_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "reference_lifecycle_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "gc_worker_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "nats_events_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "sticker_favorites_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "object_upload_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "object_api_http_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "session_cleanup_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "object_authorization_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "object_authorization_http_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "message_attachment_reservation_integration"
+required-features = ["integration"]
+
+[[test]]
+name = "minio_fault_restart_integration"
+required-features = ["integration"]
+
+[dependencies]
+syncwave-platform.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+sqlx.workspace = true
+axum.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+reqwest.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+base64.workspace = true
+hex.workspace = true
+subtle.workspace = true
+tracing.workspace = true
+url.workspace = true
+futures-util.workspace = true
+async-nats.workspace = true
+object_store.workspace = true
+image.workspace = true
+tempfile.workspace = true
+bytes.workspace = true
+
+[dev-dependencies]
+tower.workspace = true

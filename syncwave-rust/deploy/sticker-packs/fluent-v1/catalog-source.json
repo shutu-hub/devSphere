@@ -1,0 +1,21 @@
+{
+  "upstreamCommit": "1ffb34c752ecf5d402f04cfb4b392c77f57c54bc",
+  "packs": [
+    { "slug": "fluent-everyday", "title": "日常", "directory": "Flat", "suffix": "flat.svg" },
+    { "slug": "fluent-3d", "title": "立体", "directory": "3D", "suffix": "3d.png" }
+  ],
+  "items": [
+    { "directory": "Grinning face", "title": "开心", "keywords": ["笑", "高兴"] },
+    { "directory": "Grinning face with smiling eyes", "title": "笑眯眯", "keywords": ["开心", "笑"] },
+    { "directory": "Smiling face with hearts", "title": "喜欢", "keywords": ["爱", "爱心"] },
+    { "directory": "Face with tears of joy", "title": "笑哭", "keywords": ["哈哈", "笑到流泪"] },
+    { "directory": "Slightly smiling face", "title": "微笑", "keywords": ["笑", "问好"] },
+    { "directory": "Winking face", "title": "眨眼", "keywords": ["默契", "俏皮"] },
+    { "directory": "Smiling face with sunglasses", "title": "墨镜", "keywords": ["酷", "耍帅"] },
+    { "directory": "Thinking face", "title": "思考", "keywords": ["想", "疑问"] },
+    { "directory": "Pleading face", "title": "拜托", "keywords": ["期待", "委屈"] },
+    { "directory": "Loudly crying face", "title": "大哭", "keywords": ["哭", "难过"] },
+    { "directory": "Face blowing a kiss", "title": "飞吻", "keywords": ["亲亲", "喜欢"] },
+    { "directory": "Party popper", "title": "庆祝", "keywords": ["祝贺", "派对"] }
+  ]
+}

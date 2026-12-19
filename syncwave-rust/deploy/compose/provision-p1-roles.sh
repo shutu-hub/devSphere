@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Idempotently provision P1 migrator roles/grants on an existing dev volume.
+# Does not create/drop databases, drop tables, reset volumes or print secrets.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+ENV_FILE="${SYNCWAVE_ENV_FILE:-$ROOT/.env}"
+if [ ! -f "$ENV_FILE" ]; then
+  echo "provision-p1-roles: missing env file" >&2
+  exit 1
+fi
+# shellcheck disable=SC1090
+set -a; . <(tr -d '\r' < "$ENV_FILE"); set +a
+: "${PG_ADMIN_PASSWORD:?missing PG_ADMIN_PASSWORD}"
+: "${IDENTITY_MIGRATOR_PASSWORD:?missing IDENTITY_MIGRATOR_PASSWORD}"
+: "${COLLABORATION_MIGRATOR_PASSWORD:?missing COLLABORATION_MIGRATOR_PASSWORD}"
+: "${FILES_DB_PASSWORD:?missing FILES_DB_PASSWORD}"
+: "${FILES_MIGRATOR_PASSWORD:?missing FILES_MIGRATOR_PASSWORD}"
+: "${SOCIAL_DB_PASSWORD:?missing SOCIAL_DB_PASSWORD}"
+: "${SOCIAL_MIGRATOR_PASSWORD:?missing SOCIAL_MIGRATOR_PASSWORD}"
+: "${NOTIFICATIONS_DB_PASSWORD:?missing NOTIFICATIONS_DB_PASSWORD}"
+: "${NOTIFICATIONS_MIGRATOR_PASSWORD:?missing NOTIFICATIONS_MIGRATOR_PASSWORD}"
+CONTAINER="${PG_CONTAINER:-syncwave-s1-20261215-postgres-1}"
+ADMIN_USER="${PG_ADMIN_USER:-syncwave_fixture_admin}"
+ADMIN_DB="${PG_ADMIN_DB:-syncwave_fixture_admin}"
+docker exec -i \
+  -e "PGPASSWORD=$PG_ADMIN_PASSWORD" \
+  -e "IDENTITY_MIGRATOR_PASSWORD=$IDENTITY_MIGRATOR_PASSWORD" \
+  -e "COLLABORATION_MIGRATOR_PASSWORD=$COLLABORATION_MIGRATOR_PASSWORD" \
+  -e "FILES_DB_PASSWORD=$FILES_DB_PASSWORD" \
+  -e "FILES_MIGRATOR_PASSWORD=$FILES_MIGRATOR_PASSWORD" \
+  -e "SOCIAL_DB_PASSWORD=$SOCIAL_DB_PASSWORD" \
+  -e "SOCIAL_MIGRATOR_PASSWORD=$SOCIAL_MIGRATOR_PASSWORD" \
+  -e "NOTIFICATIONS_DB_PASSWORD=$NOTIFICATIONS_DB_PASSWORD" \
+  -e "NOTIFICATIONS_MIGRATOR_PASSWORD=$NOTIFICATIONS_MIGRATOR_PASSWORD" \
+  "$CONTAINER" psql -X -q -v ON_ERROR_STOP=1 -U "$ADMIN_USER" -d "$ADMIN_DB" \
+  < "$ROOT/deploy/compose/provision-p1-roles.sql"
