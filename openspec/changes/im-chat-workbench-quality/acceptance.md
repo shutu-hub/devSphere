@@ -1,6 +1,6 @@
 # 聊天工作台真实验收计划
 
-2026-12-19 冻结。此切片使用 `im-core-capabilities` 的最终协议和现有 [消息主链验收预算](../../../docs/engineering/im-message-pipeline-acceptance-plan.md) 的 A/B/S、失败、观测与资源要求，旧消息路径仅用于定位差异。完整 同频 产品能力另按总体验收计划签核。
+2026-12-19 冻结。此切片使用 `im-core-capabilities` 的最终协议和现有 [消息主链验收预算](../../../docs/engineering/im-message-pipeline-acceptance-plan.md) 的 A/B/S、失败、观测与资源要求，旧消息路径仅用于定位差异。完整产品能力另按总体验收计划签核。
 
 针对实测 256 KiB 流上限，候选配置将三条消息流的单条上限对齐到 512 KiB，消息 DLQ 为 768 KiB（保留 Seq/Persist 的 Base64 原件），NATS 服务 1 MiB、每流总字节配额与历史保留期沿用原配置。旧上限实测保留原报告；需要独立栈实证新的上限、最大真实合法消息通过以及 DLQ/背压预算。
 
@@ -15,3 +15,5 @@
 | CHAT-FAULT | 受控丢 ACK、网关/worker/NATS/Redis/PG 重启、慢端/失权并发；核心场景各 ≥100 次真实调用，故障类别各 ≥10 次。在隔离实例核对无假成功、失权数据泄漏、永久丢失/重号，失败与未测另报。 |
 
 记录当前 revision 与工作树 SHA、运行二进制/包、命令、资源、服务拓扑、数据夹具和监测窗口。最终验收由未参与实现的独立 Subagent 执行并给出 `passed / failed / blocked`。
+
+混合 S 用 `SYNCWAVE_CAPACITY_MODE=hot`、`SYNCWAVE_CAPACITY_WITH_AGENT=1` 和经授权的试验凭据运行 `node tests/chat-capacity-v5.mjs`。指定已暂存固定运行时的 Windows 包与可调用模型。只有真实串行、并发和停止回合实际落入 S 窗口，授权来源读取与会话重启恢复也发生在窗口内，才确认 Agent 并行项。缺失有效凭据的运行用于 IM 容量诊断。
