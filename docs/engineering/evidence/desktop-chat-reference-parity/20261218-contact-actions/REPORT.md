@@ -13,8 +13,8 @@
 | --- | --- |
 | `openspec validate desktop-chat-reference-parity --strict` | 退出 0 |
 | `pnpm --dir syncwave-web lint`、`pnpm --dir syncwave-web test` | 退出 0，单元测试 118 项通过 |
-| `pnpm --dir syncwave-web pack:dir` | 退出 0，含 TypeScript 检查。[打包日志](pack.log) |
-| 从 `syncwave-web` 运行 `node --test --test-concurrency=1 tests/desktop-workspaces.e2e.mjs tests/chat-contacts.e2e.mjs tests/moments-privacy.e2e.mjs tests/moments-relations.e2e.mjs`，将 `SYNCWAVE_TEST_EXECUTABLE` 设为上表打包应用 | 退出 0，4 项通过，约 54 秒。验证键盘操作、关闭后焦点、备注保存、解除好友、拉黑和两项朋友圈权限生效。[运行日志](workspaces.log) |
-| 同一应用复跑 `node --test tests/desktop-workspaces.e2e.mjs` | 退出 0，约 12 秒。增加搜索框焦点环和资料页、菜单、窄屏权限弹窗的文字对比度断言（≥4.5:1）。[运行日志](visual-check.log) |
+| `pnpm --dir syncwave-web pack:dir` | 退出 0，含 TypeScript 检查。打包日志 |
+| 从 `syncwave-web` 运行 `node --test --test-concurrency=1 tests/desktop-workspaces.e2e.mjs tests/chat-contacts.e2e.mjs tests/moments-privacy.e2e.mjs tests/moments-relations.e2e.mjs`，将 `SYNCWAVE_TEST_EXECUTABLE` 设为上表打包应用 | 退出 0，4 项通过，约 54 秒。验证键盘操作、关闭后焦点、备注保存、解除好友、拉黑和两项朋友圈权限生效。运行日志 |
+| 同一应用复跑 `node --test tests/desktop-workspaces.e2e.mjs` | 退出 0，约 12 秒。增加搜索框焦点环和资料页、菜单、窄屏权限弹窗的文字对比度断言（≥4.5:1）。运行日志 |
 
-[联系人资料](contacts-wide.png) · [更多操作](contacts-menu.png) · [390px 朋友圈权限](contact-privacy-390.png)
+联系人资料 · 更多操作 · 390px 朋友圈权限
