@@ -3,7 +3,7 @@ use crate::{
     SafeError,
 };
 use serde::Serialize;
-use sqlx::{postgres::PgPoolOptions, PgPool};
+use sqlx::PgPool;
 use std::{
     collections::BTreeMap,
     future::Future,
@@ -88,7 +88,7 @@ impl Dependencies {
             .postgres
             .as_ref()
             .map(|url| {
-                PgPoolOptions::new()
+                crate::telemetry::postgres_pool_options()
                     .max_connections(PG_POOL_MAX)
                     .min_connections(0)
                     // SQLx validates pooled connections before handing them out; this
@@ -420,7 +420,7 @@ impl Dependencies {
     pub async fn redis_business_set_ex(
         &self,
         key: &str,
-        value: &str,
+        value: &[u8],
         ttl_seconds: u64,
     ) -> Result<(), SafeError> {
         let mut slot = self.acquire_business_redis().await?;
@@ -443,9 +443,9 @@ impl Dependencies {
         }
     }
 
-    pub async fn redis_business_get(&self, key: &str) -> Result<Option<String>, SafeError> {
+    pub async fn redis_business_get(&self, key: &str) -> Result<Option<Vec<u8>>, SafeError> {
         let mut slot = self.acquire_business_redis().await?;
-        let result: Result<Option<String>, redis::RedisError> = redis::cmd("GET")
+        let result: Result<Option<Vec<u8>>, redis::RedisError> = redis::cmd("GET")
             .arg(key)
             .query_async(
                 slot.as_mut()
@@ -461,10 +461,10 @@ impl Dependencies {
         }
     }
 
-    pub async fn redis_business_mget(
+    pub async fn redis_business_mget<T: redis::FromRedisValue>(
         &self,
         keys: &[String],
-    ) -> Result<Vec<Option<String>>, SafeError> {
+    ) -> Result<Vec<Option<T>>, SafeError> {
         if keys.is_empty() {
             return Ok(Vec::new());
         }

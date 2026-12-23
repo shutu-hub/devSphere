@@ -2738,6 +2738,7 @@ version = "0.1.0"
 dependencies = [
  "async-nats",
  "axum",
+ "chrono",
  "futures-util",
  "hex",
  "rand 0.8.8",

@@ -2,6 +2,7 @@ pub mod config;
 pub mod health;
 pub mod id;
 pub mod migrations;
+pub mod rtc_delivery;
 pub mod server;
 pub mod shutdown;
 pub mod telemetry;

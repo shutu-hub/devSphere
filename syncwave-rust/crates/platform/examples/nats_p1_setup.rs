@@ -27,7 +27,7 @@ fn stream_config(name: &str, subjects: Vec<String>, max_bytes: i64) -> StreamCon
     }
 }
 
-/// message streams. WorkQueue retention removes an entry only after
+/// Message streams use WorkQueue retention. A stream removes an entry only after
 /// an explicit consumer ack, and DiscardPolicy::New rejects new publishes when
 /// the stream is full instead of silently evicting accepted work.
 fn message_stream_config(
@@ -65,12 +65,13 @@ fn message_consumer_config(
     durable_name: &str,
     filter_subject: String,
     max_deliver: i64,
+    max_ack_pending: i64,
 ) -> pull::Config {
     pull::Config {
         durable_name: Some(durable_name.to_string()),
         ack_policy: AckPolicy::Explicit,
         ack_wait: Duration::from_secs(30),
-        max_ack_pending: 1,
+        max_ack_pending,
         max_deliver,
         deliver_policy: DeliverPolicy::All,
         filter_subject,
@@ -105,7 +106,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let dlq = stream_config(
         "SYNCWAVE_REALTIME_DLQ",
-        vec!["events.realtime.dlq".into()],
+        vec!["events.realtime.dlq".into(), syncwave_platform::rtc_delivery::DLQ_SUBJECT.into()],
         32 * 1024 * 1024,
     );
     let files_events = stream_config(
@@ -152,6 +153,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("retired realtime-router consumer still present".into());
     }
     println!("ready: collaboration events (realtime-router retired), realtime DLQ");
+
+    let rtc = pull::Config {
+        durable_name: Some(syncwave_platform::rtc_delivery::CONSUMER.into()),
+        filter_subject: syncwave_platform::rtc_delivery::SUBJECT.into(),
+        ack_policy: AckPolicy::Explicit,
+        ack_wait: Duration::from_secs(20),
+        max_deliver: -1,
+        max_ack_pending: 1,
+        deliver_policy: DeliverPolicy::All,
+        ..Default::default()
+    };
+    events.get_or_create_consumer(syncwave_platform::rtc_delivery::CONSUMER, rtc.clone()).await
+        .map_err(|_| "RTC consumer creation failed")?;
+    events.update_consumer(rtc).await.map_err(|_| "RTC consumer update failed")?;
 
     let files_events = js
         .get_stream("SYNCWAVE_FILES_REF_EVENTS")
@@ -242,22 +257,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "message-seq-",
             "events.message.to_redis.",
             -1i64,
+            1,
         ),
         (
             "SYNCWAVE_MESSAGE_TO_PUSH",
             "message-push-",
             "events.message.to_push.",
             -1i64,
+            1,
         ),
         (
             "SYNCWAVE_MESSAGE_TO_PERSIST",
             "message-persist-",
             "events.message.to_persist.",
             -1i64,
+            8,
         ),
     ];
     let mut shard_consumers = 0usize;
-    for (stream_name, consumer_prefix, subject_prefix, max_deliver) in message_stages {
+    for (stream_name, consumer_prefix, subject_prefix, max_deliver, max_ack_pending) in message_stages {
         let stream = js
             .get_stream(stream_name)
             .await
@@ -268,6 +286,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &consumer_name,
                 format!("{subject_prefix}{shard}"),
                 max_deliver,
+                max_ack_pending,
             );
             stream
                 .get_or_create_consumer(&consumer_name, config.clone())
@@ -285,19 +304,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     println!(
         "ready: message shard consumers {shard_consumers} ({shards} shards x seq/push/persist), \
-         explicit ack, ack_wait 30s, max_ack_pending=1, max_deliver=-1 (worker-owned push attempts)"
+         explicit ack, ack_wait 30s, max_ack_pending 1/1/8, max_deliver=-1 (worker-owned push attempts)"
     );
 
-    // Offline push intent stream and durable per-shard consumers. The worker
+    // Offline push fan-out stream and durable per-shard consumers. The worker
     // owns shards through Redis, but startup/readiness must fail when these
     // stream/consumer primitives are missing. The DLQ is a persistent
     // work-queue stream with no business consumer.
     let notification_streams = [
         message_stream_config(
-            "SYNCWAVE_NOTIFICATION_INTENTS",
-            vec!["events.notification.intent.>".into()],
+            "SYNCWAVE_NOTIFICATION_FANOUT",
+            vec!["events.notification.fanout.>".into()],
             128 * 1024 * 1024,
-            256 * 1024,
+            64 * 1024,
             Duration::from_secs(7 * 24 * 60 * 60),
         ),
         message_stream_config(
@@ -326,19 +345,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let notification_stream = js
-        .get_stream("SYNCWAVE_NOTIFICATION_INTENTS")
+        .get_stream("SYNCWAVE_NOTIFICATION_FANOUT")
         .await
-        .map_err(|_| "notification intent stream missing after setup")?;
+        .map_err(|_| "notification fanout stream missing after setup")?;
     let _ = js
         .get_stream("SYNCWAVE_NOTIFICATION_DLQ")
         .await
         .map_err(|_| "notification DLQ stream missing after setup")?;
     for shard in 0..shards {
-        let consumer_name = format!("notification-intent-{shard}");
+        let consumer_name = format!("notification-fanout-{shard}");
         let config = message_consumer_config(
             &consumer_name,
-            format!("events.notification.intent.{shard}"),
-            10,
+            format!("events.notification.fanout.{shard}"),
+            -1,
+            1,
         );
         notification_stream
             .get_or_create_consumer(&consumer_name, config.clone())
@@ -349,10 +369,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await
             .map_err(|_| format!("notification consumer update failed: {consumer_name}"))?;
     }
-    println!("ready: notification streams (intents 128MiB 7d, dlq 64MiB 30d; workqueue/new)");
+    println!("ready: notification streams (fanout 128MiB 7d, dlq 64MiB 30d; workqueue/new)");
     println!(
-        "ready: notification shard consumers {shards} (notification-intent-<shard>), \
-         explicit ack, ack_wait 30s, max_ack_pending=1, max_deliver=10"
+        "ready: notification shard consumers {shards} (notification-fanout-<shard>), \
+         explicit ack, ack_wait 30s, max_ack_pending=1, max_deliver=-1"
     );
     Ok(())
 }

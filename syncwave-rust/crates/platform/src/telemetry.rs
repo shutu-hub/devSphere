@@ -3,13 +3,31 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
+pub fn chat_capacity_trace_enabled() -> bool {
+    std::env::var("SYNCWAVE_CHAT_CAPACITY_TRACE").as_deref() == Ok("1")
+}
+
+pub fn postgres_pool_options() -> sqlx::postgres::PgPoolOptions {
+    let options = sqlx::postgres::PgPoolOptions::new();
+    if chat_capacity_trace_enabled() {
+        options.acquire_time_level("debug".parse().expect("valid SQLx log level"))
+    } else {
+        options
+    }
+}
+
 pub fn init() -> Result<(), SafeError> {
-    // Do not enable driver debug logs that can include endpoints or SQL details.
+    const SERVICE_FILTER: &str =
+        "syncwave_platform=info,syncwave_identity=info,syncwave_collaboration=info,syncwave_realtime=info,syncwave_files=info,syncwave_social=info,syncwave_notifications=info";
+    let filter = if chat_capacity_trace_enabled() {
+        // SQLx emits only elapsed acquisition time under this target.
+        format!("{SERVICE_FILTER},sqlx::pool::acquire=debug")
+    } else {
+        SERVICE_FILTER.to_owned()
+    };
     tracing_subscriber::fmt()
         .json()
-        .with_env_filter(
-            "syncwave_platform=info,syncwave_identity=info,syncwave_collaboration=info,syncwave_realtime=info,syncwave_files=info,syncwave_social=info,syncwave_notifications=info",
-        )
+        .with_env_filter(filter)
         .try_init()
         .map_err(|_| SafeError("telemetry_initialization_failed"))
 }
@@ -30,11 +48,15 @@ impl Metrics {
     /// request cannot grow the map. Never pass user, request, file, or body
     /// values here.
     pub fn counter_inc(&self, name: &'static str) {
+        self.counter_add(name, 1);
+    }
+
+    pub fn counter_add(&self, name: &'static str, value: u64) {
         let mut counters = self
             .counters
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *counters.entry(name).or_default() += 1;
+        *counters.entry(name).or_default() += value;
     }
 
     /// Records a bounded service gauge such as outbox pending/failed/age.
