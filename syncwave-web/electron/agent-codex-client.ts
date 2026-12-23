@@ -9,9 +9,11 @@ export const CODEX_RUNTIME_SHA256 = '0b2fff4f7251cd133b451c667fe49f8e60d3d3f5f5b
 const MAX_LINE_BYTES = 2 * 1024 * 1024;
 const MAX_REQUESTS = 20;
 const MAX_TOOL_REQUESTS = 3;
+const RPC_TIMEOUT_MS = 15000;
 
 type RpcHandler = (method: string, params: unknown, signal: AbortSignal) => Promise<unknown>;
 type PendingRequest = { resolve: (result: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> };
+type AccountLoginOutcome = 'ready' | 'failed' | 'closed' | 'timeout';
 
 export async function verifyCodexRuntime(executable: string) {
   if (process.platform !== 'win32' || process.arch !== 'x64' || !path.isAbsolute(executable) ||
@@ -54,21 +56,53 @@ export class CodexClient {
       '-c', 'features.skill_mcp_dependency_install=false', '-c', 'web_search="disabled"',
       '-c', 'approval_policy="never"', '-c', 'sandbox_mode="read-only"',
       '-c', 'cli_auth_credentials_store="ephemeral"', '-c', 'analytics.enabled=false',
+      '-c', 'model_provider="syncwave-openai"',
+      '-c', 'model_providers.syncwave-openai.name="OpenAI"',
+      '-c', 'model_providers.syncwave-openai.base_url="https://api.openai.com/v1"',
+      '-c', 'model_providers.syncwave-openai.wire_api="responses"',
+      '-c', 'model_providers.syncwave-openai.requires_openai_auth=true',
+      '-c', 'model_providers.syncwave-openai.supports_websockets=false',
+      '-c', 'model_providers.syncwave-openai.request_max_retries=0',
+      '-c', 'model_providers.syncwave-openai.stream_max_retries=0',
+      '-c', 'model_providers.syncwave-openai.stream_idle_timeout_ms=60000',
     ], {
       cwd, env: { ...env, CODEX_HOME: profile, RUST_LOG: 'error' },
       stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
     });
-    const client = new CodexClient(child, onNotification, onClosed, handleTool);
+    let finishLogin: ((outcome: AccountLoginOutcome) => void) | undefined;
+    const login = key ? new Promise<AccountLoginOutcome>(resolve => { finishLogin = resolve; }) : null;
+    const client = new CodexClient(child, (method, params) => {
+      if (method === 'account/login/completed') {
+        const success = params && typeof params === 'object' && 'success' in params && params.success === true;
+        finishLogin?.(success ? 'ready' : 'failed');
+      }
+      onNotification(method, params);
+    }, () => {
+      finishLogin?.('closed');
+      onClosed();
+    }, handleTool);
     try {
       await client.request('initialize', {
         clientInfo: { name: 'syncwave', title: 'Syncwave', version: '0.1.0' },
         capabilities: { experimentalApi: true },
       });
       client.write({ method: 'initialized' });
-      if (key) await client.request('account/login/start', { type: 'apiKey', apiKey: key });
+      if (key && login) {
+        const timer = setTimeout(() => finishLogin?.('timeout'), RPC_TIMEOUT_MS);
+        try {
+          // The App Server acknowledges login before refreshing account policies.
+          await client.request('account/login/start', { type: 'apiKey', apiKey: key });
+          const outcome = await login;
+          if (outcome === 'timeout') throw new Error('agent_runtime_timeout');
+          if (outcome === 'closed') throw new Error('agent_runtime_closed');
+          if (outcome !== 'ready') throw new Error('agent_runtime_request_failed');
+        } finally {
+          clearTimeout(timer);
+        }
+      }
       return client;
     } catch (error) {
-      client.close();
+      await client.close();
       throw error;
     }
   }
@@ -114,7 +148,7 @@ export class CodexClient {
     });
   }
 
-  async request(method: string, params: unknown, timeout = 15000): Promise<unknown> {
+  async request(method: string, params: unknown, timeout = RPC_TIMEOUT_MS): Promise<unknown> {
     if (this.closed) throw new Error('agent_runtime_closed');
     if (this.pending.size >= MAX_REQUESTS) throw new Error('agent_runtime_busy');
     const id = ++this.nextId;

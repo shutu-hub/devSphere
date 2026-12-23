@@ -7,7 +7,7 @@ export type AgentRunEvent = { threadId: string; runId: string; seq: number } & (
   | { type: 'started' }
   | { type: 'delta'; text: string }
   | { type: 'tool'; state: 'reading' | 'ready' | 'denied' }
-  | { type: 'completed'; references: AgentReference[] }
+  | { type: 'completed'; references: AgentReference[]; answer?: string }
   | { type: 'cancelled' }
   | { type: 'failed'; message: string }
 );
