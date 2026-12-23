@@ -21,6 +21,8 @@ const gatewayUrl = `ws://${gatewayHost}:${gatewayPort}`;
 const WS_SUBPROTOCOL = 'syncwave.ws.v5';
 const redisContainer =
   process.env.SYNCWAVE_REALTIME_REDIS_CONTAINER ?? 'syncwave-s1-20261215-redis-1';
+const nativeRedisCli = process.env.SYNCWAVE_REALTIME_REDIS_CLI;
+const nativeRedisPort = process.env.SYNCWAVE_REALTIME_REDIS_PORT;
 const expectedLeaseSeconds = Number(process.env.SYNCWAVE_REALTIME_TEST_LEASE_SECONDS);
 const password = 'correct horse battery';
 const unique = prefix => `${prefix}${crypto.randomBytes(8).toString('hex')}`;
@@ -36,8 +38,15 @@ function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-function redis(...args) {
+function redisBuffer(...args) {
   try {
+    const auth = { ...process.env, REDISCLI_AUTH: process.env.REDIS_REALTIME_PASSWORD };
+    if (nativeRedisCli) {
+      assert(/^\d{1,5}$/.test(nativeRedisPort ?? ''), 'native Redis fixture port required');
+      return execFileSync(nativeRedisCli,
+        ['-h', '127.0.0.1', '-p', nativeRedisPort, '--user', 'realtime', '--raw', ...args],
+        { env: auth, windowsHide: true, timeout: 4000 });
+    }
     return execFileSync(
       'wsl',
       [
@@ -46,27 +55,44 @@ function redis(...args) {
         '--exec',
         'docker',
         'exec',
+        '-e',
+        'REDISCLI_AUTH',
         redisContainer,
         'redis-cli',
         '--no-auth-warning',
         '--user',
         'realtime',
-        '--pass',
-        process.env.REDIS_REALTIME_PASSWORD,
+        '--raw',
         ...args,
       ],
-      { encoding: 'utf8' },
-    ).trim();
+      { env: { ...auth, WSLENV: [auth.WSLENV, 'REDISCLI_AUTH'].filter(Boolean).join(':') } },
+    );
   } catch {
     throw new Error('real Redis lease observation failed');
   }
 }
 
+function redis(...args) {
+  return redisBuffer(...args).toString('utf8').trim();
+}
+
+function verifyPackedLease(key, userId, connectionId, background = false) {
+  const raw = redisBuffer('GET', key);
+  assert(raw.at(-1) === 10, 'redis-cli delimiter missing');
+  const value = raw.subarray(0, -1);
+  assert(value.length >= 43, 'lease record header missing');
+  const ids = Array.from({ length: 5 }, (_, index) => value.readBigInt64BE(index * 8));
+  assert(ids.every(id => id > 0n), 'lease IDs must be positive');
+  assert(ids[0].toString() === connectionId && ids[1].toString() === userId, 'lease IDs differ from WS and Identity');
+  assert(value[40] === Number(background), 'background flag differs from the Gateway acknowledgement');
+  const platformOffset = 43 + value[41];
+  assert(value.length === platformOffset + value[42] && value[42] > 0, 'lease record length differs from header');
+  assert(value.subarray(43, platformOffset).toString('utf8') === gatewayNodeId, 'lease node differs from the connected Gateway');
+  assert(value.subarray(platformOffset).toString('utf8') === 'test', 'lease platform differs from Identity');
+}
+
 function leaseSnapshot(userId) {
-  const user = redis('SMEMBERS', `syncwave:realtime:user:${userId}:connections`)
-    .split('\n')
-    .filter(Boolean)
-    .sort();
+  const user = JSON.parse(redis('GET', `syncwave:realtime:user:${userId}:leases`) || '[]').sort();
   const node = redis('SMEMBERS', `syncwave:realtime:node:${gatewayNodeId}:connections`)
     .split('\n')
     .filter(Boolean)
@@ -300,6 +326,7 @@ assert(
   'node lease index must contain the new connection (observation sensitivity)',
 );
 const leaseKey = `syncwave:realtime:lease:${ready.connection_id}`;
+verifyPackedLease(leaseKey, account.id, ready.connection_id);
 const initialTtl = Number(redis('TTL', leaseKey));
 assert(
   initialTtl > 0 && initialTtl <= expectedLeaseSeconds,
@@ -317,12 +344,19 @@ assert(
   'all received frames must be version 5',
 );
 
+client.ws.send(JSON.stringify({ type: 'presence.background', version: 5, request_id: 'ws-v5-background', background: true }));
+const background = await waitFor(client, frame => frame.type === 'presence.background.updated'
+  && frame.request_id === 'ws-v5-background');
+assert(background.background === true, 'must acknowledge background state');
+verifyPackedLease(leaseKey, account.id, ready.connection_id, true);
+
 // Wait longer than the short lease TTL. The Gateway heartbeat must renew the
 // lease; without renewal the key would expire and this read would fail.
 await sleep(expectedLeaseSeconds * 1000 + 750);
 assert(!client.closed(), 'heartbeat connection closed unexpectedly');
 const heartbeatTtl = Number(redis('TTL', leaseKey));
 assert(heartbeatTtl > 0, `lease TTL after heartbeat wait was ${heartbeatTtl}`);
+verifyPackedLease(leaseKey, account.id, ready.connection_id, true);
 client.ws.send(JSON.stringify({ type: 'ping', version: 5, request_id: 'ws-v5-ping-2' }));
 const pongAfterHeartbeat = await waitFor(
   client,
@@ -406,6 +440,7 @@ console.log(
         initial_lease_ttl_seconds: initialTtl,
         lease_ttl_after_wait_seconds: heartbeatTtl,
         pong_versions: [pong.version, pongAfterHeartbeat.version],
+        background_retained: true,
       },
       lease_removed_after_close: true,
       v4_frame_rejection: {

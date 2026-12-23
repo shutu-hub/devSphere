@@ -1,3 +1,6 @@
+# Development-only local infrastructure. Use a unique compose project name and
+# env file; never start this against live/social-it volumes. Configuration and
+# runbook: ../../docs/engineering/im-operations-runbook.md
 name: syncwave-p1
 services:
   postgres:
@@ -53,6 +56,7 @@ services:
       NATS_FIXTURE_PASSWORD: ${NATS_FIXTURE_PASSWORD:?set NATS_FIXTURE_PASSWORD}
       NATS_OUTBOX_PASSWORD: ${NATS_OUTBOX_PASSWORD:?set NATS_OUTBOX_PASSWORD}
       NATS_REALTIME_PASSWORD: ${NATS_REALTIME_PASSWORD:?set NATS_REALTIME_PASSWORD}
+      NATS_REALTIME_RTC_PASSWORD: ${NATS_REALTIME_RTC_PASSWORD:-localNatsRealtimeRtcChangeMe}
       NATS_SETUP_PASSWORD: ${NATS_SETUP_PASSWORD:?set NATS_SETUP_PASSWORD}
       NATS_FILES_PASSWORD: ${NATS_FILES_PASSWORD:?set NATS_FILES_PASSWORD}
       NATS_MESSAGE_API_PASSWORD: ${NATS_MESSAGE_API_PASSWORD:?set NATS_MESSAGE_API_PASSWORD}

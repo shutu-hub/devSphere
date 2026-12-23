@@ -1,9 +1,9 @@
-// Development smoke for the message pipeline. It talks to the
+// Development smoke test for the message pipeline. It talks to the
 // running staged/final Collaboration server over HTTP, the mapped Redis port,
 // and the internal read-only /v1/sync projection. No secrets are printed.
 //
 // Usage:
-//   node tests/fixture/message_pipeline_smoke.mjs \
+//   node <path-to-this-script> \
 //     --room 650914419609452544 --sender 650914413536092160 \
 //     --base-url http://127.0.0.1:18002
 
@@ -223,7 +223,7 @@ try {
     );
   }
 
-  const clientMsgId = `message-smoke-${Date.now()}`;
+  const clientMsgId = `message-pipeline-smoke-${Date.now()}`;
   const content = `pipeline smoke ${Date.now()}`;
   const sendBody = {
     user_id: String(senderId),
