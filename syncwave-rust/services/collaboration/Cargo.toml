@@ -169,6 +169,10 @@ name = "message_search_performance_e2e"
 required-features = ["integration"]
 
 [[test]]
+name = "rtc_lease_integration"
+required-features = ["integration"]
+
+[[test]]
 name = "conversation_retention_e2e"
 required-features = ["integration"]
 
