@@ -397,23 +397,29 @@ async fn collaboration_migrations_apply_and_repeat_with_migrator_role() {
                             'user_sticker_favorites','message_search_documents', \
                             'message_search_tasks','message_stream_terminal_tasks', \
                             'relationship_versions','relationship_changes', \
-                            'group_join_requests')",
+                            'group_join_requests','message_user_deletions', \
+                            'rtc_calls','rtc_call_members','rtc_call_commands', \
+                            'rtc_media_event_receipts','rtc_user_slots', \
+                            'rtc_media_node_drains','rtc_call_summaries')",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(tables, 19);
+    assert_eq!(tables, 27);
     let applied: i64 = sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(applied, 13);
+    assert_eq!(applied, 24);
     let versions: Vec<i64> =
         sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+    assert_eq!(
+        versions,
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 22, 23, 24, 25]
+    );
     let foreign_keys: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_constraint \
          WHERE connamespace = 'public'::regnamespace AND contype = 'f'",
@@ -734,7 +740,7 @@ async fn collaboration_migrations_apply_and_repeat_with_migrator_role() {
 }
 
 #[tokio::test]
-async fn fresh_database_migrates_all_thirteen_migrations_with_runtime_and_migrator_roles() {
+async fn fresh_database_migrates_all_final_migrations_with_runtime_and_migrator_roles() {
     let migrate_url = required("SYNCWAVE_TEST_COLLABORATION_MIGRATE_POSTGRES_URL");
     let runtime_url = required("SYNCWAVE_TEST_COLLABORATION_POSTGRES_URL");
     let admin_base = admin_base_url(&migrate_url);
@@ -1557,8 +1563,8 @@ async fn fresh_database_migrates_all_thirteen_migrations_with_runtime_and_migrat
     drop_temp_database(&admin, &name).await;
     admin.close().await;
 
-    assert_eq!(applied, 13, "fresh database applied all migrations");
-    assert_eq!(business_tables, 19);
+    assert_eq!(applied, 24, "fresh database applied all final migrations");
+    assert_eq!(business_tables, 27);
     assert_eq!(foreign_keys, 0);
     assert_eq!(uuid_columns, 0);
     assert_eq!(owner_index, 1);

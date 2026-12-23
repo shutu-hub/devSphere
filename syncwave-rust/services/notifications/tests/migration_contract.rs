@@ -115,7 +115,7 @@ async fn notifications_migrations_apply_repeat_and_create_final_schema() {
             .fetch_all(&migrator)
             .await
             .unwrap();
-    assert_eq!(applied, vec![(1, true), (2, true)]);
+    assert_eq!(applied, vec![(1, true), (2, true), (3, true)]);
 
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT table_name::text FROM information_schema.tables \
@@ -130,6 +130,7 @@ async fn notifications_migrations_apply_repeat_and_create_final_schema() {
         vec![
             "notification_attempts",
             "notification_dead_letters",
+            "notification_fanouts",
             "notification_intents",
             "notification_tasks",
             "push_device_states",
@@ -196,6 +197,10 @@ async fn notifications_migrations_apply_repeat_and_create_final_schema() {
         (
             "notification_dead_letters",
             "dlq_id:bigint,source_type:text,source_id:bigint,reason_code:text,payload_snapshot:jsonb,state:text,created_at:timestamp with time zone,replay_count:integer",
+        ),
+        (
+            "notification_fanouts",
+            "message_id:bigint,event_id:bigint,source_fingerprint:bytea,room_id:bigint,room_seq:bigint,sender_id:bigint,room_acl_version:bigint,shard:integer,created_at:timestamp with time zone,started_at:timestamp with time zone,available_at:timestamp with time zone,after_user_id:bigint,generation:bigint,failures:integer,targets:integer,state:text,offline_push:jsonb,last_error_code:text",
         ),
     ];
     for (table, expected) in expected_columns {
@@ -287,13 +292,14 @@ async fn notifications_migrations_apply_repeat_and_create_final_schema() {
         "notification_tasks_cleanup_idx",
         "notification_tasks_lease_idx",
         "notification_dead_letters_state_idx",
+        "notification_fanouts_pending_idx",
     ])
     .fetch_all(&migrator)
     .await
     .unwrap();
     assert_eq!(
         index_names.len(),
-        9,
+        10,
         "all named notifications indexes exist"
     );
     for index in [

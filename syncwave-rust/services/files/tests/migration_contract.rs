@@ -233,7 +233,10 @@ async fn files_migration_applies_and_repeats_with_migrator_role() {
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(applied, vec![(1, true), (2, true), (3, true)]);
+    assert_eq!(
+        applied,
+        vec![(1, true), (2, true), (3, true), (4, true), (5, true)]
+    );
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT table_name::text FROM information_schema.tables \
          WHERE table_schema = 'public' AND table_type = 'BASE TABLE' \
@@ -244,7 +247,13 @@ async fn files_migration_applies_and_repeats_with_migrator_role() {
     .unwrap();
     assert_eq!(
         tables,
-        vec!["file_references", "file_upload_sessions", "files"]
+        vec![
+            "file_references",
+            "file_upload_sessions",
+            "files",
+            "sticker_pack_items",
+            "sticker_packs"
+        ]
     );
     let foreign_keys: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_constraint \
@@ -373,10 +382,10 @@ async fn fresh_database_migrates_with_runtime_and_migrator_roles() {
     admin.close().await;
 
     assert_eq!(
-        applied, 3,
-        "fresh files database applied all three migrations"
+        applied, 5,
+        "fresh files database applied all five migrations"
     );
-    assert_eq!(business_tables, 3);
+    assert_eq!(business_tables, 5);
     assert_eq!(foreign_keys, 0);
     assert!(!runtime_can_create, "runtime must not have schema CREATE");
     assert_eq!(
