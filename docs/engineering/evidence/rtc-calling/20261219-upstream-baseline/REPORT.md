@@ -6,10 +6,10 @@
 
 | 执行 | 结论 | 证据 |
 |---|---|---|
-| 原生 Windows Go 1.26.9 两次 `go test ./pkg/sfu/...`，第二次使用 `-count=1` | 两次退出 1。两次共有 Buffer FEC、FlexFEC stale、RTPStats FEC 失败；第二次另遇 downtrack FlexFEC 子用例空指针。 | [环境和退出码](environment.txt)、[第二次完整输出](sfu-suite.log.gz) |
-| Go 1.26.9 对 4 个上游 FEC 相关断言各独立复跑 3 次 | 10/12 次失败。DroppedPacket 失败 1/3，其余三项分别失败 3/3。 | [逐次日志](fec-recheck.log) |
-| Go 1.27.4（上游 Dockerfile 选择的工具链）对相关 SFU 测试重跑 | 退出 1。DownTrack 测试本轮通过，Buffer/FlexFEC/RTPStats 相关失败仍复现。 | [环境和退出码](go1.27.4-environment.txt)、[复跑输出](go1.27.4-fec.log) |
-| 原生 Windows 单节点真实连线、发布订阅、原生 token 撤销 | 3 组上游集成测试通过，覆盖 18 个叶子子用例、三个信令路径。 | [运行器](run-loopback.ps1)、[环境和退出码](loopback-environment.txt)、[逐项结果](loopback-test-results.jsonl) |
+| 原生 Windows Go 1.26.9 两次 `go test ./pkg/sfu/...`，第二次使用 `-count=1` | 两次退出 1。两次共有 Buffer FEC、FlexFEC stale、RTPStats FEC 失败；第二次另遇 downtrack FlexFEC 子用例空指针。 | 环境和退出码、第二次完整输出 |
+| Go 1.26.9 对 4 个上游 FEC 相关断言各独立复跑 3 次 | 10/12 次失败。DroppedPacket 失败 1/3，其余三项分别失败 3/3。 | 逐次日志 |
+| Go 1.27.4（上游 Dockerfile 选择的工具链）对相关 SFU 测试重跑 | 退出 1。DownTrack 测试本轮通过，Buffer/FlexFEC/RTPStats 相关失败仍复现。 | 环境和退出码、复跑输出 |
+| 原生 Windows 单节点真实连线、发布订阅、原生 token 撤销 | 3 组上游集成测试通过，覆盖 18 个叶子子用例、三个信令路径。 | 运行器、环境和退出码、逐项结果 |
 
 第二次全量日志解压后 SHA-256 为 `7b38fa1ea1b88b6e1516f28cdb88e2af47c3d6a3875d89737409dcaffe045e40`。没有修改上游源码或放宽失败断言。
 

@@ -4,13 +4,13 @@
 
 | 场景 | 可复核结果 | 证据 |
 |---|---|---|
-| 固定 Go 1.27.4 的干净 Linux 上游 SFU 全量测试 | `go test -count=1 ./pkg/sfu/...` 退出 0，17 个有测试的包通过，9 个包无测试。第一次尝试缺失容器下载代理，已保留并终止；补齐依赖后以 `--network none` 重新执行。 | [全量输出](go-sfu-linux-offline.log)、[环境与退出码](linux-offline-environment.txt)、[初次尝试](environment.txt) |
-| Windows 失败项的 Linux 重跑 | 包级 Done，FEC/统计/DownTrack 相关选择器使用 `-count=3`，退出 0。Windows 失败保留，Linux 作为服务端基准。 | [复跑输出](go-sfu-linux-fec.log) |
-| 两个 LiveKit 节点、独立 Redis 和真实 Pion | 原版集成和两节点发布订阅通过。显式撤销后，两节点、三种信令形式均拒绝原始和刷新 token。12 组各测首次/恢复形式的 WSS 与 validate，且合法凭证 validate 仍成功。 | [运行环境](integration-d/environment.txt)、[集成结果](integration-d/integration.jsonl) |
-| 原生撤权的控制面故障证据 | 测试在远端已收 RTP 后暂停隔离 Redis。调另一节点执行移除超时，至少 3.22 秒后接收端仍增加 RTP。此为原生机制限度的负向证据。未接入同频权威撤权事务。 | [故障输出](integration-d/integration.jsonl) |
-| 真实 TURN/TLS | 客户端验证测试信任根与实际 TLS listener，强制 relay，两端 ICE 选中 relay，实际收发双向 Opus RTP（272 / 136 字节采样）。媒体包使用上游生成夹具。 | [集成结果](integration-d/integration.jsonl) |
-| 出站租约原型 | 受控 2 秒租约，在 SFU 实际写入前检查发布轨道和接收席位。三轮在约 2.02 秒观察到双向拦截，排空后保持 900 ms 无新 RTP，且两方向持续统计到丢弃。 | [第一轮](lease-probe-a/integration.jsonl)、[第二轮](lease-probe-b/integration.jsonl)、[第三轮](lease-probe-c/integration.jsonl) |
-| Windows Electron SDK | 同一 LiveKit 发行镜像、固定 JS SDK。两轮 Electron 45.7.0 双端选中 UDP 候选并解码视频和非零能量音频。首帧分别为 1.83 / 2.35 秒、1.88 / 1.88 秒。默认播放级检查仍失败，解码与播放分开报告。 | [UDP 第一轮](electron-h/electron-media.json)、[UDP 第二轮](electron-i/electron-media.json)、[播放失败诊断](electron-e/electron-media-failed.json) |
+| 固定 Go 1.27.4 的干净 Linux 上游 SFU 全量测试 | `go test -count=1 ./pkg/sfu/...` 退出 0，17 个有测试的包通过，9 个包无测试。第一次尝试缺失容器下载代理，已保留并终止；补齐依赖后以 `--network none` 重新执行。 | 全量输出、环境与退出码、初次尝试 |
+| Windows 失败项的 Linux 重跑 | 包级 Done，FEC/统计/DownTrack 相关选择器使用 `-count=3`，退出 0。Windows 失败保留，Linux 作为服务端基准。 | 复跑输出 |
+| 两个 LiveKit 节点、独立 Redis 和真实 Pion | 原版集成和两节点发布订阅通过。显式撤销后，两节点、三种信令形式均拒绝原始和刷新 token。12 组各测首次/恢复形式的 WSS 与 validate，且合法凭证 validate 仍成功。 | 运行环境、集成结果 |
+| 原生撤权的控制面故障证据 | 测试在远端已收 RTP 后暂停隔离 Redis。调另一节点执行移除超时，至少 3.22 秒后接收端仍增加 RTP。此为原生机制限度的负向证据。未接入同频权威撤权事务。 | 故障输出 |
+| 真实 TURN/TLS | 客户端验证测试信任根与实际 TLS listener，强制 relay，两端 ICE 选中 relay，实际收发双向 Opus RTP（272 / 136 字节采样）。媒体包使用上游生成夹具。 | 集成结果 |
+| 出站租约原型 | 受控 2 秒租约，在 SFU 实际写入前检查发布轨道和接收席位。三轮在约 2.02 秒观察到双向拦截，排空后保持 900 ms 无新 RTP，且两方向持续统计到丢弃。 | 第一轮、第二轮、第三轮 |
+| Windows Electron SDK | 同一 LiveKit 发行镜像、固定 JS SDK。两轮 Electron 45.7.0 双端选中 UDP 候选并解码视频和非零能量音频。首帧分别为 1.83 / 2.35 秒、1.88 / 1.88 秒。默认播放级检查仍失败，解码与播放分开报告。 | UDP 第一轮、UDP 第二轮、播放失败诊断 |
 
 ## 验证边界
 
@@ -23,4 +23,4 @@
 
 - Linux Go 基线由固定镜像和两份独立缓存卷运行。先通过容器下载环境执行 `go list -deps -test ./pkg/sfu/... ./test`，再令 `GOPROXY=off`，在 `--network none` 容器内重跑全量与定向 FEC。源目录只读。
 - `pwsh -File syncwave-rust/tests/fixture/rtc-p0/run-livekit-linux.ps1 -EvidencePath <output>` 重跑原生集成。加入 `-ProbeLease` 重跑单次租约拦截。
-- `pwsh -File syncwave-web/tests/rtc-p0/run-windows.ps1 -EvidencePath <output>` 重跑 Electron 播放检查。加 `-Observation decoder` 单独验收浏览器解码。夹具使用 `research/repos/rtc-p0-javascript` 中固定 `livekit-client@2.26.3`、`livekit-server-sdk@2.15.1` 和现有 Electron 45.7.0。依赖快照见 [SDK 锁](p0-sdk-lock.json)。LiveKit 仅绑定 loopback 的夹具端口。
+- `pwsh -File syncwave-web/tests/rtc-p0/run-windows.ps1 -EvidencePath <output>` 重跑 Electron 播放检查。加 `-Observation decoder` 单独验收浏览器解码。夹具使用 `research/repos/rtc-p0-javascript` 中固定 `livekit-client@2.26.3`、`livekit-server-sdk@2.15.1` 和现有 Electron 45.7.0。依赖快照见 SDK 锁。LiveKit 仅绑定 loopback 的夹具端口。
