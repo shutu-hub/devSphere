@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/platform", "services/identity", "services/collaboration", "services/realtime", "services/notifications", "services/files", "services/social"]
+members = ["crates/platform", "services/identity", "services/collaboration", "services/realtime", "services/notifications", "services/files", "services/social", "media/sfu"]
 resolver = "2"
 
 [workspace.package]

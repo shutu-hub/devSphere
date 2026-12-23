@@ -1,0 +1,30 @@
+[package]
+name = "syncwave-sfu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum = { workspace = true, features = ["ws"] }
+base64.workspace = true
+flate2 = "=1.1.11"
+hmac.workspace = true
+prost = "=0.14.1"
+prost-reflect = { version = "=0.16.3", features = ["serde"] }
+prost-types = "=0.14.1"
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+rtc = { git = "https://github.com/webrtc-rs/rtc.git", rev = "1414099b968376e7547b5cf56240e6c06df054df", default-features = false, features = ["crypto-ring"] }
+sha2.workspace = true
+syncwave-platform.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+url.workspace = true
+
+[build-dependencies]
+prost = "=0.14.1"
+prost-types = "=0.14.1"
+prost-build = "=0.14.1"
