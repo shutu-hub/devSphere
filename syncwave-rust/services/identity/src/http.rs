@@ -37,6 +37,7 @@ use syncwave_platform::{
 
 const BODY_LIMIT_BYTES: usize = 64 * 1024;
 const SESSION_STATUS_BATCH_BODY_LIMIT_BYTES: usize = 256 * 1024;
+const RTC_SESSION_STATUS_BATCH_LIMIT: usize = 100;
 
 #[derive(Clone)]
 pub(crate) struct AppState {
@@ -190,12 +191,24 @@ pub(crate) fn router(state: AppState) -> Router {
         )
         .route("/internal/v1/users/batch", post(internal_batch_users))
         .route(
+            "/internal/v1/users/{user_id}/commands",
+            get(internal_sync_commands),
+        )
+        .route(
+            "/internal/v1/users/{user_id}/client-configs",
+            get(internal_sync_client_configs),
+        )
+        .route(
             "/internal/v1/users/receive-settings",
             post(internal_receive_settings),
         )
         .route(
             "/internal/v1/auth/sessions/status",
             post(internal_session_status),
+        )
+        .route(
+            "/internal/v1/auth/sessions/rtc-status-batch",
+            post(internal_rtc_session_status_batch),
         )
         .route(
             "/internal/v1/users/notification-senders/verify",
@@ -1088,6 +1101,41 @@ struct ClientConfigPageResponse {
     total: i64,
     configs: Vec<store::ClientConfigRow>,
     next_cursor: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InternalCommandPageQuery {
+    #[serde(default)]
+    after_type: Option<i32>,
+    #[serde(default)]
+    after_uuid: Option<String>,
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct InternalCommandPageResponse {
+    commands: Vec<store::CommandRow>,
+    has_more: bool,
+    next_after_type: Option<i32>,
+    next_after_uuid: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InternalClientConfigPageQuery {
+    #[serde(default)]
+    after_key: Option<String>,
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct InternalClientConfigPageResponse {
+    configs: Vec<store::ClientConfigRow>,
+    has_more: bool,
+    next_after_key: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -2282,6 +2330,107 @@ async fn internal_batch_users(
     Ok(Json(BatchUsersResponse { users }))
 }
 
+async fn internal_sync_commands(
+    State(state): State<AppState>,
+    Extension(caller): Extension<ServiceCaller>,
+    Path(raw_user_id): Path<String>,
+    query: Result<Query<InternalCommandPageQuery>, QueryRejection>,
+) -> Result<Json<InternalCommandPageResponse>, ApiError> {
+    require_caller(caller, &[ServiceCaller::Collaboration])?;
+    let target_id = parse_path_user_id(&raw_user_id)?;
+    let Query(query) = query.map_err(|_| ApiError::invalid_request())?;
+    let limit = query.limit.unwrap_or(50);
+    if !(1..=200).contains(&limit) {
+        return Err(ApiError::invalid_request());
+    }
+    let after = match (query.after_type, query.after_uuid) {
+        (None, None) => None,
+        (Some(command_type), Some(command_uuid))
+            if command_type >= 0 && valid_command_uuid(&command_uuid) =>
+        {
+            Some((command_type, command_uuid))
+        }
+        _ => return Err(ApiError::invalid_request()),
+    };
+    let mut commands = store::list_commands_page(
+        &state.pool,
+        target_id,
+        after
+            .as_ref()
+            .map(|(command_type, command_uuid)| (*command_type, command_uuid.as_str())),
+        i64::from(limit) + 1,
+    )
+    .await
+    .map_err(|_| internal_db())?
+    .ok_or_else(ApiError::user_not_found)?;
+    let has_more = commands.len() > limit as usize;
+    if has_more {
+        commands.truncate(limit as usize);
+    }
+    let (next_after_type, next_after_uuid) = if has_more {
+        commands.last().map_or((None, None), |command| {
+            (
+                Some(command.command_type),
+                Some(command.command_uuid.clone()),
+            )
+        })
+    } else {
+        (None, None)
+    };
+    Ok(Json(InternalCommandPageResponse {
+        commands,
+        has_more,
+        next_after_type,
+        next_after_uuid,
+    }))
+}
+
+async fn internal_sync_client_configs(
+    State(state): State<AppState>,
+    Extension(caller): Extension<ServiceCaller>,
+    Path(raw_user_id): Path<String>,
+    query: Result<Query<InternalClientConfigPageQuery>, QueryRejection>,
+) -> Result<Json<InternalClientConfigPageResponse>, ApiError> {
+    require_caller(caller, &[ServiceCaller::Collaboration])?;
+    let target_id = parse_path_user_id(&raw_user_id)?;
+    let Query(query) = query.map_err(|_| ApiError::invalid_request())?;
+    let limit = query.limit.unwrap_or(50);
+    if !(1..=200).contains(&limit) {
+        return Err(ApiError::invalid_request());
+    }
+    if query
+        .after_key
+        .as_deref()
+        .is_some_and(|key| !valid_client_config_key(key))
+    {
+        return Err(ApiError::invalid_request());
+    }
+    let (_, mut configs) = store::list_client_configs_for_user(
+        &state.pool,
+        target_id,
+        None,
+        query.after_key.as_deref(),
+        i64::from(limit) + 1,
+    )
+    .await
+    .map_err(|_| internal_db())?
+    .ok_or_else(ApiError::user_not_found)?;
+    let has_more = configs.len() > limit as usize;
+    if has_more {
+        configs.truncate(limit as usize);
+    }
+    let next_after_key = if has_more {
+        configs.last().map(|config| config.config_key.clone())
+    } else {
+        None
+    };
+    Ok(Json(InternalClientConfigPageResponse {
+        configs,
+        has_more,
+        next_after_key,
+    }))
+}
+
 async fn internal_receive_settings(
     State(state): State<AppState>,
     Extension(caller): Extension<ServiceCaller>,
@@ -2329,8 +2478,24 @@ async fn internal_session_status_batch(
     payload: Result<Json<SessionStatusBatchRequest>, JsonRejection>,
 ) -> Result<Json<SessionStatusBatchResponse>, ApiError> {
     require_caller(caller, &[ServiceCaller::Notifications])?;
-    let request = parse_json(payload)?;
-    if request.sessions.is_empty() || request.sessions.len() > 1000 {
+    session_status_batch(&state, parse_json(payload)?, 1000).await
+}
+
+async fn internal_rtc_session_status_batch(
+    State(state): State<AppState>,
+    Extension(caller): Extension<ServiceCaller>,
+    payload: Result<Json<SessionStatusBatchRequest>, JsonRejection>,
+) -> Result<Json<SessionStatusBatchResponse>, ApiError> {
+    require_caller(caller, &[ServiceCaller::Collaboration])?;
+    session_status_batch(&state, parse_json(payload)?, RTC_SESSION_STATUS_BATCH_LIMIT).await
+}
+
+async fn session_status_batch(
+    state: &AppState,
+    request: SessionStatusBatchRequest,
+    max_sessions: usize,
+) -> Result<Json<SessionStatusBatchResponse>, ApiError> {
+    if request.sessions.is_empty() || request.sessions.len() > max_sessions {
         return Err(ApiError::invalid_request());
     }
     let mut ids = Vec::with_capacity(request.sessions.len());

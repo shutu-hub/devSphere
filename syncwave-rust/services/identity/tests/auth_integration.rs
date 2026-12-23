@@ -600,6 +600,202 @@ async fn registration_login_profile_and_logout_use_real_postgres() {
     deps.close().await;
 }
 
+#[tokio::test]
+async fn internal_sync_commands_and_client_configs_are_real_and_service_scoped() {
+    let (app, deps) = test_app(94).await;
+    let password = "internal sync identity password";
+    let username = unique("syncint");
+    let (status, registered) = register(&app, &username, password).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let user_id = snowflake_from_value(&registered["user"]["id"]);
+    let (status, login) =
+        login_with_device(&app, &username, password, "Internal sync test", "test").await;
+    assert_eq!(status, StatusCode::OK);
+    let access = access_token(&login);
+    let pool = db().await;
+    let collaboration = env("SYNCWAVE_IDENTITY_SERVICE_COLLABORATION_TOKEN");
+    let realtime = env("SYNCWAVE_IDENTITY_SERVICE_REALTIME_TOKEN");
+    let commands_uri = format!("/v1/users/{user_id}/commands");
+
+    for (command_type, uuid) in [(2, "alpha"), (7, "beta"), (7, "zeta")] {
+        let (status, created) = call(
+            &app,
+            "POST",
+            &commands_uri,
+            Some(&access),
+            &[],
+            Some(json!({
+                "type": command_type,
+                "uuid": uuid,
+                "value": format!("value-{uuid}"),
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "seed command: {created}");
+    }
+    let (status, _) = call(
+        &app,
+        "PUT",
+        &format!("/v1/users/{user_id}/client-config"),
+        Some(&access),
+        &[],
+        Some(json!({"configs": {"cfg_a": "va", "cfg_b": "vb"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let internal_commands = format!("/internal/v1/users/{user_id}/commands");
+    let (status, first_page) = call(
+        &app,
+        "GET",
+        &format!("{internal_commands}?limit=2"),
+        Some(&collaboration),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "commands page: {first_page}");
+    assert_eq!(
+        first_page["commands"].as_array().expect("commands").len(),
+        2
+    );
+    assert_eq!(first_page["has_more"], true);
+    let next_type = first_page["next_after_type"].as_i64().expect("next type");
+    let next_uuid = first_page["next_after_uuid"]
+        .as_str()
+        .expect("next uuid")
+        .to_string();
+    let (status, second_page) = call(
+        &app,
+        "GET",
+        &format!(
+            "{internal_commands}?limit=2&after_type={next_type}&after_uuid={}",
+            query_encode(&next_uuid)
+        ),
+        Some(&collaboration),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "commands second page: {second_page}"
+    );
+    assert_eq!(
+        second_page["commands"].as_array().expect("commands").len(),
+        1
+    );
+    assert_eq!(second_page["has_more"], false);
+    assert!(second_page["next_after_type"].is_null());
+    assert!(second_page["next_after_uuid"].is_null());
+    for uri in [
+        format!("{internal_commands}?after_type=7"),
+        format!("{internal_commands}?after_type=7&after_uuid=bad%20uuid"),
+        format!("{internal_commands}?limit=201"),
+    ] {
+        let (status, error) = call(&app, "GET", &uri, Some(&collaboration), &[], None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "invalid query: {error}");
+    }
+    for (label, token) in [
+        ("realtime", Some(realtime.as_str())),
+        ("user", Some(access.as_str())),
+        ("missing", None),
+    ] {
+        let (status, error) = call(
+            &app,
+            "GET",
+            &format!("{internal_commands}?limit=1"),
+            token,
+            &[],
+            None,
+        )
+        .await;
+        let expected = if label == "realtime" {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::UNAUTHORIZED
+        };
+        assert_eq!(status, expected, "{label}: {error}");
+    }
+
+    let internal_configs = format!("/internal/v1/users/{user_id}/client-configs");
+    let (status, first_page) = call(
+        &app,
+        "GET",
+        &format!("{internal_configs}?limit=1"),
+        Some(&collaboration),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "config page: {first_page}");
+    assert_eq!(first_page["configs"].as_array().expect("configs").len(), 1);
+    assert_eq!(first_page["has_more"], true);
+    let next_key = first_page["next_after_key"]
+        .as_str()
+        .expect("next config key")
+        .to_string();
+    let (status, second_page) = call(
+        &app,
+        "GET",
+        &format!(
+            "{internal_configs}?limit=1&after_key={}",
+            query_encode(&next_key)
+        ),
+        Some(&collaboration),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "config second page: {second_page}");
+    assert_eq!(second_page["configs"].as_array().expect("configs").len(), 1);
+    assert_eq!(second_page["has_more"], false);
+    assert!(second_page["next_after_key"].is_null());
+    for uri in [
+        format!("{internal_configs}?after_key=bad%20key"),
+        format!("{internal_configs}?limit=201"),
+    ] {
+        let (status, error) = call(&app, "GET", &uri, Some(&collaboration), &[], None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "invalid query: {error}");
+    }
+    let (status, error) = call(
+        &app,
+        "GET",
+        &format!("{internal_configs}?limit=1"),
+        Some(&realtime),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(error["error"]["code"], "service_not_allowed");
+    let (status, error) = call(
+        &app,
+        "GET",
+        &format!("{internal_configs}?limit=1"),
+        Some(&access),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(error["error"]["code"], "unauthorized");
+
+    let missing = test_generator(95).next().expect("missing user id");
+    for uri in [
+        format!("/internal/v1/users/{missing}/commands"),
+        format!("/internal/v1/users/{missing}/client-configs"),
+    ] {
+        let (status, error) = call(&app, "GET", &uri, Some(&collaboration), &[], None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "missing user: {error}");
+        assert_eq!(error["error"]["code"], "user_not_found");
+    }
+
+    oracle_cleanup(&pool, user_id).await;
+    deps.close().await;
+}
+
 async fn oracle_cleanup(pool: &PgPool, user_id: SnowflakeId) {
     // Test data is isolated to the dedicated user; cleanup proves no dependency
     // on pre-seeded accounts and keeps repeated real runs bounded. There are no
@@ -1429,8 +1625,7 @@ async fn rtc_status_batch_checks_real_sessions_for_collaboration_only() {
     let mut accesses = Vec::new();
 
     for (device, platform) in [("RTC Windows desktop", "win32"), ("RTC browser", "web")] {
-        let (status, login) =
-            login_with_device(&app, &username, password, device, platform).await;
+        let (status, login) = login_with_device(&app, &username, password, device, platform).await;
         assert_eq!(status, StatusCode::OK);
         let access = access_token(&login);
         let (status, context) = call(
@@ -1463,7 +1658,12 @@ async fn rtc_status_batch_checks_real_sessions_for_collaboration_only() {
         ]})
     };
     let (status, response) = call(
-        &app, "POST", endpoint, Some(&collaboration), &[], Some(batch.clone()),
+        &app,
+        "POST",
+        endpoint,
+        Some(&collaboration),
+        &[],
+        Some(batch.clone()),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -1476,8 +1676,15 @@ async fn rtc_status_batch_checks_real_sessions_for_collaboration_only() {
         "SYNCWAVE_IDENTITY_SERVICE_SOCIAL_TOKEN",
     ] {
         let token = env(key);
-        let (status, _) =
-            call(&app, "POST", endpoint, Some(&token), &[], Some(batch.clone())).await;
+        let (status, _) = call(
+            &app,
+            "POST",
+            endpoint,
+            Some(&token),
+            &[],
+            Some(batch.clone()),
+        )
+        .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{key}");
     }
     for token in [None, Some(accesses[0].as_str())] {
@@ -1511,35 +1718,90 @@ async fn rtc_status_batch_checks_real_sessions_for_collaboration_only() {
         })
         .collect();
     let (status, response) = call(
-        &app, "POST", endpoint, Some(&collaboration), &[],
+        &app,
+        "POST",
+        endpoint,
+        Some(&collaboration),
+        &[],
         Some(json!({"sessions": &limit_cases[..100]})),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let missing = response["sessions"].as_array().expect("missing session results");
+    let missing = response["sessions"]
+        .as_array()
+        .expect("missing session results");
     assert_eq!(missing.len(), 100);
     for (item, result) in limit_cases.iter().zip(missing) {
-        assert_eq!(result, &json!({"session_id": item["session_id"].clone(), "active": false}));
+        assert_eq!(
+            result,
+            &json!({"session_id": item["session_id"].clone(), "active": false})
+        );
     }
     for body in [
         json!({"sessions": []}),
         json!({"sessions": [sessions[0].clone(), sessions[0].clone()]}),
         json!({"sessions": limit_cases}),
     ] {
-        let (status, _) = call(&app, "POST", endpoint, Some(&collaboration), &[], Some(body)).await;
+        let (status, _) = call(
+            &app,
+            "POST",
+            endpoint,
+            Some(&collaboration),
+            &[],
+            Some(body),
+        )
+        .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
-    let (status, _) = call(&app, "POST", "/v1/auth/logout", Some(&accesses[0]), &[], None).await;
+    let (status, _) = call(
+        &app,
+        "POST",
+        "/v1/auth/logout",
+        Some(&accesses[0]),
+        &[],
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, response) = call(
-        &app, "POST", endpoint, Some(&collaboration), &[], Some(batch.clone()),
+        &app,
+        "POST",
+        endpoint,
+        Some(&collaboration),
+        &[],
+        Some(batch.clone()),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(response, expected(false, true));
 
     let pool = db().await;
+    let browser_device_id = snowflake_from_value(&sessions[1]["device_id"]);
+    sqlx::query("UPDATE devices SET user_id = $1 WHERE id = $2")
+        .bind(ids.next().expect("unrelated device owner id"))
+        .bind(browser_device_id)
+        .execute(&pool)
+        .await
+        .expect("seed inconsistent RTC device binding in fixture");
+    let (status, response) = call(
+        &app,
+        "POST",
+        endpoint,
+        Some(&collaboration),
+        &[],
+        Some(batch.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(response, expected(false, false));
+    sqlx::query("UPDATE devices SET user_id = $1 WHERE id = $2")
+        .bind(user_id)
+        .bind(browser_device_id)
+        .execute(&pool)
+        .await
+        .expect("restore RTC browser device binding");
+
     sqlx::query(
         "UPDATE sessions \
          SET created_at = now() - interval '3 seconds', \
@@ -1551,14 +1813,33 @@ async fn rtc_status_batch_checks_real_sessions_for_collaboration_only() {
     .execute(&pool)
     .await
     .expect("expire RTC browser session in fixture");
-    let (status, response) =
-        call(&app, "POST", endpoint, Some(&collaboration), &[], Some(batch)).await;
+    let (status, response) = call(
+        &app,
+        "POST",
+        endpoint,
+        Some(&collaboration),
+        &[],
+        Some(batch),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(response, expected(false, false));
 
     oracle_cleanup(&pool, user_id).await;
     pool.close().await;
     deps.close().await;
+
+    let (status, response) = call(
+        &app,
+        "POST",
+        endpoint,
+        Some(&collaboration),
+        &[],
+        Some(json!({"sessions": [sessions[0].clone()]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response["error"]["code"], "dependency_unavailable");
 }
 
 #[tokio::test]

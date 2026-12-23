@@ -700,8 +700,10 @@ pub async fn session_batch_rows(
     sqlx::query_as::<_, SessionBatchRow>(
         "SELECT s.id, s.user_id, s.device_id, \
                 s.revoked_at IS NULL AND s.refresh_expires_at > now() AS active, \
-                COALESCE(d.platform, '') AS platform \
-         FROM sessions s LEFT JOIN devices d ON d.id = s.device_id \
+                d.platform \
+         FROM sessions s \
+         JOIN users u ON u.id = s.user_id \
+         JOIN devices d ON d.id = s.device_id AND d.user_id = s.user_id \
          WHERE s.id = ANY($1)",
     )
     .bind(session_ids)
@@ -904,6 +906,46 @@ pub async fn list_commands(
              ORDER BY command_type ASC, command_uuid ASC",
         )
         .bind(user_id)
+        .fetch_all(pool)
+        .await?
+    };
+    Ok(Some(commands))
+}
+
+pub async fn list_commands_page(
+    pool: &PgPool,
+    user_id: SnowflakeId,
+    after: Option<(i32, &str)>,
+    limit: i64,
+) -> Result<Option<Vec<CommandRow>>, sqlx::Error> {
+    let exists: Option<i32> = sqlx::query_scalar("SELECT 1 FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await?;
+    if exists.is_none() {
+        return Ok(None);
+    }
+    let commands = if let Some((after_type, after_uuid)) = after {
+        sqlx::query_as::<_, CommandRow>(
+            "SELECT command_type, command_uuid, value, ex, created_at, updated_at \
+             FROM user_commands \
+             WHERE user_id = $1 AND (command_type, command_uuid) > ($2, $3) \
+             ORDER BY command_type ASC, command_uuid ASC LIMIT $4",
+        )
+        .bind(user_id)
+        .bind(after_type)
+        .bind(after_uuid)
+        .bind(limit)
+        .fetch_all(pool)
+        .await?
+    } else {
+        sqlx::query_as::<_, CommandRow>(
+            "SELECT command_type, command_uuid, value, ex, created_at, updated_at \
+             FROM user_commands WHERE user_id = $1 \
+             ORDER BY command_type ASC, command_uuid ASC LIMIT $2",
+        )
+        .bind(user_id)
+        .bind(limit)
         .fetch_all(pool)
         .await?
     };
