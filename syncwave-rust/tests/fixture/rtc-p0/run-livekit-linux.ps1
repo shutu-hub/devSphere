@@ -1,10 +1,12 @@
 param(
     [Parameter(Mandatory)][string]$EvidencePath,
-    [switch]$ProbeLease
+    [switch]$ProbeLease,
+    [switch]$ExportAuthorityProbe
 )
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+if ($ExportAuthorityProbe -and !$ProbeLease) { throw 'Authority probe requires the lease overlay' }
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../../../research/repos/livekit')).Path
 $revision = '8a74bad9688b94282ffb8f511a1f6645738886d1'
 $checkedOut = git -C $repo rev-parse HEAD
@@ -28,6 +30,11 @@ $redis = "$sandbox-redis"
 $runner = "$sandbox-runner"
 $build = "$sandbox-build"
 $binaryVolume = "$sandbox-bin"
+$binaryName = 'livekit.integration'
+if ($ExportAuthorityProbe) {
+    $binaryVolume = 'syncwave-rtc-identity-target-20261219'
+    $binaryName = 'rtc-authority-probe'
+}
 $createdNetwork = $false
 $createdVolume = $false
 $createdRedis = $false
@@ -37,7 +44,13 @@ $overlay = Join-Path $output 'overlay.json'
 $testFilter = '^Test(ClientCouldConnect|SinglePublisher|SingleNodeTokenRevocation|MultinodePublishingUponJoining|SyncwaveP0CrossNodeRevocation|SyncwaveP0NativeContinuesMediaDuringControlOutage|SyncwaveP0TurnTLS)$'
 $overlayFiles = @{ '/src/test/syncwave_p0_test.go' = '/fixture/livekit_p0_test.go' }
 $temporaryDowntrack = $null
+$temporaryRTCService = $null
+$leaseMount = @()
 if ($ProbeLease) {
+    $candidateSource = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../../deploy/rtc-livekit')).Path
+    $linuxCandidate = wsl.exe -d Ubuntu-22.04 --exec wslpath -a $candidateSource.Replace('\', '/')
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve shared lease source' }
+    $leaseMount = @('--mount', "type=bind,src=$linuxCandidate,dst=/candidate,readonly")
     $testFilter = '^TestSyncwaveP0LeaseStopsMediaAtEgress$'
     $temporaryDowntrack = Join-Path $output '.p0-downtrack.go'
     $downtrack = Get-Content -Raw -LiteralPath (Join-Path $repo 'pkg/sfu/downtrack.go')
@@ -47,7 +60,30 @@ if ($ProbeLease) {
         Set-Content -LiteralPath $temporaryDowntrack -Encoding utf8
     $overlayFiles['/src/pkg/sfu/downtrack.go'] = '/evidence/.p0-downtrack.go'
     $overlayFiles['/src/pkg/sfu/syncwave_p0_egress_lease.go'] = '/fixture/egress_lease_probe.go'
+    $overlayFiles['/src/pkg/sfu/syncwave_p0_lease_authority.go'] = '/candidate/lease_authority.go'
+    $overlayFiles['/src/pkg/sfu/syncwave_p0_lease_state.go'] = '/candidate/lease_state.go'
+    $overlayFiles['/src/pkg/sfu/syncwave_protected_media.go'] = '/candidate/protected_media.go'
+    $overlayFiles['/src/pkg/sfu/syncwave_protected_publications.go'] = '/candidate/protected_publications.go'
+    $overlayFiles['/src/pkg/sfu/syncwave_protected_publications_test.go'] = '/fixture/protected_publications_test.go'
+    $overlayFiles['/src/pkg/sfu/syncwave_p0_lease_authority_test.go'] = '/fixture/egress_lease_authority_test.go'
     $overlayFiles['/src/test/syncwave_p0_egress_lease_test.go'] = '/fixture/egress_lease_probe_test.go'
+    $overlayFiles['/src/test/syncwave_p0_admission_revocation_test.go'] = '/fixture/admission_revocation_test.go'
+    $overlayFiles['/src/test/syncwave_p0_candidate_multinode_test.go'] = '/fixture/candidate_multinode_test.go'
+    $overlayFiles['/src/test/syncwave_publish_quota_test.go'] = '/fixture/publish_quota_test.go'
+    $overlayFiles['/src/test/client/syncwave_unpublish_fixture.go'] = '/fixture/unpublish_client_probe.go'
+    $rtcSource = Get-Content -LiteralPath (Join-Path $repo 'pkg/service/rtcservice.go') -Raw
+    $rtcAnchor = "`t// Clients send connect parameters in the URL; WebSocket upgrades carry no"
+    if ([regex]::Matches($rtcSource, [regex]::Escape($rtcAnchor)).Count -ne 1) { throw 'Expected unique protected RTC admission anchor' }
+    $rtcGuard = @'
+	if code, err := p0AuthorizeRTC(r.Context(), GetGrants(r.Context())); err != nil {
+		return "", routing.ParticipantInit{}, code, err
+	}
+'@
+    $temporaryRTCService = Join-Path $output '.p0-rtcservice.go'
+    $rtcSource.Replace($rtcAnchor, "$rtcGuard`n`n$rtcAnchor") |
+        Set-Content -LiteralPath $temporaryRTCService -Encoding utf8
+    $overlayFiles['/src/pkg/service/rtcservice.go'] = '/evidence/.p0-rtcservice.go'
+    $overlayFiles['/src/pkg/service/syncwave_p0_rtc_admission.go'] = '/fixture/rtc_admission_probe.go'
 }
 @{ Replace = $overlayFiles } | ConvertTo-Json | Set-Content -LiteralPath $overlay -Encoding utf8
 $cache = @('--mount','type=volume,src=syncwave-rtc-go-mod-20261219,dst=/go/pkg/mod',
@@ -55,18 +91,33 @@ $cache = @('--mount','type=volume,src=syncwave-rtc-go-mod-20261219,dst=/go/pkg/m
 @("started=$([DateTimeOffset]::UtcNow.ToString('o'))","upstream=$revision","go_image=$goImage",
     "redis_image=$redisImage","network=$sandbox (internal; no published ports)",
     "fixture_sha256=$((Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'livekit_p0_test.go')).Hash)",
-    'build=go test -overlay=/evidence/overlay.json -c -o /binout/livekit.integration ./test',
+    "build=CGO_ENABLED=0 go test -overlay=/evidence/overlay.json -c -o /binout/$binaryName ./test",
     "tests=$testFilter","lease_probe=$ProbeLease") | Set-Content -LiteralPath $environment -Encoding utf8
 try {
-    wsl.exe @docker volume create $binaryVolume
-    if ($LASTEXITCODE -ne 0) { throw 'Could not create binary volume' }
-    $createdVolume = $true
-    wsl.exe @docker run --rm --name $build --network none -e GOPROXY=off --mount "type=bind,src=$source,dst=/src,readonly" --mount "type=bind,src=$fixture,dst=/fixture,readonly" --mount "type=bind,src=$mountOutput,dst=/evidence,readonly" --mount "type=volume,src=$binaryVolume,dst=/binout" @cache -w /src $goImage go test '-overlay=/evidence/overlay.json' -c -o /binout/livekit.integration ./test *> (Join-Path $output 'build.log')
+    if ($ProbeLease) {
+        wsl.exe @docker run --rm --network none -e GOPROXY=off --mount "type=bind,src=$source,dst=/src,readonly" --mount "type=bind,src=$fixture,dst=/fixture,readonly" --mount "type=bind,src=$mountOutput,dst=/evidence,readonly" @leaseMount @cache -w /src $goImage go test '-overlay=/evidence/overlay.json' -count=1 -v ./pkg/sfu -run '^Test(P0(Authority|Lease)|SyncwavePublication)' *> (Join-Path $output 'authority-unit.log')
+        $unitExit = $LASTEXITCODE
+        "authority_unit_exit=$unitExit" | Add-Content -LiteralPath $environment
+        if ($unitExit -ne 0) {
+            Get-Content -LiteralPath (Join-Path $output 'authority-unit.log') -Tail 22
+            throw 'Media authority unit verification failed'
+        }
+    }
+    if (!$ExportAuthorityProbe) {
+        wsl.exe @docker volume create $binaryVolume
+        if ($LASTEXITCODE -ne 0) { throw 'Could not create binary volume' }
+        $createdVolume = $true
+    }
+    wsl.exe @docker run --rm --name $build --network none -e GOPROXY=off -e CGO_ENABLED=0 --mount "type=bind,src=$source,dst=/src,readonly" --mount "type=bind,src=$fixture,dst=/fixture,readonly" --mount "type=bind,src=$mountOutput,dst=/evidence,readonly" --mount "type=volume,src=$binaryVolume,dst=/binout" @leaseMount @cache -w /src $goImage go test '-overlay=/evidence/overlay.json' -c -o "/binout/$binaryName" ./test *> (Join-Path $output 'build.log')
     $buildExit = $LASTEXITCODE
     "build_exit=$buildExit" | Add-Content -LiteralPath $environment
     if ($buildExit -ne 0) {
         Get-Content -LiteralPath (Join-Path $output 'build.log') -Tail 25
         throw 'Fixture compilation failed'
+    }
+    if ($ExportAuthorityProbe) {
+        $exitCode = 0
+        exit 0
     }
     wsl.exe @docker network create --internal $sandbox
     if ($LASTEXITCODE -ne 0) { throw 'Could not create isolated network' }
@@ -110,5 +161,6 @@ try {
     if ($createdNetwork) { wsl.exe @docker network rm $sandbox | Out-Null }
     if ($createdVolume) { wsl.exe @docker volume rm $binaryVolume | Out-Null }
     if ($temporaryDowntrack) { Remove-Item -LiteralPath $temporaryDowntrack }
+    if ($temporaryRTCService) { Remove-Item -LiteralPath $temporaryRTCService }
 }
 exit $exitCode
