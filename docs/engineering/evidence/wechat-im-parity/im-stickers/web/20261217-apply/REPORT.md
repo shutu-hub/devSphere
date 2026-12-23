@@ -8,10 +8,10 @@
 - 最终包（与最终测试一致）：
   - `同频.exe` SHA256：`6E58AB377D7A9E16D88D9D6085FA5A35391BF7A4B605C5678F31AE6E3709AE8C`
   - `resources/app.asar` SHA256：`B2C098BF432F4CCD9565C92FBD66F922A55EF531013785DB93AB49909C2A4BE9`
-- 详见 [logs/environment.txt](logs/environment.txt)；关键源码 SHA256 见 [file-manifest-sha256.txt](file-manifest-sha256.txt)。
+- 详见 logs/environment.txt；关键源码 SHA256 见 file-manifest-sha256.txt。
 - 最终源码（用户要求）与 [im-stickers 设计](../../../../../openspec/changes/im-stickers/design.md) 以及 live v4 契约一致。
 - 依赖：本切片没有新增依赖；`ws@8.23.3` 是 im-files Web 已批准并记录的 Main-only 依赖（MIT；用于精确的 WS 握手状态）。WS 仍为 protocol v3，未新增收藏 WS 帧。
-- live v4 服务由 impl-collaboration-files/impl-realtime-files 协调切换；本 Web 未重启任何共享服务。切换证据见 [im-stickers collaboration REPORT](../../collaboration/20261217-apply/REPORT.md)。live v4 观察：17001/17002/17003/17004/17005 `/health/ready` 均 200（[logs/live-services.txt](logs/live-services.txt)）；旧 v3 sync/room token 按重置语义处理。
+- live v4 服务由 impl-collaboration-files/impl-realtime-files 协调切换；本 Web 未重启任何共享服务。切换证据见 [im-stickers collaboration REPORT](../../collaboration/20261217-apply/REPORT.md)。live v4 观察：17001/17002/17003/17004/17005 `/health/ready` 均 200（logs/live-services.txt）；旧 v3 sync/room token 按重置语义处理。
 
 ## 2. 交付摘要
 
@@ -29,24 +29,24 @@
 
 ## 3. 最终执行结果
 
-所有命令在最终打包后执行；原始日志见 [logs/](logs/) 与 [commands-executed.txt](commands-executed.txt)。
+所有命令在最终打包后执行；原始日志见 [logs/](logs/) 与 commands-executed.txt。
 
 | 命令 | 退出码 | 结果 | 日志 |
 |---|---:|---|---|
-| `pnpm.cmd typecheck` | 0 | 通过 | [logs/typecheck.log](logs/typecheck.log) |
-| `pnpm.cmd lint` | 0 | 通过（0 warnings） | [logs/lint.log](logs/lint.log) |
-| `pnpm.cmd test` | 0 | **85/85** 单元测试通过 | [logs/unit-tests.log](logs/unit-tests.log) |
-| `pnpm.cmd build` | 0 | Vite + Electron Main 构建通过 | [logs/build.log](logs/build.log) |
-| `node --test tests/chat-stickers.e2e.mjs` | 0 | **1/1** 最终真实 v4 Electron E2E 通过（18.0s） | [logs/stickers-electron-e2e.log](logs/stickers-electron-e2e.log) |
+| `pnpm.cmd typecheck` | 0 | 通过 | logs/typecheck.log |
+| `pnpm.cmd lint` | 0 | 通过（0 warnings） | logs/lint.log |
+| `pnpm.cmd test` | 0 | **85/85** 单元测试通过 | logs/unit-tests.log |
+| `pnpm.cmd build` | 0 | Vite + Electron Main 构建通过 | logs/build.log |
+| `node --test tests/chat-stickers.e2e.mjs` | 0 | **1/1** 最终真实 v4 Electron E2E 通过（18.0s） | logs/stickers-electron-e2e.log |
 | 同上（可访问性/截图增强后） | 0 | 通过；含 panel contrast、>=44px 控件、焦点归还、Unicode 插入焦点、390px 无横向溢出 | 同上 |
-| `node --test tests/electron.e2e.mjs` | 0 | **2/2** 打包 Electron 非 live 安全/Preload fixture 通过 | [logs/electron-fixture.log](logs/electron-fixture.log) |
-| `node --test tests/realtime-v3.e2e.mjs` | 0 | **1/1** WS v3 正反例通过（WS 仍 v3） | [logs/realtime-v3-fixture.log](logs/realtime-v3-fixture.log) |
-| `node --test tests/chat.e2e.mjs` | 0 | **1/1** v4 live 聊天 UI smoke 通过 | [logs/chat-v4-smoke.log](logs/chat-v4-smoke.log) |
-| `node --test --test-concurrency=1 tests/chat-files.e2e.mjs tests/chat-files-faults.e2e.mjs` | 0 | **2/2** 既有 Files Electron E2E 在 v4 live 下通过 | [logs/files-v4-e2e.log](logs/files-v4-e2e.log) |
-| `node --test tests/files-runtime.e2e.mjs` | 0 | **1/1** 真实 Files Main 集成在 v4 live 下通过 | [logs/files-runtime-v4.log](logs/files-runtime-v4.log) |
-| `node --test tests/chat-stale-state.e2e.mjs` | 0 | **1/1** 经测试代理的 v4 live 聊天 smoke 通过 | [logs/chat-stale-state-v4.log](logs/chat-stale-state-v4.log) |
-| `node --test tests/chat-sync-limit.e2e.mjs` | 0 | **1/1** v4 live 大页/limit 回退回归通过 | [logs/chat-sync-limit-v4.log](logs/chat-sync-limit-v4.log) |
-| `node --test tests/chat-sync-recovery.e2e.mjs` | 0 | **1/1** v4 live 恢复回归通过 | [logs/chat-sync-recovery-v4.log](logs/chat-sync-recovery-v4.log) |
+| `node --test tests/electron.e2e.mjs` | 0 | **2/2** 打包 Electron 非 live 安全/Preload fixture 通过 | logs/electron-fixture.log |
+| `node --test tests/realtime-v3.e2e.mjs` | 0 | **1/1** WS v3 正反例通过（WS 仍 v3） | logs/realtime-v3-fixture.log |
+| `node --test tests/chat.e2e.mjs` | 0 | **1/1** v4 live 聊天 UI smoke 通过 | logs/chat-v4-smoke.log |
+| `node --test --test-concurrency=1 tests/chat-files.e2e.mjs tests/chat-files-faults.e2e.mjs` | 0 | **2/2** 既有 Files Electron E2E 在 v4 live 下通过 | logs/files-v4-e2e.log |
+| `node --test tests/files-runtime.e2e.mjs` | 0 | **1/1** 真实 Files Main 集成在 v4 live 下通过 | logs/files-runtime-v4.log |
+| `node --test tests/chat-stale-state.e2e.mjs` | 0 | **1/1** 经测试代理的 v4 live 聊天 smoke 通过 | logs/chat-stale-state-v4.log |
+| `node --test tests/chat-sync-limit.e2e.mjs` | 0 | **1/1** v4 live 大页/limit 回退回归通过 | logs/chat-sync-limit-v4.log |
+| `node --test tests/chat-sync-recovery.e2e.mjs` | 0 | **1/1** v4 live 恢复回归通过 | logs/chat-sync-recovery-v4.log |
 
 说明：最终 E2E 使用的 `chat-stickers.e2e.mjs` 经过真实的 live v4 Identity/Collaboration/Files/Realtime BFF；系统对话框只在测试进程内替换 Main 的 `dialog.showOpenDialog`。最终 Web 包的构建/测试与 live v4 切换窗口由 lead/impl-files/impl-collaboration-files 协调；在 v4 切换前用该 v4 客户端跑 live v3 会按设计触发 reset，因此未把这种失败当作通过。
 
@@ -57,12 +57,12 @@
 - 真实用户 A/B、好友关系、群；B 通过真实 Files 上传 `purpose='sticker'` 文件并发送真实 sticker 消息。
 - A 通过 UI 登录真实 v4 后端；Main 拒绝非白名单的 `GET /v1/stickers/favorites`（`invalid_request`，无网络副作用）。
 - 来源 sticker 消息显示“添加到我的表情”；点击后为 `source_message_id` + `file_id` 调用真实 favorites API；完整 v4 收藏页确认后显示“已收藏”；添加不产生消息；随后通过 `window.syncwave.files.readMetadata` + `context:{kind:'sticker_favorite'}` 读取真实 metadata（201/ok 断言）。
-- 打开表情面板：Tab/添加按钮可见；面板内对比度检查通过；所有可见操作控件高度 ≥44px；首屏无假收藏/假数据；截图 [screenshots/stickers-panel.png](screenshots/stickers-panel.png)。
+- 打开表情面板：Tab/添加按钮可见；面板内对比度检查通过；所有可见操作控件高度 ≥44px；首屏无假收藏/假数据；截图 screenshots/stickers-panel.png。
 - “添加表情”：Main 原生选择（test harness 替换对话框）→ Files upload `purpose='sticker'` → favorites API；状态“已添加到我的表情。”后 My Stickers 出现第二项；上传/收藏期间不发送消息；结果通过 v4 `/v1/sync` 确认同时包含来源收藏和本人上传收藏。
 - 从收藏发送来源文件（A 不是文件 owner，走 active favorite 资格）：群消息数增加；面板关闭；随后 Recent 可读取。
 - 移除来源收藏：官方确认 Dialog → 移除 → 行恢复“添加到我的表情”，来源 sticker 消息仍在；v4 sync 断言只剩本人上传收藏；Dialog 关闭后焦点回归表情入口。
-- 最近使用：来源收藏移除后本地 recent 图片项仍在（先可显式移除），不会因收藏取消自动消失；移除后 Recent 项消失。Unicode 搜索“笑”→选择结果 → 插入 composer（未发送，焦点回到 Textarea）→ 本地 recent 出现 Unicode 项；截图 [screenshots/stickers-recent.png](screenshots/stickers-recent.png)。
-- 账号隔离：A 退出后真实登录 B；B 的“我的表情”为空、“最近使用”为空，不显示 A 的本地 recent 或收藏；截图 [screenshots/stickers-member-empty.png](screenshots/stickers-member-empty.png)。面板/聊天在 390px 宽度无整页横向溢出。
+- 最近使用：来源收藏移除后本地 recent 图片项仍在（先可显式移除），不会因收藏取消自动消失；移除后 Recent 项消失。Unicode 搜索“笑”→选择结果 → 插入 composer（未发送，焦点回到 Textarea）→ 本地 recent 出现 Unicode 项；截图 screenshots/stickers-recent.png。
+- 账号隔离：A 退出后真实登录 B；B 的“我的表情”为空、“最近使用”为空，不显示 A 的本地 recent 或收藏；截图 screenshots/stickers-member-empty.png。面板/聊天在 390px 宽度无整页横向溢出。
 - 收集 pageerror/console error 为空（最终通过运行）。
 
 ## 5. 本轮发现并修复的缺陷

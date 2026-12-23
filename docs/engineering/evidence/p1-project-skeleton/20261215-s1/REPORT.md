@@ -79,7 +79,7 @@
 
 ### 首轮独立验收阻塞整改对照
 
-首轮 `independent-acceptance.md`（未参与实现者）判定 `blocked`，列出 B1–B5。后续按原冻结预算补齐，不削弱断言或删除失败证据：
+首轮 首轮独立验收记录（未参与实现者）判定 `blocked`，列出 B1–B5。后续按原冻结预算补齐，不削弱断言或删除失败证据：
 
 - B1/K14：按启动后立即轮询的方式重新观测 portable，最终构建取得真实可见窗口与主进程证据（`k14-portable-livepoll-final.txt`），并在最终 portable 本地壳内验证三服务 unavailable/错误提示/Node 隔离（`k14-portable-error-state.txt`）；早先延迟采样日志保留为过程证据，不再当作未启动结论。
 - B2/K12：新增 `k12v3-*` 十分钟窗口，覆盖 1/5/10 持续工作者、正常/故障分层计数、窗口内 Redis 故障和 Realtime 优雅停启；正常阶段 33,243 次无坏样本，故障窗口与恢复记录完整。v2 客户端噪声保留但不作为通过依据。
@@ -107,11 +107,11 @@
 | 受控生命周期、取消/退出与资源边界 | K09 `k09-graceful.txt`（3轮×3服务）；K12 `k12v3-summary.json` + resources（1/5/10持续工作者、窗口内Redis故障和Realtime优雅停启） |
 | Electron 真实状态/无假业务；检查一次；视口/键盘/对比度 | K10/K11 `web-e2e-final.txt`、`screenshots/`、`packaged-contract.json`、`real-backend-electron-final.txt` |
 | 桌面 IPC/页面权限/隔离；Windows 打包离线壳启动 | K10/K11/K14 `web-e2e-final.txt`、`k14-portable-livepoll-final.txt`、`k14-portable-error-state.txt`、`final-artifacts.txt` |
-| 阶段范围、独立证据、禁止假业务/空表 | K13 本证据包、`independent-acceptance.md`（首轮历史）与 `independent-acceptance-v2.md`（最终独立验收） |
+| 阶段范围、独立证据、禁止假业务/空表 | K13 本证据包、首轮独立验收记录（首轮历史）与 `independent-acceptance-v2.md`（最终独立验收） |
 
 ## 5. 入口索引
 
 - P1 规范：[proposal](../../../../../openspec/changes/p1-project-skeleton/proposal.md)、[design](../../../../../openspec/changes/p1-project-skeleton/design.md)、[spec](../../../../../openspec/changes/p1-project-skeleton/specs/project-skeleton/spec.md)、[tasks](../../../../../openspec/changes/p1-project-skeleton/tasks.md)
 - 实施说明：[Rust README](../../../../../syncwave-rust/README.md)、[Web README](../../../../../syncwave-web/README.md)
 - 计划：[P1 分阶段计划](../../../../refactor/p1-execution-plan.md)、[骨架验收计划](../../../p1-skeleton-acceptance-plan.md)、[桌面 UI合同](../../../desktop-ui-design-contract.md)
-- 独立验收：[首轮 blocked 记录](independent-acceptance.md)、[第二轮最终 passed 报告](independent-acceptance-v2.md)
+- 独立验收：首轮 blocked 的原件保存在本地证据备份。现有入口为[第二轮最终 passed 报告](independent-acceptance-v2.md)

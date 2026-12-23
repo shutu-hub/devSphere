@@ -8,9 +8,9 @@
 - 最终布局包（所有下面 live 测试使用）在普通 ACL 临时路径 `%TEMP%\syncwave-im-group-layout-web`，保持 sandbox/contextIsolation/webSecurity，未使用 `--no-sandbox`：
   - `同频.exe` SHA256：`47343D12379E2496A0A25E50281154D907BBFD86F7BCE079BA2FD895CA36D0B4`
   - `resources/app.asar` SHA256：`2FEB00FA7F87D46F9BFD5D8A67D777E7F6C93A4C3064D7643BBE1D7BE46BD833`
-- 环境/版本/哈希见 [logs/environment.txt](logs/environment.txt)；关键源码指纹见 [file-manifest-sha256.txt](file-manifest-sha256.txt)。
+- 环境/版本/哈希见 logs/environment.txt；关键源码指纹见 file-manifest-sha256.txt。
 - 本轮没有新增运行时依赖；没有修改 `syncwave-rust/**`、后端 API/迁移/sync v4/WS v3/文件授权协议，也没有修改 OpenSpec 业务规格。布局只使用既有 shadcn/Tailwind/Lucide 与 `@tanstack/react-query`；CSP 未放宽（沿用 im-files/im-stickers 边界）。
-- live 服务：v4 切流与性能窗口由 lead 协调；布局 live 测试在 final performance window 结束后执行。测试时 17001–17005 `/health/ready` 为 200（[logs/live-services.txt](logs/live-services.txt)）。Web 未触碰身份/协作文档或后端数据迁移。
+- live 服务：v4 切流与性能窗口由 lead 协调；布局 live 测试在 final performance window 结束后执行。测试时 17001–17005 `/health/ready` 为 200（logs/live-services.txt）。Web 未触碰身份/协作文档或后端数据迁移。
 
 ## 2. 交付摘要（Web-only）
 
@@ -26,29 +26,29 @@
 
 | 命令/批次 | 退出码 | 结果 | 日志 |
 |---|---:|---|---|
-| `pnpm.cmd typecheck` | 0 | 通过 | [logs/typecheck.log](logs/typecheck.log) |
-| `pnpm.cmd lint` | 0 | 通过（0 warnings） | [logs/lint.log](logs/lint.log) |
-| `pnpm.cmd test` | 0 | **88/88** 单元测试通过（含新成员权限模型 2 项与布局安全守卫） | [logs/unit-tests.log](logs/unit-tests.log) |
-| `pnpm.cmd build` | 0 | Vite + Electron Main 构建通过 | [logs/build.log](logs/build.log) |
-| `node --test tests/chat-group-layout.e2e.mjs` | 0 | **1/1** 新布局真实 Electron E2E 通过（25.1s） | [logs/group-layout-e2e.log](logs/group-layout-e2e.log) |
-| 完整聊天回归批次（16 文件，含 chat/two-node/history/layout/auth/realtime/account/pending/reconnect/sync*/stale/two-room 等） | 0 | **18/18** 通过（387.9s） | [logs/chat-full-regression.log](logs/chat-full-regression.log) |
-| `chat.e2e.mjs` | 0 | 1/1 通过 | [logs/chat-layout-regression.log](logs/chat-layout-regression.log) |
-| `chat-g2-a11y.e2e.mjs` | 0 | 1/1 通过（侧栏存在时 Sheet/390/对比度/44px 仍通过） | [logs/chat-layout-a11y.log](logs/chat-layout-a11y.log) |
-| `chat-groups.e2e.mjs` | 0 | 1/1 通过（G2 群管理 + Sheet 在宽侧栏存在下通过） | [logs/chat-layout-groups.log](logs/chat-layout-groups.log) |
-| `chat-member-conflict.e2e.mjs` | 0 | 1/1 通过 | [logs/chat-layout-member-conflict.log](logs/chat-layout-member-conflict.log) |
-| `chat-contacts.e2e.mjs` | 0 | 1/1 通过 | [logs/chat-layout-contacts.log](logs/chat-layout-contacts.log) |
-| `chat-layout.e2e.mjs` | 0 | 1/1 通过（桌面断点、390px、对比度、目标尺寸、reduced-motion） | [logs/chat-layout-responsive.log](logs/chat-layout-responsive.log) |
-| `chat-files.e2e.mjs` + `chat-files-faults.e2e.mjs` | 0 | **2/2** 通过（真实附件/群头像/文件与故障回归） | [logs/chat-layout-files.log](logs/chat-layout-files.log) |
-| `chat-stickers.e2e.mjs` | 0 | **1/1** 通过（真实收藏/表情回归在宽侧栏存在下通过） | [logs/chat-layout-stickers.log](logs/chat-layout-stickers.log) |
-| `chat-two-node.e2e.mjs` | 0 | 1/1 通过 | [logs/chat-layout-two-node.log](logs/chat-layout-two-node.log) |
-| `chat-sync-limit.e2e.mjs` | 0 | 1/1 通过 | [logs/chat-layout-sync-limit.log](logs/chat-layout-sync-limit.log) |
-| `chat-pin.e2e.mjs` | **1** | **2 pass / 1 fail**；失败为既有测试缺陷（见 §6） | [logs/chat-layout-pin.log](logs/chat-layout-pin.log) |
-| 单独重跑 pin 第一项 | **1** | 复现同一失败（非偶发） | [logs/chat-layout-pin-rerun.log](logs/chat-layout-pin-rerun.log) |
-| `chat-pin.e2e.mjs`（Phase 2 all-clear 后，测试-only 修复已应用） | 0 | **3/3 pass**（33.4s） | [logs/chat-pin-rerun-final.log](logs/chat-pin-rerun-final.log) |
-| `tests/chat-group-layout-management.e2e.mjs`（真实 admin/owner 侧栏流程） | 0 | **1/1 pass**（23.0s） | [logs/group-layout-management-e2e.log](logs/group-layout-management-e2e.log) |
-| `tests/chat-group-layout-scale.e2e.mjs` 第 1 次 | **1** | **0/1**；fixture seeding 阶段 Identity register 500，Electron 未启动；已创建 399/499 目标账号 | [logs/group-layout-scale-e2e-attempt1.log](logs/group-layout-scale-e2e-attempt1.log) |
-| `tests/chat-group-layout-scale.e2e.mjs` 第 2 次（approved：3 workers + seed auth bounded 5xx retry） | **1** | **0/1**；499 账号/好友创建全部成功、seed retry 日志为空，随后 fixture group creation `POST /v1/rooms` 400 `invalid_request`；Electron 未启动（见 §6.3） | [logs/group-layout-scale-e2e-attempt2.log](logs/group-layout-scale-e2e-attempt2.log) |
-| `tests/chat-group-layout-scale.e2e.mjs` 第 3 次（lead 批准的修正 fixture：真实 500 成员群） | 0 | **1/1 pass**（683.8s）；真实 500 成员、真实分页/资料加载后搜索找到最后成员 | [logs/group-layout-scale-e2e-attempt3.log](logs/group-layout-scale-e2e-attempt3.log) |
+| `pnpm.cmd typecheck` | 0 | 通过 | logs/typecheck.log |
+| `pnpm.cmd lint` | 0 | 通过（0 warnings） | logs/lint.log |
+| `pnpm.cmd test` | 0 | **88/88** 单元测试通过（含新成员权限模型 2 项与布局安全守卫） | logs/unit-tests.log |
+| `pnpm.cmd build` | 0 | Vite + Electron Main 构建通过 | logs/build.log |
+| `node --test tests/chat-group-layout.e2e.mjs` | 0 | **1/1** 新布局真实 Electron E2E 通过（25.1s） | logs/group-layout-e2e.log |
+| 完整聊天回归批次（16 文件，含 chat/two-node/history/layout/auth/realtime/account/pending/reconnect/sync*/stale/two-room 等） | 0 | **18/18** 通过（387.9s） | logs/chat-full-regression.log |
+| `chat.e2e.mjs` | 0 | 1/1 通过 | logs/chat-layout-regression.log |
+| `chat-g2-a11y.e2e.mjs` | 0 | 1/1 通过（侧栏存在时 Sheet/390/对比度/44px 仍通过） | logs/chat-layout-a11y.log |
+| `chat-groups.e2e.mjs` | 0 | 1/1 通过（G2 群管理 + Sheet 在宽侧栏存在下通过） | logs/chat-layout-groups.log |
+| `chat-member-conflict.e2e.mjs` | 0 | 1/1 通过 | logs/chat-layout-member-conflict.log |
+| `chat-contacts.e2e.mjs` | 0 | 1/1 通过 | logs/chat-layout-contacts.log |
+| `chat-layout.e2e.mjs` | 0 | 1/1 通过（桌面断点、390px、对比度、目标尺寸、reduced-motion） | logs/chat-layout-responsive.log |
+| `chat-files.e2e.mjs` + `chat-files-faults.e2e.mjs` | 0 | **2/2** 通过（真实附件/群头像/文件与故障回归） | logs/chat-layout-files.log |
+| `chat-stickers.e2e.mjs` | 0 | **1/1** 通过（真实收藏/表情回归在宽侧栏存在下通过） | logs/chat-layout-stickers.log |
+| `chat-two-node.e2e.mjs` | 0 | 1/1 通过 | logs/chat-layout-two-node.log |
+| `chat-sync-limit.e2e.mjs` | 0 | 1/1 通过 | logs/chat-layout-sync-limit.log |
+| `chat-pin.e2e.mjs` | **1** | **2 pass / 1 fail**；失败为既有测试缺陷（见 §6） | logs/chat-layout-pin.log |
+| 单独重跑 pin 第一项 | **1** | 复现同一失败（非偶发） | logs/chat-layout-pin-rerun.log |
+| `chat-pin.e2e.mjs`（Phase 2 all-clear 后，测试-only 修复已应用） | 0 | **3/3 pass**（33.4s） | logs/chat-pin-rerun-final.log |
+| `tests/chat-group-layout-management.e2e.mjs`（真实 admin/owner 侧栏流程） | 0 | **1/1 pass**（23.0s） | logs/group-layout-management-e2e.log |
+| `tests/chat-group-layout-scale.e2e.mjs` 第 1 次 | **1** | **0/1**；fixture seeding 阶段 Identity register 500，Electron 未启动；已创建 399/499 目标账号 | logs/group-layout-scale-e2e-attempt1.log |
+| `tests/chat-group-layout-scale.e2e.mjs` 第 2 次（approved：3 workers + seed auth bounded 5xx retry） | **1** | **0/1**；499 账号/好友创建全部成功、seed retry 日志为空，随后 fixture group creation `POST /v1/rooms` 400 `invalid_request`；Electron 未启动（见 §6.3） | logs/group-layout-scale-e2e-attempt2.log |
+| `tests/chat-group-layout-scale.e2e.mjs` 第 3 次（lead 批准的修正 fixture：真实 500 成员群） | 0 | **1/1 pass**（683.8s）；真实 500 成员、真实分页/资料加载后搜索找到最后成员 | logs/group-layout-scale-e2e-attempt3.log |
 
 说明：初始 `chat-pin` 第一项失败与两次 scale fixture 失败均保留在证据中，**不被其它通过项抵消**。pin 原有失败仅在测试-only 修复后重新运行为 3/3；500-member scale 的前两次失败均在 fixture 阶段（第 1 次服务端 register 500，第 2 次测试 fixture 的 null member IDs），第 3 次修正 fixture 后真实 UI 搜索通过。其余结果为上述最终包退出码 0。`commands-executed.txt` 保存了命令与退出码。
 
@@ -84,20 +84,20 @@
 - seed retry/error 日志为空（第 3 次无 5xx/网络重试）；Electron 未出现 console/page errors；无假成员、无 SQL 种子。
 - 前两次 fixture 失败保留在 §6.3，不计入通过；其根因分别为服务端 register 500（未再复现）和测试 fixture 的 `undefined` member IDs（测试代码修正后通过）。
 
-截图：[500-member search](screenshots/group-layout-500-search.png)（500 位成员、真实成员搜索找到最后成员；真实姓名等为测试数据）。
+截图：500-member search（500 位成员、真实成员搜索找到最后成员；真实姓名等为测试数据）。
 
 ## 5. 截图与布局摘要
 
 截图由真实打包 Electron 在真实群数据下生成（位于 [screenshots/](screenshots/)）：
 
-- [1280×800 宽桌面：常驻群信息侧栏](screenshots/group-layout-1280.png)：群聊主区 + 320px 侧栏，真实群头像/群名/成员数、成员搜索与 3 人头像网格、成员角色/禁言/操作入口、添加/移出、群资料与资料编辑、群头像区。侧栏独立滚动。
-- [1440×900](screenshots/group-layout-1440.png)：更宽聊天主区 + 同侧栏，布局稳定、无横向溢出。
-- [搜索状态](screenshots/group-layout-search.png)：成员搜索即时过滤真实当前群成员。
-- [admin B 侧栏状态](screenshots/group-layout-admin.png)：admin 侧栏、真实成员数、角色/禁言标签、Add/Remove、无 owner-only 控件。
-- [owner A 编辑后侧栏](screenshots/group-layout-owner-edit.png)：真实改名、公告、Files 群头像与 owner 管理视图。
-- [500-member real search](screenshots/group-layout-500-search.png)：真实 500 成员群的成员计数与搜索最后成员结果（真实公开 API 创建；截图中的测试用户名）。
-- [960×640](screenshots/group-layout-960.png) 与 [960×640 Sheet](screenshots/group-layout-960-sheet.png)：窄桌面侧栏退出、真实 Sheet 回退，composer/消息仍可用。
-- [390×844](screenshots/group-layout-390.png) 与 [390×844 全宽 Sheet](screenshots/group-layout-390-sheet.png)：单栏聊天与全宽群信息 Sheet。
+- 1280×800 宽桌面：常驻群信息侧栏：群聊主区 + 320px 侧栏，真实群头像/群名/成员数、成员搜索与 3 人头像网格、成员角色/禁言/操作入口、添加/移出、群资料与资料编辑、群头像区。侧栏独立滚动。
+- 1440×900：更宽聊天主区 + 同侧栏，布局稳定、无横向溢出。
+- 搜索状态：成员搜索即时过滤真实当前群成员。
+- admin B 侧栏状态：admin 侧栏、真实成员数、角色/禁言标签、Add/Remove、无 owner-only 控件。
+- owner A 编辑后侧栏：真实改名、公告、Files 群头像与 owner 管理视图。
+- 500-member real search：真实 500 成员群的成员计数与搜索最后成员结果（真实公开 API 创建；截图中的测试用户名）。
+- 960×640 与 960×640 Sheet：窄桌面侧栏退出、真实 Sheet 回退，composer/消息仍可用。
+- 390×844 与 390×844 全宽 Sheet：单栏聊天与全宽群信息 Sheet。
 
 布局映射参考图只采用信息架构：群聊消息 + 真实群信息侧栏、成员搜索/网格与添加/移出、真实群名/公告/头像和管理。参考图中的范围外能力未添加任何可点击入口、数据占位或假按钮。
 
@@ -107,12 +107,12 @@
 
 - 失败位置：pin 菜单打开时通过 `getByRole('button', {name:'会话操作，未置顶'}).boundingBox()` 读取会话行 pin 触发控件，30s 超时。
 - 复现：同一失败在**布局前包**（exe `6E58AB37…`）与布局包上均出现；`chat-pin.e2e.mjs` 其余两项通过。
-- 根因（非 live 分析，详见 [logs/pin-root-cause.txt](logs/pin-root-cause.txt)）：
+- 根因（非 live 分析，详见 logs/pin-root-cause.txt）：
   - 该项目 DropdownMenu 使用 Radix 默认 `modal = true`；打开的 modal menu 通过 Radix `hideOthers` 将菜单外应用内容标记 `aria-hidden`。触发控件仍在 DOM 中，关闭菜单后重新可访问，但 Playwright `getByRole` 在菜单打开时不会匹配 aria-hidden 背景。
   - 非 live 探针（本地 Electron 45.7 + Playwright 1.66 临时页）：对 aria-hidden 容器内带 aria-label 的按钮，`getByRole` 计数 0，CSS 定位器计数 1，boundingBox 可测，兄弟菜单项可访问。证明是测试在菜单打开后使用角色定位器的时序问题。
   - 这是 WAI-ARIA modal menu 的预期行为；没有发现 pin 触发控件被移除、缩小或产品逻辑回归。
 - **最小修复（仅测试代码，已 live 复验）**：在 `tests/chat-pin.e2e.mjs` 中先 focus 并读取/断言 pin 触发控件 boundingBox，再按 Enter 打开菜单；原有菜单项尺寸、焦点、Escape 与后续 pin 行为断言保持不变。应用代码零改动。
-- Phase 2 all-clear 后在最终布局包 live 复验：**3/3 pass**（33.4s；日志 [logs/chat-pin-rerun-final.log](logs/chat-pin-rerun-final.log)），包括最初失败的第一项。原先的失败日志和根因分析继续保留；没有产品代码修复，因为根因不在产品逻辑。
+- Phase 2 all-clear 后在最终布局包 live 复验：**3/3 pass**（33.4s；日志 logs/chat-pin-rerun-final.log），包括最初失败的第一项。原先的失败日志和根因分析继续保留；没有产品代码修复，因为根因不在产品逻辑。
 - 过程披露：上述非 live Electron probe 于 2026-12-17 09:13:36–09:14:56Z 运行（本地临时 Electron 45.7 应用，无 live API/项目数据访问），verify-performance 同期检测到 `electron.exe` 进程；已立即向 lead 披露并确认停止。Phase 2 期间未再启动任何 Electron/打包应用/live API 测试；该事件与布局实现及 pin 根因判断无关，但可能影响该性能尝试，需由性能 owner 处理。
 
 ### 6.2 既有测试选择器适配（已修复，非产品失败）
@@ -123,10 +123,10 @@
 
 为验证 500 成员的真实分页/搜索，在 Phase 2 all-clear 后共执行三次真实 fixture 尝试；前两次失败保留，第 3 次在 lead 批准修正 fixture 后通过。全过程没有伪造成员、SQL 注入数据或绕过公开 API。
 
-- **第 1 次**（6 并发 seed workers）：399 个目标账号（加 owner 共 400 个）创建成功后，Identity `POST /v1/auth/register` 返回 `500 internal_error`（request_id `61026b0ecb1f4b1e87cca3256291fead`）。测试在 242s 失败；Electron 未启动。日志 [logs/group-layout-scale-e2e-attempt1.log](logs/group-layout-scale-e2e-attempt1.log)，补充上下文 [logs/group-layout-scale-attempt1.txt](logs/group-layout-scale-attempt1.txt)。
-- **第 2 次**（lead 批准的 focused retry；新 suffix；seed concurrency 3；仅 seed register/login 边界 5xx/网络重试，测试代码）：499 个目标账号及 499 个 owner-target 真实好友关系全部创建成功；seed error/retry 日志为空（第 2 次没有出现 5xx/网络重试）。随后通过真实公开 API 调用 Collaboration `POST /v1/rooms` 时返回 `HTTP 400 {"code":"invalid_request"}`（request_id `e6e4003104038cc4198c7f499ffae354`）。测试在 674s 失败；Electron 未启动。日志 [logs/group-layout-scale-e2e-attempt2.log](logs/group-layout-scale-e2e-attempt2.log)、[logs/group-layout-scale-seed-errors-attempt2.log](logs/group-layout-scale-seed-errors-attempt2.log)、[logs/group-layout-scale-attempt2.txt](logs/group-layout-scale-attempt2.txt)。
+- **第 1 次**（6 并发 seed workers）：399 个目标账号（加 owner 共 400 个）创建成功后，Identity `POST /v1/auth/register` 返回 `500 internal_error`（request_id `61026b0ecb1f4b1e87cca3256291fead`）。测试在 242s 失败；Electron 未启动。日志 logs/group-layout-scale-e2e-attempt1.log，补充上下文 logs/group-layout-scale-attempt1.txt。
+- **第 2 次**（lead 批准的 focused retry；新 suffix；seed concurrency 3；仅 seed register/login 边界 5xx/网络重试，测试代码）：499 个目标账号及 499 个 owner-target 真实好友关系全部创建成功；seed error/retry 日志为空（第 2 次没有出现 5xx/网络重试）。随后通过真实公开 API 调用 Collaboration `POST /v1/rooms` 时返回 `HTTP 400 {"code":"invalid_request"}`（request_id `e6e4003104038cc4198c7f499ffae354`）。测试在 674s 失败；Electron 未启动。日志 logs/group-layout-scale-e2e-attempt2.log、logs/group-layout-scale-seed-errors-attempt2.log、logs/group-layout-scale-attempt2.txt。
 - 第 2 次失败后先做了只读诊断（499 个目标账号存在且 ID 为 18 位；499 个好友关系存在；owner ID 不在目标中；序列化 create-group JSON 为 10,543 bytes；DB 无对应 room），随后在非 live 代码审查中定位**根因在我的 scale fixture 测试代码，而非产品/后端**：register/seed register 的响应是 `{ user: UserRow }`，测试却把外层 payload 存为 `{ user: payload }`，随后 `target.user.id` 为 `undefined`，`JSON.stringify` 把 499 个 member ID 变成 `null`，Collaboration 正确返回 400 `invalid_request`。fixture 修正为保存真实 `user.user`；应用/后端代码零改动。按 lead 指示先停止，获得对修正后单次复跑的批准后才执行第 3 次。
-- **第 3 次**（lead 批准的修正 fixture；新 suffix；3 seed workers；保留 seed auth bounded 5xx retry）：499 个目标账号及 499 个真实好友关系创建成功；seed retry/error 日志为空；真实 `POST /v1/rooms` 创建群成功（room `650912159701680128`，只读核对 500 active members）；随后真实打包 Electron 打开该群，头部/侧栏显示 `500 位成员`，初始页不含第 499 个目标，搜索其真实显示名后加载全部分页/profile 并找到该成员。**1/1 pass**（683.8s；无 Electron console/page error）。日志 [logs/group-layout-scale-e2e-attempt3.log](logs/group-layout-scale-e2e-attempt3.log)、上下文 [logs/group-layout-scale-attempt3.txt](logs/group-layout-scale-attempt3.txt)、[logs/group-layout-scale-seed-errors-attempt3.log](logs/group-layout-scale-seed-errors-attempt3.log)，截图 [screenshots/group-layout-500-search.png](screenshots/group-layout-500-search.png)。
+- **第 3 次**（lead 批准的修正 fixture；新 suffix；3 seed workers；保留 seed auth bounded 5xx retry）：499 个目标账号及 499 个真实好友关系创建成功；seed retry/error 日志为空；真实 `POST /v1/rooms` 创建群成功（room `650912159701680128`，只读核对 500 active members）；随后真实打包 Electron 打开该群，头部/侧栏显示 `500 位成员`，初始页不含第 499 个目标，搜索其真实显示名后加载全部分页/profile 并找到该成员。**1/1 pass**（683.8s；无 Electron console/page error）。日志 logs/group-layout-scale-e2e-attempt3.log、上下文 logs/group-layout-scale-attempt3.txt、logs/group-layout-scale-seed-errors-attempt3.log，截图 screenshots/group-layout-500-search.png。
 - 第 1、2、3 次尝试均留下真实测试账号/好友/群数据（无删除 API，未清理），属于已批准的测试数据成本。500-member 侧栏加载/搜索现由第 3 次真实 UI E2E 验证；第 1 次 Identity register 500 的根因未进一步定位，但第 2、3 次在并发 3 下均未再出现 5xx。
 
 ## 7. 未覆盖/未完成与残余风险
@@ -144,21 +144,21 @@
 
 在 lead 的 Phase 2 all-clear 后按批准顺序执行：
 
-- **pin 复验：3/3 pass**（test-only 修复；无应用代码改动；日志 [logs/chat-pin-rerun-final.log](logs/chat-pin-rerun-final.log)）。
-- **admin/owner sidebar management E2E：1/1 pass**（日志 [logs/group-layout-management-e2e.log](logs/group-layout-management-e2e.log)；覆盖 §4.1）。
-- **500-member scale E2E：第 3 次（修正 fixture 后）1/1 pass**（683.8s；真实 500 成员、真实分页/资料加载后搜索找到最后成员；日志 [logs/group-layout-scale-e2e-attempt3.log](logs/group-layout-scale-e2e-attempt3.log)）。前两次 fixture 失败及原因见 §6.3；未隐藏。该测试保留为 opt-in，不纳入默认回归命令。
+- **pin 复验：3/3 pass**（test-only 修复；无应用代码改动；日志 logs/chat-pin-rerun-final.log）。
+- **admin/owner sidebar management E2E：1/1 pass**（日志 logs/group-layout-management-e2e.log；覆盖 §4.1）。
+- **500-member scale E2E：第 3 次（修正 fixture 后）1/1 pass**（683.8s；真实 500 成员、真实分页/资料加载后搜索找到最后成员；日志 logs/group-layout-scale-e2e-attempt3.log）。前两次 fixture 失败及原因见 §6.3；未隐藏。该测试保留为 opt-in，不纳入默认回归命令。
 - Phase 2 all-clear 后仅执行了 pin、management、scale 三个 approved supplemental 测试；无其它 live Electron/live API 测试。补跑阶段新增修改仅测试/证据/合同文档，无 backend/Rust/OpenSpec 业务规格/依赖变更。
 - 原准备计划保留在 [RERUN-PLAN.md](RERUN-PLAN.md)（其末尾补充了执行状态）。第 3 次的成功基于 lead 批准的 fixture 修正（修正测试端 target user 映射，不是产品/后端改动）。
 
 ## 9. 证据清单与复现入口
 
-- 报告/哈希/环境/命令：[REPORT.md](REPORT.md)、[file-manifest-sha256.txt](file-manifest-sha256.txt)、[logs/environment.txt](logs/environment.txt)、[commands-executed.txt](commands-executed.txt)。
+- 报告/哈希/环境/命令：[REPORT.md](REPORT.md)、file-manifest-sha256.txt、logs/environment.txt、commands-executed.txt。
 - 静态与构建日志：`logs/typecheck.log`、`logs/lint.log`、`logs/unit-tests.log`、`logs/build.log`。
-- 新布局 E2E：[logs/group-layout-e2e.log](logs/group-layout-e2e.log)。
-- 补充 live：[logs/chat-pin-rerun-final.log](logs/chat-pin-rerun-final.log)、[logs/group-layout-management-e2e.log](logs/group-layout-management-e2e.log)、[logs/group-layout-scale-e2e-attempt1.log](logs/group-layout-scale-e2e-attempt1.log)、[logs/group-layout-scale-e2e-attempt2.log](logs/group-layout-scale-e2e-attempt2.log)、[logs/group-layout-scale-e2e-attempt3.log](logs/group-layout-scale-e2e-attempt3.log)、[logs/group-layout-scale-attempt1.txt](logs/group-layout-scale-attempt1.txt)、[logs/group-layout-scale-attempt2.txt](logs/group-layout-scale-attempt2.txt)、[logs/group-layout-scale-attempt3.txt](logs/group-layout-scale-attempt3.txt)、[logs/group-layout-scale-seed-errors-attempt2.log](logs/group-layout-scale-seed-errors-attempt2.log)、[logs/group-layout-scale-seed-errors-attempt3.log](logs/group-layout-scale-seed-errors-attempt3.log)。
+- 新布局 E2E：logs/group-layout-e2e.log。
+- 补充 live：logs/chat-pin-rerun-final.log、logs/group-layout-management-e2e.log、logs/group-layout-scale-e2e-attempt1.log、logs/group-layout-scale-e2e-attempt2.log、logs/group-layout-scale-e2e-attempt3.log、logs/group-layout-scale-attempt1.txt、logs/group-layout-scale-attempt2.txt、logs/group-layout-scale-attempt3.txt、logs/group-layout-scale-seed-errors-attempt2.log、logs/group-layout-scale-seed-errors-attempt3.log。
 - 回归：`logs/chat-layout-*.log`、`logs/chat-full-regression.log`。
 - 截图：[screenshots/](screenshots/)（1280/1440/960/960-Sheet/390/390-Sheet/search/admin/owner-edit/500-search）。
-- pin 根因：[logs/pin-root-cause.txt](logs/pin-root-cause.txt)。
+- pin 根因：logs/pin-root-cause.txt。
 - 后补计划：[RERUN-PLAN.md](RERUN-PLAN.md)。
 - 设计/验收参考：[群聊消息与群基本信息布局 UI 合同](../../../../group-chat-layout-ui-design-contract.md)、[验收计划](../../../../group-chat-layout-acceptance-plan.md)、[OpenSpec change](../../../../../openspec/changes/im-group-chat-layout/design.md)、[参考图](../../../../reference/wechat-group-chat-layout-reference.png)。
 - 本报告只覆盖 Web/Electron 布局自测；后端/性能/故障窗口的证据由相应 owner 提供。

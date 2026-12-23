@@ -1,6 +1,6 @@
 # P1 S6 React 聊天自测报告
 
-日期：2026-12-16；变更：`p1-react-chat`；分支：`refactor`；HEAD：`ea69b4ca33b511c0aa18c829a06063b0d0d14c7a`（工作区包含未提交的 S6 改动，`git status --porcelain --untracked-files=all` 当时 710 行，见 [git-status.txt](git-status.txt)）。
+日期：2026-12-16；变更：`p1-react-chat`；分支：`refactor`；HEAD：`ea69b4ca33b511c0aa18c829a06063b0d0d14c7a`（工作区包含未提交的 S6 改动，`git status --porcelain --untracked-files=all` 当时 710 行，见 git-status.txt）。
 
 ## 1. 结论与边界
 
@@ -13,9 +13,9 @@
 
 ## 2. 被测版本与环境
 
-- 版本/工具：Node `v24.24.0`、pnpm `10.10.0`、Electron `45.7.0`、React `19.3.1`、Playwright `1.66.0`、Rust 容器 `1.93.0`；Docker `29.8.1`、Compose `v5.5.1`；详见 [environment.txt](environment.txt)。
-- 真实服务：Identity `17001`、Collaboration `17002`、Realtime A `17003`、Realtime B `17004` 的 live/ready 均 200；PostgreSQL/Redis/NATS 容器运行；详见 [service-health.txt](service-health.txt) 与 [containers.txt](containers.txt)。
-- 打包：`pnpm --dir syncwave-web pack:dir` 生成 `release/win-unpacked/同频.exe`，再复制到独立临时目录运行 Electron E2E，避免从工作区直接启动的宿主 ACL 问题；构建日志见 [pack-build.log](pack-build.log)。
+- 版本/工具：Node `v24.24.0`、pnpm `10.10.0`、Electron `45.7.0`、React `19.3.1`、Playwright `1.66.0`、Rust 容器 `1.93.0`；Docker `29.8.1`、Compose `v5.5.1`；详见 environment.txt。
+- 真实服务：Identity `17001`、Collaboration `17002`、Realtime A `17003`、Realtime B `17004` 的 live/ready 均 200；PostgreSQL/Redis/NATS 容器运行；详见 service-health.txt 与 containers.txt。
+- 打包：`pnpm --dir syncwave-web pack:dir` 生成 `release/win-unpacked/同频.exe`，再复制到独立临时目录运行 Electron E2E，避免从工作区直接启动的宿主 ACL 问题；构建日志见 pack-build.log。
 
 ## 3. 已实现并验证的 S6 能力
 
@@ -47,33 +47,33 @@
 
 | 范围 | 命令（实际执行） | 结果 | 日志 |
 |---|---|---|---|
-| Web 静态/单元 | `pnpm --dir syncwave-web typecheck`；`pnpm --dir syncwave-web lint`；`pnpm --dir syncwave-web test` | 通过；45/45 单测 | [web-typecheck.log](web-typecheck.log)、[web-lint.log](web-lint.log)、[web-unit-tests.log](web-unit-tests.log) |
-| 打包 | `pnpm --dir syncwave-web pack:dir` | 成功，Electron 45.7.0 x64 unpacked | [pack-build.log](pack-build.log) |
-| S1 受控 fixture | `node --test tests/electron.e2e.mjs` | 2/2 通过 | [s1-electron-fixture.log](s1-electron-fixture.log) |
-| S2 真实认证 | `node --test tests/auth.e2e.mjs` | 2/2 通过 | [s2-auth-real.log](s2-auth-real.log) |
-| 真实健康 IPC | `node --test tests/real-backend.e2e.mjs` | 1/1 通过 | [real-backend-health.log](real-backend-health.log) |
-| S6 同步 reset | `node --test tests/chat-sync-reset.e2e.mjs`（真实 PG 控制日志裁剪） | 1/1 通过；裁剪后先确认新会话不可见，校准命中 reset 后目录重建并出现两个新会话，既有房间内容保留 | [chat-sync-reset-e2e.log](chat-sync-reset-e2e.log) |
-| S6 聊天 E2E 套件 | `pnpm --dir syncwave-web test:e2e:chat`（`--test-concurrency=1`，真实服务与容器停机/恢复） | 18/18 通过，exit 0；覆盖单应用全流程、双 Gateway、成员 409 与主动退出、长历史/IME、布局/对比度、并发 401 与 refresh 失败、请求取消、realtime 重复连接幂等、账号切换、待发/存储失败、断线恢复、sync/room reset、正常 WS 零逐条 sync、静默丢帧与恢复缓冲、双房间补拉、受控时钟 90s stale | [chat-e2e-suite.log](chat-e2e-suite.log) |
-| 故意失败基线 | `node tests/negative/chat-negative-baseline.mjs` | 预期失败：7/7，exit 1，unexpected_passes=0 | [negative-baseline.log](negative-baseline.log) |
-| Rust 工作区 | 固定 Rust 1.93.0 容器内 `cargo fmt --all -- --check; cargo build --workspace --locked; cargo clippy --workspace --all-targets --features integration --locked -- -D warnings; cargo test --workspace --locked` | fmt/build/clippy/test 全部通过 | [rust-workspace.log](rust-workspace.log) |
-| Identity 真实集成 | 固定 Rust 1.93.0 + 真实身份/PostgreSQL/Redis 的 `cargo test -p syncwave-identity --features integration --test auth_integration --locked` | 6/6 通过 | [rust-identity-integration.log](rust-identity-integration.log) |
-| OpenSpec | `openspec validate p1-react-chat --strict` | `Change 'p1-react-chat' is valid` | [openspec-validate.txt](openspec-validate.txt) |
-| 敏感值扫描 | 对比 18 个环境秘密值，扫描 S6/相关源码/文档 199 个文本文件 | 0 findings | [secret-scan.txt](secret-scan.txt) |
-| 文档链接 | 相对链接解析检查（S6 报告、README、AGENTS 与相关设计/验收/OpenSpec 文档） | 97 个相对链接，0 missing | [link-check.txt](link-check.txt) |
+| Web 静态/单元 | `pnpm --dir syncwave-web typecheck`；`pnpm --dir syncwave-web lint`；`pnpm --dir syncwave-web test` | 通过；45/45 单测 | web-typecheck.log、web-lint.log、web-unit-tests.log |
+| 打包 | `pnpm --dir syncwave-web pack:dir` | 成功，Electron 45.7.0 x64 unpacked | pack-build.log |
+| S1 受控 fixture | `node --test tests/electron.e2e.mjs` | 2/2 通过 | s1-electron-fixture.log |
+| S2 真实认证 | `node --test tests/auth.e2e.mjs` | 2/2 通过 | s2-auth-real.log |
+| 真实健康 IPC | `node --test tests/real-backend.e2e.mjs` | 1/1 通过 | real-backend-health.log |
+| S6 同步 reset | `node --test tests/chat-sync-reset.e2e.mjs`（真实 PG 控制日志裁剪） | 1/1 通过；裁剪后先确认新会话不可见，校准命中 reset 后目录重建并出现两个新会话，既有房间内容保留 | chat-sync-reset-e2e.log |
+| S6 聊天 E2E 套件 | `pnpm --dir syncwave-web test:e2e:chat`（`--test-concurrency=1`，真实服务与容器停机/恢复） | 18/18 通过，exit 0；覆盖单应用全流程、双 Gateway、成员 409 与主动退出、长历史/IME、布局/对比度、并发 401 与 refresh 失败、请求取消、realtime 重复连接幂等、账号切换、待发/存储失败、断线恢复、sync/room reset、正常 WS 零逐条 sync、静默丢帧与恢复缓冲、双房间补拉、受控时钟 90s stale | chat-e2e-suite.log |
+| 故意失败基线 | `node tests/negative/chat-negative-baseline.mjs` | 预期失败：7/7，exit 1，unexpected_passes=0 | negative-baseline.log |
+| Rust 工作区 | 固定 Rust 1.93.0 容器内 `cargo fmt --all -- --check; cargo build --workspace --locked; cargo clippy --workspace --all-targets --features integration --locked -- -D warnings; cargo test --workspace --locked` | fmt/build/clippy/test 全部通过 | rust-workspace.log |
+| Identity 真实集成 | 固定 Rust 1.93.0 + 真实身份/PostgreSQL/Redis 的 `cargo test -p syncwave-identity --features integration --test auth_integration --locked` | 6/6 通过 | rust-identity-integration.log |
+| OpenSpec | `openspec validate p1-react-chat --strict` | `Change 'p1-react-chat' is valid` | openspec-validate.txt |
+| 敏感值扫描 | 对比 18 个环境秘密值，扫描 S6/相关源码/文档 199 个文本文件 | 0 findings | secret-scan.txt |
+| 文档链接 | 相对链接解析检查（S6 报告、README、AGENTS 与相关设计/验收/OpenSpec 文档） | 97 个相对链接，0 missing | link-check.txt |
 
 证据文件清单（SHA-256）见同目录 `file-manifest.sha256`；本报告不链接自身清单文件，避免哈希自引用。
 
 ## 6. 截图
 
-- 三尺寸聊天主区：[chat-960.png](screenshots/chat-960.png)、[chat-1280.png](screenshots/chat-1280.png)、[chat-1440.png](screenshots/chat-1440.png)。
-- 390px 会话列表/聊天：[chat-390-list.png](screenshots/chat-390-list.png)、[chat-390-chat.png](screenshots/chat-390-chat.png)。
-- 长历史/IME：[chat-history.png](screenshots/chat-history.png)。
-- 双节点：[chat-two-node-a.png](screenshots/chat-two-node-a.png)、[chat-two-node-b.png](screenshots/chat-two-node-b.png)。
-- 断线恢复：[chat-reconnect.png](screenshots/chat-reconnect.png)。
-- 同步 reset 后目录恢复与继续发送：[chat-sync-reset.png](screenshots/chat-sync-reset.png)。
-- 同步恢复与状态：[chat-sync-recovery.png](screenshots/chat-sync-recovery.png)、[chat-two-room-recovery.png](screenshots/chat-two-room-recovery.png)、[chat-state-empty.png](screenshots/chat-state-empty.png)、[chat-state-loading.png](screenshots/chat-state-loading.png)、[chat-stale.png](screenshots/chat-stale.png)、[chat-muted-error.png](screenshots/chat-muted-error.png)。
-- S6 单应用 UI：[chat-ui-1280.png](screenshots/chat-ui-1280.png)。
-- S1 fixture 设置诊断：[s1-settings-1280.png](screenshots/s1-settings-1280.png)。
+- 三尺寸聊天主区：chat-960.png、chat-1280.png、chat-1440.png。
+- 390px 会话列表/聊天：chat-390-list.png、chat-390-chat.png。
+- 长历史/IME：chat-history.png。
+- 双节点：chat-two-node-a.png、chat-two-node-b.png。
+- 断线恢复：chat-reconnect.png。
+- 同步 reset 后目录恢复与继续发送：chat-sync-reset.png。
+- 同步恢复与状态：chat-sync-recovery.png、chat-two-room-recovery.png、chat-state-empty.png、chat-state-loading.png、chat-stale.png、chat-muted-error.png。
+- S6 单应用 UI：chat-ui-1280.png。
+- S1 fixture 设置诊断：s1-settings-1280.png。
 
 ## 7. 未完成/不宣称
 

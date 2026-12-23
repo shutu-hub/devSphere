@@ -61,20 +61,20 @@
 
 | 项 | 命令 | 退出码 | 结果 | 日志 |
 | --- | --- | --- | --- | --- |
-| rustfmt check | `cargo fmt -p syncwave-realtime -- --check` | 0 | 通过（初次失败日志保留并已修复） | [cargo-fmt-realtime-check.log](logs/cargo-fmt-realtime-check.log) / [initial](logs/cargo-fmt-realtime-initial-failed.log) |
-| clippy | `cargo clippy -p syncwave-realtime --all-targets --locked -- -D warnings` | 0 | 通过（无 warning） | [cargo-clippy-realtime.log](logs/cargo-clippy-realtime.log) |
-| Realtime 单测 | `cargo test -p syncwave-realtime --lib --locked` | 0 | **44 passed / 0 failed** | [cargo-test-realtime-unit.log](logs/cargo-test-realtime-unit.log) |
-| 真实二进制构建 | `cargo build -p syncwave-realtime --bins --locked` | 0 | 通过 | [cargo-build-realtime-bins.log](logs/cargo-build-realtime-bins.log) |
-| fixture 语法 | `node --check` × 21 个修改/新增 fixture | 0 | 21/21 通过 | [node-syntax-check.log](logs/node-syntax-check.log) |
-| 隔离 Gateway 启动 | `scripts/start_temp_v3_gateway.sh` | 0 | health 200，`protocol_version=3` | [temp-gateway-start.log](logs/temp-gateway-start.log) / [health](logs/temp-gateway-health.json) |
-| WS v3 gate 原始测试 | `node --env-file=syncwave-rust/.env syncwave-rust/tests/fixture/realtime_ws_v3.mjs`（env 指向 17015/realtime-v3-temp） | 0 | 8 类非法子协议全部 HTTP 400 `unsupported_protocol`；坏 ticket + 坏子协议仍 400（gate 先于 ticket）；合法子协议 + 缺 ticket 401；旧 v2 客户端无法 open；同一 ticket 随后 v3 升级成功（ready=3，101 回显）；Redis user/node 租约索引在 9 次拒绝前后为空、真实连接后含 connection_id、关闭后移除 | [realtime-ws-v3-temp.log](logs/realtime-ws-v3-temp.log) |
-| 安全/关闭码回归 | `node syncwave-rust/tests/fixture/realtime_security.mjs`（17015） | 0 | 既有 401/403/400 语义、101 回显、v2 帧 1008、未知帧 1008、file 事件帧 1008、会话撤销 4401 | [realtime-security-temp.log](logs/realtime-security-temp.log) |
-| v3 帧真实发送/读取 | `node syncwave-rust/tests/fixture/realtime_v3_frames.mjs`（17015） | 0 | text `message.send`→`message.persisted` v3；重复 ACK 同 message/seq；同键冲突 `message_conflict` error v3 且连接保持；ping/pong v3；read.updated v3 | [realtime-v3-frames-temp.log](logs/realtime-v3-frames-temp.log) |
-| Gateway/Router 混合版本 | `node --env-file=syncwave-rust/.env syncwave-rust/tests/fixture/realtime_router_version_mix.mjs`（17015） | 0 | 真实 NATS 注入 v2 节点投递被拒绝（日志 `protocol_version_mismatch` 递增，客户端未收到）；v3 投递版本 3 且 data 语义保留 | [realtime-router-version-mix-temp.log](logs/realtime-router-version-mix-temp.log) |
-| 票据过期 | `node syncwave-rust/tests/fixture/realtime_ticket_expiry.mjs`（17015） | 0 | 带 v3 子协议 fresh 101 且回显；等待 62025ms 后 expired 401 | [realtime-ticket-expiry-temp.log](logs/realtime-ticket-expiry-temp.log) |
-| 负向安全基线 | `node syncwave-rust/tests/fixture/realtime_negative_baseline.test.mjs`（17015） | **1（预期）** | 3/3 故意失败断言全部按安全预期失败：重放 ticket 401（非 101）、v2 帧 1008（非静默接受）、无子协议旧 v2 客户端 400（非 101） | [realtime-negative-baseline-temp.log](logs/realtime-negative-baseline-temp.log) |
-| 停止临时 Gateway | `scripts/stop_temp_v3_gateway.sh` | 0 | 容器移除，保留日志 | [temp-gateway-final.log](logs/temp-gateway-final.log) / [removed](logs/temp-gateway-removed.txt) |
-| 最终状态/秘密扫描 | `scripts/collect_final_state.sh` | 0 | revision/容器/哈希；`secret_values_scanned=38 leaked_files=0`；live 17003/17004 仍返回 401（旧 v2） | [final-state.log](logs/final-state.log) / [file-manifest.sha256](file-manifest.sha256) |
+| rustfmt check | `cargo fmt -p syncwave-realtime -- --check` | 0 | 通过（初次失败日志保留并已修复） | cargo-fmt-realtime-check.log / initial |
+| clippy | `cargo clippy -p syncwave-realtime --all-targets --locked -- -D warnings` | 0 | 通过（无 warning） | cargo-clippy-realtime.log |
+| Realtime 单测 | `cargo test -p syncwave-realtime --lib --locked` | 0 | **44 passed / 0 failed** | cargo-test-realtime-unit.log |
+| 真实二进制构建 | `cargo build -p syncwave-realtime --bins --locked` | 0 | 通过 | cargo-build-realtime-bins.log |
+| fixture 语法 | `node --check` × 21 个修改/新增 fixture | 0 | 21/21 通过 | node-syntax-check.log |
+| 隔离 Gateway 启动 | `scripts/start_temp_v3_gateway.sh` | 0 | health 200，`protocol_version=3` | temp-gateway-start.log / health |
+| WS v3 gate 原始测试 | `node --env-file=syncwave-rust/.env syncwave-rust/tests/fixture/realtime_ws_v3.mjs`（env 指向 17015/realtime-v3-temp） | 0 | 8 类非法子协议全部 HTTP 400 `unsupported_protocol`；坏 ticket + 坏子协议仍 400（gate 先于 ticket）；合法子协议 + 缺 ticket 401；旧 v2 客户端无法 open；同一 ticket 随后 v3 升级成功（ready=3，101 回显）；Redis user/node 租约索引在 9 次拒绝前后为空、真实连接后含 connection_id、关闭后移除 | realtime-ws-v3-temp.log |
+| 安全/关闭码回归 | `node syncwave-rust/tests/fixture/realtime_security.mjs`（17015） | 0 | 既有 401/403/400 语义、101 回显、v2 帧 1008、未知帧 1008、file 事件帧 1008、会话撤销 4401 | realtime-security-temp.log |
+| v3 帧真实发送/读取 | `node syncwave-rust/tests/fixture/realtime_v3_frames.mjs`（17015） | 0 | text `message.send`→`message.persisted` v3；重复 ACK 同 message/seq；同键冲突 `message_conflict` error v3 且连接保持；ping/pong v3；read.updated v3 | realtime-v3-frames-temp.log |
+| Gateway/Router 混合版本 | `node --env-file=syncwave-rust/.env syncwave-rust/tests/fixture/realtime_router_version_mix.mjs`（17015） | 0 | 真实 NATS 注入 v2 节点投递被拒绝（日志 `protocol_version_mismatch` 递增，客户端未收到）；v3 投递版本 3 且 data 语义保留 | realtime-router-version-mix-temp.log |
+| 票据过期 | `node syncwave-rust/tests/fixture/realtime_ticket_expiry.mjs`（17015） | 0 | 带 v3 子协议 fresh 101 且回显；等待 62025ms 后 expired 401 | realtime-ticket-expiry-temp.log |
+| 负向安全基线 | `node syncwave-rust/tests/fixture/realtime_negative_baseline.test.mjs`（17015） | **1（预期）** | 3/3 故意失败断言全部按安全预期失败：重放 ticket 401（非 101）、v2 帧 1008（非静默接受）、无子协议旧 v2 客户端 400（非 101） | realtime-negative-baseline-temp.log |
+| 停止临时 Gateway | `scripts/stop_temp_v3_gateway.sh` | 0 | 容器移除，保留日志 | temp-gateway-final.log / removed |
+| 最终状态/秘密扫描 | `scripts/collect_final_state.sh` | 0 | revision/容器/哈希；`secret_values_scanned=38 leaked_files=0`；live 17003/17004 仍返回 401（旧 v2） | final-state.log / file-manifest.sha256 |
 
 说明：`realtime_router_version_mix.mjs` 首次自测因 fixture 用 JSON 字符串比较对象键顺序而误报（不是服务端问题），已改为键排序后的规范化比较，最终日志 exit 0；该失败不影响实现代码。
 

@@ -34,29 +34,29 @@
 
 ## 3. 静态检查与单元测试
 
-命令与日志见 [static-checks-realtime.txt](static-checks-realtime.txt)（exit code 0）：
+命令与日志见 static-checks-realtime.txt（exit code 0）：
 
 - `cargo fmt -p syncwave-realtime -- --check` 通过；
 - `cargo build -p syncwave-realtime --locked` 通过并更新 `target/debug/realtime-gateway`、`realtime-router`；
 - `cargo clippy -p syncwave-realtime --all-targets --locked -- -D warnings` 通过；
 - `cargo test -p syncwave-realtime --locked`：**37 passed / 0 failed**（覆盖 BFF 2 MiB 边界、错误映射、v3 透传、MembershipSnapshot `role=admin`/解散空成员、路由缓存强制刷新/失败驱逐/版本不足/mismatched/过期、File 事件 Poison、schema 2、协议 v2）。
 
-此前出现的单测失败 `router::tests::mismatched_room_snapshot_is_rejected_and_cache_evicted` 已调查并修复：测试先写入 acl=1 缓存后仍用 required_acl=1，导致命中缓存而未真正触发回源；改为 required_acl=2 后覆盖真实路径并通过。最终日志见 [unit-realtime.txt](unit-realtime.txt) 与 [static-checks-realtime.txt](static-checks-realtime.txt)。
+此前出现的单测失败 `router::tests::mismatched_room_snapshot_is_rejected_and_cache_evicted` 已调查并修复：测试先写入 acl=1 缓存后仍用 required_acl=1，导致命中缓存而未真正触发回源；改为 required_acl=2 后覆盖真实路径并通过。最终日志见 unit-realtime.txt 与 static-checks-realtime.txt。
 
 ## 4. 真实链路结果（全部真实 PG/Redis/NATS JetStream/Outbox/Router/Gateway/Identity/Collaboration）
 
-所有命令/退出码/原始日志见 [commands-executed.txt](commands-executed.txt) 与同目录原始 `.txt`。
+所有命令/退出码/原始日志见 commands-executed.txt 与同目录原始 `.txt`。
 
 ### 4.1 新增 G2 Realtime 夹具（全部 exit 0）
 
 | 夹具 / 日志 | 关键真实结果 |
 |---|---|
-| [realtime-sync-v3.txt](realtime-sync-v3.txt) | 经真实 BFF 的 v3 页段 `contacts`/`friend_requests`/`blocks`/`rooms`/`control` 完整透传；`limit=1` 分页产生 `has_more` 并跨页枚举两条 pending；接触备注/字段正确；**有效签名的 v2 sync token 经 BFF → 409 `reset_required` + `reset_scope=sync`、无 token、无假空页**；v2 room `after_change` token 直达 Collaboration → 409 `reset_required` + `reset_scope=room`；v3 room change token 成功；WS `connection.ready` 版本 2，联系人接受/群创建期间无新 G2 帧，发送/接收 `message.created` 仍为 v2；客户端 `contact.updated` 帧被 1008 拒绝；WS 重连后由 v3 完整集合收敛为 2 个好友 + 1 条 pending。 |
-| [realtime-sync-v3-size.txt](realtime-sync-v3-size.txt) | 真实构造 100 rooms / 100 contacts / 100 pending / 100 blocks / 100 control 的最坏页：`limit=100` **200 OK，996,850 bytes**（五个页段各 100 项且 `has_more=false`，`Content-Length: 996850`）；转义密集页（8192 字节引号×100 + 60 字符备注×100 + 200 字符申请×100）**200 OK，1,800,459 bytes**；控制字符消息页（每房间 8192 字节 U+0001，JSON 转义约 6 倍）经真实 BFF **502，142 bytes，`error.code=sync_response_too_large`，无 token/无页段、request_id 与 `x-request-id` 一致**；同一旧 token 以 `limit=5` 重试 **200，254,605 bytes**，消息正文完整 8192 字节；再用旧 token `limit=100` 仍稳定 502。 |
-| [realtime-router-g2.txt](realtime-router-g2.txt) | 真实群生命周期：Outbox 只出现 `room.created`/`room.member.changed`/`message.created`；成员变更恰为 `added@acl3`、`removed@acl8`、`disbanded@acl9`；角色任免、个人禁言、全员禁言开关、群资料更新、群主转让前后**整张 Outbox 摘要完全不变**（无任何事件）；`role=admin` 快照下路由正常；被移除成员的活跃连接不再收到新消息；解散后真实内部 snapshot 返回 **200、空成员、acl=9**；真实复制旧 `message.created`（Outbox 新行）在解散 member.changed 处理之后重放，**旧成员连接 0 新投递**。 |
-| [realtime-router-fail-closed.txt](realtime-router-fail-closed.txt) | 使用真实 Router 二进制（独立实例，`SYNCWAVE_MEMBERSHIP_CACHE_MS=60000`）与真实 HTTP 转发代理。真实移除成员产生 pending `member.changed`；代理停止后真实 Outbox Worker 发布 `member.changed` 与重放的真实旧 `message.created`：**依赖故障期间 owner/被移除成员均 0 投递**（旧缓存被驱逐、重试 fail-closed）；代理恢复后 **owner 收到重试重放 1 次，被移除成员仍 0 次**，双方 socket 保持连接。测试结束恢复主 Router、Outbox，删除临时 Router/代理容器；未停止 Collaboration/Identity。 |
-| [realtime-router-restart.txt](realtime-router-restart.txt) | 真实停止 `syncwave-s1-router-app` 期间发送两条消息均已持久化并进入 Outbox/JetStream，网关/客户端保持连接且 0 投递；重启 Router 后两条消息均由 durable consumer 重投递到 owner 与 member，帧版本仍为 v2。 |
-| [g2-sync-worst-page-seed.txt](g2-sync-worst-page-seed.txt) | 可复用真实种子：owner `g2worst61eb658b27fd9996`（100 个群，最后消息 8192 字节 U+0001）；BFF `limit=100` → 502 `sync_response_too_large`、`limit=40` → 200 2,003,477 bytes、`limit=20` → 1,002,137、`limit=10` → 501,467、`limit=5` → 251,145、`limit=1` → 50,889；首个成功 limit=40。种子脚本输出不含 access token。 |
+| realtime-sync-v3.txt | 经真实 BFF 的 v3 页段 `contacts`/`friend_requests`/`blocks`/`rooms`/`control` 完整透传；`limit=1` 分页产生 `has_more` 并跨页枚举两条 pending；接触备注/字段正确；**有效签名的 v2 sync token 经 BFF → 409 `reset_required` + `reset_scope=sync`、无 token、无假空页**；v2 room `after_change` token 直达 Collaboration → 409 `reset_required` + `reset_scope=room`；v3 room change token 成功；WS `connection.ready` 版本 2，联系人接受/群创建期间无新 G2 帧，发送/接收 `message.created` 仍为 v2；客户端 `contact.updated` 帧被 1008 拒绝；WS 重连后由 v3 完整集合收敛为 2 个好友 + 1 条 pending。 |
+| realtime-sync-v3-size.txt | 真实构造 100 rooms / 100 contacts / 100 pending / 100 blocks / 100 control 的最坏页：`limit=100` **200 OK，996,850 bytes**（五个页段各 100 项且 `has_more=false`，`Content-Length: 996850`）；转义密集页（8192 字节引号×100 + 60 字符备注×100 + 200 字符申请×100）**200 OK，1,800,459 bytes**；控制字符消息页（每房间 8192 字节 U+0001，JSON 转义约 6 倍）经真实 BFF **502，142 bytes，`error.code=sync_response_too_large`，无 token/无页段、request_id 与 `x-request-id` 一致**；同一旧 token 以 `limit=5` 重试 **200，254,605 bytes**，消息正文完整 8192 字节；再用旧 token `limit=100` 仍稳定 502。 |
+| realtime-router-g2.txt | 真实群生命周期：Outbox 只出现 `room.created`/`room.member.changed`/`message.created`；成员变更恰为 `added@acl3`、`removed@acl8`、`disbanded@acl9`；角色任免、个人禁言、全员禁言开关、群资料更新、群主转让前后**整张 Outbox 摘要完全不变**（无任何事件）；`role=admin` 快照下路由正常；被移除成员的活跃连接不再收到新消息；解散后真实内部 snapshot 返回 **200、空成员、acl=9**；真实复制旧 `message.created`（Outbox 新行）在解散 member.changed 处理之后重放，**旧成员连接 0 新投递**。 |
+| realtime-router-fail-closed.txt | 使用真实 Router 二进制（独立实例，`SYNCWAVE_MEMBERSHIP_CACHE_MS=60000`）与真实 HTTP 转发代理。真实移除成员产生 pending `member.changed`；代理停止后真实 Outbox Worker 发布 `member.changed` 与重放的真实旧 `message.created`：**依赖故障期间 owner/被移除成员均 0 投递**（旧缓存被驱逐、重试 fail-closed）；代理恢复后 **owner 收到重试重放 1 次，被移除成员仍 0 次**，双方 socket 保持连接。测试结束恢复主 Router、Outbox，删除临时 Router/代理容器；未停止 Collaboration/Identity。 |
+| realtime-router-restart.txt | 真实停止 `syncwave-s1-router-app` 期间发送两条消息均已持久化并进入 Outbox/JetStream，网关/客户端保持连接且 0 投递；重启 Router 后两条消息均由 durable consumer 重投递到 owner 与 member，帧版本仍为 v2。 |
+| g2-sync-worst-page-seed.txt | 可复用真实种子：owner `g2worst61eb658b27fd9996`（100 个群，最后消息 8192 字节 U+0001）；BFF `limit=100` → 502 `sync_response_too_large`、`limit=40` → 200 2,003,477 bytes、`limit=20` → 1,002,137、`limit=10` → 501,467、`limit=5` → 251,145、`limit=1` → 50,889；首个成功 limit=40。种子脚本输出不含 access token。 |
 
 ### 4.2 既有 Realtime/Sync 回归（全部 exit 0，负向基线按预期 exit 1）
 
@@ -66,27 +66,27 @@
 
 ### 4.3 经 lead 批准的跨服务故障回归（全部 exit 0，已恢复）
 
-窗口与健康快照见 [fault-window-states.txt](fault-window-states.txt)：
+窗口与健康快照见 fault-window-states.txt：
 
 | 夹具 | 窗口 | 结果 |
 |---|---|---|
-| `realtime_dependencies` ([log](realtime-dependencies.txt)) | 23:18:59.62–23:19:11.64（12.0s） | 停/起 Identity+Collaboration：Identity 停机握手 503；Collaboration 停机返回 retryable `dependency_unavailable` 帧且连接保持；恢复后发送/路由成功；四个 HTTP 入口恢复 200。 |
-| `sync_dependencies` ([log](sync-dependencies.txt)) | 23:19:11.97–23:19:19.80（7.8s） | 停/起 Identity+Collaboration：BFF 在停机时返回 503 且**无 token/无假空**；恢复后 200。 |
-| `realtime_redis_outage` ([log](realtime-redis-outage.txt)) | 23:19:20.08–23:19:26.23（6.1s） | 停/起项目 Redis：WS 升级返回 503（不 101）；Redis 重启后瞬时 health 503 已记录在窗口快照，随后 final 快照全部 200。 |
+| `realtime_dependencies` (log) | 23:18:59.62–23:19:11.64（12.0s） | 停/起 Identity+Collaboration：Identity 停机握手 503；Collaboration 停机返回 retryable `dependency_unavailable` 帧且连接保持；恢复后发送/路由成功；四个 HTTP 入口恢复 200。 |
+| `sync_dependencies` (log) | 23:19:11.97–23:19:19.80（7.8s） | 停/起 Identity+Collaboration：BFF 在停机时返回 503 且**无 token/无假空**；恢复后 200。 |
+| `realtime_redis_outage` (log) | 23:19:20.08–23:19:26.23（6.1s） | 停/起项目 Redis：WS 升级返回 503（不 101）；Redis 重启后瞬时 health 503 已记录在窗口快照，随后 final 快照全部 200。 |
 
 所有被停服务均由夹具 `finally` 恢复；`syncwave-s1-collaboration-app` 未被本 owner 重建；仅本报告所述故障窗口内短暂停止 Identity/Collaboration/Redis。没有触碰其他项目容器、卷或数据库迁移。
 
 ### 4.4 补充 Router Poison→DLQ 真实回归（不删除 Stream）
 
-- `nats_p1_inspect SYNCWAVE_REALTIME_DLQ 1` 前：messages=0（[dlq-before.txt](dlq-before.txt)）；
+- `nats_p1_inspect SYNCWAVE_REALTIME_DLQ 1` 前：messages=0（dlq-before.txt）；
 - 向 `outbox_events` 注入一个 schema 2、`event_type=message.created`、`payload={}` 的测试行，由真实 Outbox Worker 发布、真实 Router 判定 `invalid_message_data` 并写入 DLQ；
-- 注入后：messages=1，headers `X-Syncwave-Dlq-Reason=invalid_message_data`、`X-Syncwave-Source-Subject=events.collaboration.message.created`（[dlq-after-poison.txt](dlq-after-poison.txt)）；
-- 业务 Stream subjects 仍为 `["events.collaboration.>"]`（[stream-collaboration-before.txt](stream-collaboration-before.txt)）；Router 消费者/`expected_subject`/schema 2 未扩展，File 引用事件在单测中被拒绝为 `unsupported_event_type`。
-- 该故意毒事件记录（1 条）保留在 Realtime DLQ 中作为测试产物；全局 Outbox 在最终状态为全部 published（见 [db-state.txt](db-state.txt)）。
+- 注入后：messages=1，headers `X-Syncwave-Dlq-Reason=invalid_message_data`、`X-Syncwave-Source-Subject=events.collaboration.message.created`（dlq-after-poison.txt）；
+- 业务 Stream subjects 仍为 `["events.collaboration.>"]`（stream-collaboration-before.txt）；Router 消费者/`expected_subject`/schema 2 未扩展，File 引用事件在单测中被拒绝为 `unsupported_event_type`。
+- 该故意毒事件记录（1 条）保留在 Realtime DLQ 中作为测试产物；全局 Outbox 在最终状态为全部 published（见 db-state.txt）。
 
 ## 5. 独立 PostgreSQL/Stream 断言
 
-见 [db-state.txt](db-state.txt)：
+见 db-state.txt：
 
 - 环境事实（非本 owner 修改）：Identity `_sqlx_migrations` 版本 1/2；Collaboration 版本 1/2/3/4；Collaboration 外键数 **0**；
 - 全局 Outbox 在捕获时 `published=5657`，无 pending/failed；
@@ -113,13 +113,13 @@
 
 ## 8. 证据索引与结论
 
-- 环境/拓扑：[environment.txt](environment.txt)、[final-service-state.txt](final-service-state.txt)；故障窗口：[fault-window-states.txt](fault-window-states.txt)
-- 命令/退出码/窗口：[commands-executed.txt](commands-executed.txt)
-- 静态/单测：[static-checks-realtime.txt](static-checks-realtime.txt)、[unit-realtime.txt](unit-realtime.txt)、[build-realtime.txt](build-realtime.txt)、[fmt-clippy-realtime.txt](fmt-clippy-realtime.txt)
-- G2 新夹具：[realtime-sync-v3.txt](realtime-sync-v3.txt)、[realtime-sync-v3-size.txt](realtime-sync-v3-size.txt)、[realtime-router-g2.txt](realtime-router-g2.txt)、[realtime-router-restart.txt](realtime-router-restart.txt)、[realtime-router-fail-closed.txt](realtime-router-fail-closed.txt)
-- 可复用最坏页种子：[g2-sync-worst-page-seed.txt](g2-sync-worst-page-seed.txt)
-- 回归与故障：[realtime-smoke.txt](realtime-smoke.txt)、[realtime-membership.txt](realtime-membership.txt)、[realtime-security.txt](realtime-security.txt)、[realtime-budget.txt](realtime-budget.txt)、[realtime-ticket-expiry.txt](realtime-ticket-expiry.txt)、[realtime-lease-probe.txt](realtime-lease-probe.txt)、[realtime-limits.txt](realtime-limits.txt)、[realtime-core-loss.txt](realtime-core-loss.txt)、[realtime-dependencies.txt](realtime-dependencies.txt)、[realtime-redis-outage.txt](realtime-redis-outage.txt)、[sync-smoke.txt](sync-smoke.txt)、[sync-pagination.txt](sync-pagination.txt)、[sync-reset-trim.txt](sync-reset-trim.txt)、[sync-epoch-filter.txt](sync-epoch-filter.txt)、[sync-low-id-late.txt](sync-low-id-late.txt)、[sync-ack-recall.txt](sync-ack-recall.txt)、[sync-recall-realtime.txt](sync-recall-realtime.txt)、[sync-budget.txt](sync-budget.txt)、[sync-calibration.txt](sync-calibration.txt)、[sync-dependencies.txt](sync-dependencies.txt)、[realtime-negative-baseline.txt](realtime-negative-baseline.txt)、[sync-negative-baseline.txt](sync-negative-baseline.txt)
-- 独立状态/Stream/DLQ：[db-state.txt](db-state.txt)、[stream-collaboration-before.txt](stream-collaboration-before.txt)、[dlq-before.txt](dlq-before.txt)、[dlq-after-poison.txt](dlq-after-poison.txt)
-- 完整性与秘密扫描：[file-manifest.sha256](file-manifest.sha256)、[secret-scan.txt](secret-scan.txt)（26 个本地秘密值扫描命中 0；token 字面量命中 0）
+- 环境/拓扑：environment.txt、final-service-state.txt；故障窗口：fault-window-states.txt
+- 命令/退出码/窗口：commands-executed.txt
+- 静态/单测：static-checks-realtime.txt、unit-realtime.txt、build-realtime.txt、fmt-clippy-realtime.txt
+- G2 新夹具：realtime-sync-v3.txt、realtime-sync-v3-size.txt、realtime-router-g2.txt、realtime-router-restart.txt、realtime-router-fail-closed.txt
+- 可复用最坏页种子：g2-sync-worst-page-seed.txt
+- 回归与故障：realtime-smoke.txt、realtime-membership.txt、realtime-security.txt、realtime-budget.txt、realtime-ticket-expiry.txt、realtime-lease-probe.txt、realtime-limits.txt、realtime-core-loss.txt、realtime-dependencies.txt、realtime-redis-outage.txt、sync-smoke.txt、sync-pagination.txt、sync-reset-trim.txt、sync-epoch-filter.txt、sync-low-id-late.txt、sync-ack-recall.txt、sync-recall-realtime.txt、sync-budget.txt、sync-calibration.txt、sync-dependencies.txt、realtime-negative-baseline.txt、sync-negative-baseline.txt
+- 独立状态/Stream/DLQ：db-state.txt、stream-collaboration-before.txt、dlq-before.txt、dlq-after-poison.txt
+- 完整性与秘密扫描：file-manifest.sha256、secret-scan.txt（26 个本地秘密值扫描命中 0；token 字面量命中 0）
 
 **结论（实现者自测）**：在依赖真实可用（Collaboration v3 已由 impl-collaboration 完成并实测）后，G2 Realtime 侧代码、单测与真实链路/故障回归达到可交付状态；所有本 owner 执行的非负向真实夹具 exit 0，负向基线按预期 exit 1。以上不替代独立验收，亦不授权提交/推送/归档/生产操作。

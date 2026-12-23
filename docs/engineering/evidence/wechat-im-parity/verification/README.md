@@ -13,14 +13,14 @@
 | [`20261217-g2-p99/REPORT.md`](20261217-g2-p99/REPORT.md) | G2 4 项核心 P99 miss 的干净窗口复现（6 次运行，0006/v3 历史 provisional）、锁等待/Outbox 诊断、类 B 结论与 lead 裁定分类 |
 | [`20261217-sql-p99/METHOD.md`](20261217-sql-p99/METHOD.md) / [`REPORT.md`](20261217-sql-p99/REPORT.md) | SQL 查询级 P99 方法（会话级 statement duration 日志；auto_explain/log_min_duration/pg_stat_statements/SQLx spans 对比与限制）、临时库 0007/0001 seed、63 查询×1000 结果（v4b、v4final、freeze 后三 run）、Files GC 类 C |
 | [`20261217-class-a-perf/REPORT.md`](20261217-class-a-perf/REPORT.md) | 类 A 脚本说明与执行结果索引（最终窗口已跑；4 场景 1/5/10×1000，exit 0） |
-| [`20261217-files-perf/`](20261217-files-perf/scripts/files_json_perf.mjs)、[`20261217-stickers-perf/`](20261217-stickers-perf/scripts/stickers_perf.mjs) | 新增验证专用 Files JSON（metadata single/batch10、file-grants message10）与 Stickers JSON（favorite add/remove、sync v4 BFF）脚本及最终窗口日志 |
+| `20261217-files-perf/`、`20261217-stickers-perf/` | 新增验证专用 Files JSON（metadata single/batch10、file-grants message10）与 Stickers JSON（favorite add/remove、sync v4 BFF）脚本及最终窗口日志 |
 | [`runbooks/FINAL-PERFORMANCE-RUNBOOK.md`](runbooks/FINAL-PERFORMANCE-RUNBOOK.md) | 最终隔离性能窗口运行手册（类 A/B/C、脚本清单、采样、失败分母、回落、阻塞） |
 | [`runbooks/FAULT-RESTART-RUNBOOK.md`](runbooks/FAULT-RESTART-RUNBOOK.md) | 两轮真实故障/重启矩阵、项目容器边界、队列回落观测、Windows/WSL Docker 重启风险、Stickers/v4 待补命令 |
 | [`phase2-20261217/README.md`](phase2-20261217/README.md) | **Phase 2 准备（live 执行等待 Web all-clear + lead 窗口）**：新增 byte transfer、Files extra（文件消息/撤回/群头像）、Stickers extra（发送/favorite grant context）、Pin 其它端点、v4 2MiB 最坏页、100k 对象 seeder 脚本与状态/阻塞、Fault 矩阵两轮计划 |
 | [`phase2-20261217/PHASE2-REPORT.md`](phase2-20261217/PHASE2-REPORT.md) | **Phase 2 真实执行结果（Web layout ALL-CLEAR 后，09:12–09:51Z）**：Files/Stickers/Pin 额外 JSON、v4 2MiB 最坏页、字节预算（含失败尝试保留/修复）、100k 真实 Files/MinIO 对象、两轮 11 服务组 fault/restart 矩阵（恢复 probe 22/22）、GC worker/ID budget 精确 blocker、数据/资源/失败分母 |
-| [`20261217-live-baseline/live-baseline.txt`](20261217-live-baseline/live-baseline.txt) | 07:59Z 早期只读基线（0006 当时）；`live-baseline-pre-cutover-0006.txt` 保留；`post-cutover-v4-state.txt` 记录 v4 cutover 后状态与 `/proc/1/exe` 为 deleted 的证据绑定缺陷 |
-| [`20261217-final-window/live-baseline-final.txt`](20261217-final-window/live-baseline-final.txt) | freeze 后最终基线（含 `/proc/1/exe` hash、迁移 1–7/1/1–2、FK/UUID、行数、容器与健康） |
-| [`secret-scan.txt`](secret-scan.txt) | 本 verification 目录秘密扫描结果（不输出值；最近一次见文件内容） |
+| `20261217-live-baseline/live-baseline.txt` | 07:59Z 早期只读基线（0006 当时）；`live-baseline-pre-cutover-0006.txt` 保留；`post-cutover-v4-state.txt` 记录 v4 cutover 后状态与 `/proc/1/exe` 为 deleted 的证据绑定缺陷 |
+| `20261217-final-window/live-baseline-final.txt` | freeze 后最终基线（含 `/proc/1/exe` hash、迁移 1–7/1/1–2、FK/UUID、行数、容器与健康） |
+| `secret-scan.txt` | 本 verification 目录秘密扫描结果（不输出值；最近一次见文件内容） |
 
 **运行进程绑定缺陷（本阶段发现并已由 lead 修复）**：共享 `/target/debug` 在旧容器运行期间可被新构建覆盖；按路径计算的 SHA-256 不代表运行中二进制。v4 cutover 后检查发现 collaboration/outbox/files/files-worker 的 `/proc/1/exe` 为 `(deleted)`；lead 随后冻结最终 Rust binaries 并重建/重启容器，最终 baseline 中 `/proc/1/exe` 已等于 `/target/debug/*`。G2 类 B 历史 0006 数据的进程绑定以“live migration 0006 + v3 行为 + 时间窗”为准；最终窗口以 `/proc/1/exe` hash 绑定。`capture_baseline.sh` 已补 `/proc/1/exe` 采集。
 

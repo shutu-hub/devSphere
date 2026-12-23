@@ -23,13 +23,13 @@
 | 项 | 最终事实 |
 |---|---|
 | Git | 分支 `refactor`；HEAD `ea69b4ca33b511c0aa18c829a06063b0d0d14c7a`（Java 基线提交）。最终工作为未提交状态：`M .gitignore`（仅新增 `/research/repos/` 忽略项）+ 7 个未跟踪顶层条目（`.agents/`、`AGENTS.md`、`docs/`、`openspec/`、`rust_reconstruction_design.md`、`syncwave-rust/`、`syncwave-web/`）。 |
-| 工作树清单 | [source-manifest.sha256](source-manifest.sha256)：2,217 个非忽略文件、69,391,161 字节（含唯一已跟踪改动 `.gitignore`；覆盖全部 owner 证据与源码）。清单 SHA-256：`0244ddf9447141d0d28305c22b41f9dd82c65daf008e99352e35bc26e6482fd4`。清单排除本验收尝试目录（由 `acceptance-files.sha256` 覆盖）、git 忽略的 `.env`/`*.local.env`、`node_modules`、`target`、`dist`、`release`、`test-results`。 |
+| 工作树清单 | source-manifest.sha256：2,217 个非忽略文件、69,391,161 字节（含唯一已跟踪改动 `.gitignore`；覆盖全部 owner 证据与源码）。清单 SHA-256：`0244ddf9447141d0d28305c22b41f9dd82c65daf008e99352e35bc26e6482fd4`。清单排除本验收尝试目录（由 `acceptance-files.sha256` 覆盖）、git 忽略的 `.env`/`*.local.env`、`node_modules`、`target`、`dist`、`release`、`test-results`。 |
 | 工具链 | Windows 10.0.26300.0；Node v24.24.0；pnpm 10.10.0；Electron 45.7.0（`package.json`）；WSL2 Ubuntu-22.04 / 内核 6.18.33.2；Docker 29.8.1；Compose v5.5.1；项目固定 Rust 镜像 1.93.0、PostgreSQL 17、Redis 7、NATS 2.11、MinIO 固定 digest。 |
-| 容器/端口 | 12 个 `syncwave-s1-*` 容器运行；端口 17001–17005（app 健康）、25432/26379/24222/29000–29001（PG/Redis/NATS/MinIO）；项目网络 `syncwave-s1-20261215_default`；同名项目卷。终态 17001–17005 全部 `/health/ready`=200，其它项目 11 个容器未触碰（[env-capture](logs/env-capture.txt)、[final-state](logs/final-state.txt)）。 |
+| 容器/端口 | 12 个 `syncwave-s1-*` 容器运行；端口 17001–17005（app 健康）、25432/26379/24222/29000–29001（PG/Redis/NATS/MinIO）；项目网络 `syncwave-s1-20261215_default`；同名项目卷。终态 17001–17005 全部 `/health/ready`=200，其它项目 11 个容器未触碰（env-capture、final-state）。 |
 | 运行 exe 绑定 | 8 个 app 容器的 `/proc/1/exe` 均指向 `/target/debug/<bin>`（无 `(deleted)`），`/proc/1/exe` SHA-256 与同容器 `/target/debug/<bin>` SHA-256 完全一致，且与 Lead `final-freeze/20261217-01` 记录一致：identity `e00d96db…`、collaboration `e9c333e4…`、outbox `19be2417…`、files `55d4b8b4…`、files-worker `a350fc94…`、router `eef73d58…`、gateway A/B `2b551468…`。冻结后无 Rust 源文件（含 `.rs`/`.sql`/Cargo 清单）晚于 2026-12-17T08:40Z 构建；因此 exe 绑定到未变的最终 Rust 源码。 |
 | Web 最终包 | `release/win-unpacked/同频.exe` 与临时普通 ACL 路径运行包 `%TEMP%\syncwave-im-group-layout-web\同频.exe` 均为 SHA-256 `47343d12379e2496a0a25e50281154d907bbfd86f7bce079ba2fd895ca36d0b4`；`resources/app.asar` 均为 `2feb00fa7f87d46f9bfd5d8a67d777e7f6c93a4c3064d7643bbe1d7be46bd833`。asar 内 `index.html`、css、js、`dist-electron/main.cjs`、`preload.cjs` 与当前 `dist`/`dist-electron` SHA-256 逐一相等；布局源码 manifest 18 项对当前源码 0 失配、asar 含当前布局源码构建产物。E2E 均启动普通 ACL 临时路径包并保持 sandbox（测试未传 `--no-sandbox`）。 |
-| 迁移与 schema | 活库 `_sqlx_migrations`：Identity 1–2、Collaboration 1–7、Files 1，全部 `success=true`；10 个迁移 SQL 文件的 SHA-384 与活库 `checksum` **10/10 匹配**（[migration-checksum-binding](logs/migration-checksum-binding.txt)）。三库 FK=0、UUID 列=0。约束/索引/部分唯一索引、表 owner=migrator、runtime 角色非超级且无 CREATEDB/CREATEROLE、非 migrator 成员；runtime 对自有表 SELECT/INSERT/UPDATE/DELETE，无 TRUNCATE、无 schema CREATE、无库 CREATE。 |
-| 数据/不变量 | 抽检孤儿 0、group 恰一 active owner、disbanded 无 active 成员、active 成员无重复、direct pair 不变量、favorites 墓碑/活跃形状、outbox 状态与事件白名单等全部通过（[db-collaboration](logs/db-collaboration.txt)、[db-files](logs/db-files.txt)、[db-identity](logs/db-identity.txt)）。终态 Collaboration rooms=9007、messages=80128、outbox total=206436、pending=0、failed=0；Files=104075、file_references=3378、ref 全确认、无孤儿；Identity users=4624。outbox 事件仅 `message.created|updated`、`room.created`、`room.member.changed`、`file.reference.confirmed|released`、`file.scope.released`，全部 `schema_version=2`。favorites 140 行（125 活跃、15 墓碑），无形状异常。 |
+| 迁移与 schema | 活库 `_sqlx_migrations`：Identity 1–2、Collaboration 1–7、Files 1，全部 `success=true`；10 个迁移 SQL 文件的 SHA-384 与活库 `checksum` **10/10 匹配**（migration-checksum-binding）。三库 FK=0、UUID 列=0。约束/索引/部分唯一索引、表 owner=migrator、runtime 角色非超级且无 CREATEDB/CREATEROLE、非 migrator 成员；runtime 对自有表 SELECT/INSERT/UPDATE/DELETE，无 TRUNCATE、无 schema CREATE、无库 CREATE。 |
+| 数据/不变量 | 抽检孤儿 0、group 恰一 active owner、disbanded 无 active 成员、active 成员无重复、direct pair 不变量、favorites 墓碑/活跃形状、outbox 状态与事件白名单等全部通过（db-collaboration、db-files、db-identity）。终态 Collaboration rooms=9007、messages=80128、outbox total=206436、pending=0、failed=0；Files=104075、file_references=3378、ref 全确认、无孤儿；Identity users=4624。outbox 事件仅 `message.created|updated`、`room.created`、`room.member.changed`、`file.reference.confirmed|released`、`file.scope.released`，全部 `schema_version=2`。favorites 140 行（125 活跃、15 墓碑），无形状异常。 |
 | OpenSpec | `openspec` 1.13.1 对 `g2-contacts-groups`、`im-conversation-pin`、`im-files`、`im-stickers`、`im-group-chat-layout`、`bigint-snowflake-ids`、`im-no-foreign-keys` 全部 `validate --strict` exit 0。 |
 | 终态观察 | 无 Electron/测试 runner 残留；12 个项目容器 running，5 个健康端点 200；测试期间创建的测试数据与 6 个 `files.state='uploading'` 行保留，未清理（§5）。 |
 
@@ -39,10 +39,10 @@
 
 ### 3.1 真实 HTTP/WS 端到端探针（独立编写，真实服务）
 
-脚本 [independent_live_probe.mjs](scripts/independent_live_probe.mjs)，临时新账号 A/B/C，真实 Identity/Collaboration/Files/MinIO/Realtime BFF/Gateway：
+脚本 independent_live_probe.mjs，临时新账号 A/B/C，真实 Identity/Collaboration/Files/MinIO/Realtime BFF/Gateway：
 
-- **重跑：103/103 通过，exit 0**（[rerun JSON](logs/independent-live-probe-rerun.json)）；PostgreSQL 停启后再次 **103/103，exit 0**（[post-fault JSON](logs/independent-live-probe-post-fault.json)）。
-- **首次运行 102/103，exit 1**：唯一失败是 `ws.v3.second_gateway.ready`；该次失败探针附带的诊断字段不完整（仅记录 `open:false`），且 Node 因 WS 句柄未退出而被取消。随后独立 `ws_recheck` 对 17003/17004 各复测 2 次、共 **4/4** 收到 `connection.ready` version=3（exit 0，[ws-recheck](logs/ws-recheck.json)）；完整重跑 103/103；不构成产品缺陷证据，保留为未复现的验证客户端/瞬态观察（§5.2）。
+- **重跑：103/103 通过，exit 0**（rerun JSON）；PostgreSQL 停启后再次 **103/103，exit 0**（post-fault JSON）。
+- **首次运行 102/103，exit 1**：唯一失败是 `ws.v3.second_gateway.ready`；该次失败探针附带的诊断字段不完整（仅记录 `open:false`），且 Node 因 WS 句柄未退出而被取消。随后独立 `ws_recheck` 对 17003/17004 各复测 2 次、共 **4/4** 收到 `connection.ready` version=3（exit 0，ws-recheck）；完整重跑 103/103；不构成产品缺陷证据，保留为未复现的验证客户端/瞬态观察（§5.2）。
 - 覆盖并通过：注册/登录与 token 格式；无好友 direct/group 门禁 `friendship_required`；申请/接受；私有备注经 v4 sync 正确；direct 建房/幂等；发送幂等同键同 ACK、同键异内容 409；pin 设置/幂等/非成员拒绝/同步字段；真实 Files 上传（1×1 RGB PNG）；图片消息；message 上下文 grant 的 30s TTL、iss/aud/sub/fid 绑定、无 grant 读取拒绝、错误用户使用 grant 拒绝、字节 SHA 一致；非发送者撤回 403、发送者撤回成功、撤回后新 grant 拒绝、历史墓碑；sticker 上传/发送；收藏来源添加、本人上传添加、普通图片收藏拒绝（带/不带 source 均拒绝）；v4 sync `sticker_favorites` 仅 2 字段完整页；`sticker_favorite` grant/内容字节一致；非 owner 用活跃收藏发送 sticker 成功；取消收藏后新 grant 为空、新键发送 4xx、同键旧 ACK 仍返回；群创建、非好友邀请 403、好友邀请、成员 epoch、非 owner 任免 403、owner 任免、管理员禁言/owner 解除、禁言发送 403、全员禁言权限与成员拦截/管理员豁免、资料版本+1、群头像上传/PATCH/成员 grant/字节一致、群主转让/旧 owner 失权、解散 204/读取拒绝/头像 grant 拒绝/sync 排除；拉黑 204/隐私（被拉黑方看不到 block）/新消息双方向 403/历史可读/被拉黑方申请通用 403；解禁后重新加好友可发；解除好友后新消息 403/历史可读；v4 sync BFF A/B；旧 v3 token `409 reset_required`；非法 limit 400；未认证/坏 token 401；内部端点拒绝用户 token；WS ticket 缺失/旧 v2 子协议在消费前 400 `unsupported_protocol`、同票随后 v3 成功、v3 ready version=3、已消费票复用 401、Gateway B ready=3。
 - **未做**：本探针不替代完整 Electron UI 回归、性能 1/5/10 负载或完整 S4 故障 fixture；其结果与本轮其它检查一起构成范围结论。
 
@@ -52,22 +52,22 @@
 
 | 测试 | 结果 |
 |---|---|
-| [chat-group-layout.e2e.mjs](../../../../../../syncwave-web/tests/chat-group-layout.e2e.mjs)（[log](logs/electron-group-layout-e2e.log)） | 1/1，25.2s：常驻侧栏、真实成员搜索/添加/移出、角色/禁言/转让菜单、群资料/头像、窄屏 Sheet、权限与对比度/44px/焦点、无 console/page error |
-| [chat-stickers.e2e.mjs](../../../../../../syncwave-web/tests/chat-stickers.e2e.mjs)（[log](logs/electron-stickers-e2e.log)） | 1/1，15.8s：v4 收藏、来源/自上传添加、收藏发送、最近使用、账号隔离、真实 Files grant |
-| [chat-pin.e2e.mjs](../../../../../../syncwave-web/tests/chat-pin.e2e.mjs)（[log](logs/electron-pin-e2e.log)） | 3/3，32.7s：pin 排序/取消、选择与草稿保留、跨设备同步、重入 epoch、失败与迟到 sync 不覆盖 |
-| [chat.e2e.mjs](../../../../../../syncwave-web/tests/chat.e2e.mjs)（[log](logs/electron-chat-e2e.log)） | 1/1，20.8s：真实好友→direct/群、群信息/成员/消息/登出核心回归 |
-| [chat-group-layout-management.e2e.mjs](../../../../../../syncwave-web/tests/chat-group-layout-management.e2e.mjs)（[log](logs/electron-group-layout-management-e2e.log)） | 1/1，23.8s：真实 admin 添加/移除/禁言、owner 资料/头像/全员禁言/转让/解散 |
-| [chat-files.e2e.mjs](../../../../../../syncwave-web/tests/chat-files.e2e.mjs) + [chat-files-faults.e2e.mjs](../../../../../../syncwave-web/tests/chat-files-faults.e2e.mjs)（[log](logs/electron-files-e2e.log)） | 2/2，31.3s：真实附件/图片/文件/sticker、预览/保存、撤回、群头像、成员只读；真实 Files 503 失败/重试、文字仍可用 |
+| [chat-group-layout.e2e.mjs](../../../../../../syncwave-web/tests/chat-group-layout.e2e.mjs)（log） | 1/1，25.2s：常驻侧栏、真实成员搜索/添加/移出、角色/禁言/转让菜单、群资料/头像、窄屏 Sheet、权限与对比度/44px/焦点、无 console/page error |
+| [chat-stickers.e2e.mjs](../../../../../../syncwave-web/tests/chat-stickers.e2e.mjs)（log） | 1/1，15.8s：v4 收藏、来源/自上传添加、收藏发送、最近使用、账号隔离、真实 Files grant |
+| [chat-pin.e2e.mjs](../../../../../../syncwave-web/tests/chat-pin.e2e.mjs)（log） | 3/3，32.7s：pin 排序/取消、选择与草稿保留、跨设备同步、重入 epoch、失败与迟到 sync 不覆盖 |
+| [chat.e2e.mjs](../../../../../../syncwave-web/tests/chat.e2e.mjs)（log） | 1/1，20.8s：真实好友→direct/群、群信息/成员/消息/登出核心回归 |
+| [chat-group-layout-management.e2e.mjs](../../../../../../syncwave-web/tests/chat-group-layout-management.e2e.mjs)（log） | 1/1，23.8s：真实 admin 添加/移除/禁言、owner 资料/头像/全员禁言/转让/解散 |
+| [chat-files.e2e.mjs](../../../../../../syncwave-web/tests/chat-files.e2e.mjs) + [chat-files-faults.e2e.mjs](../../../../../../syncwave-web/tests/chat-files-faults.e2e.mjs)（log） | 2/2，31.3s：真实附件/图片/文件/sticker、预览/保存、撤回、群头像、成员只读；真实 Files 503 失败/重试、文字仍可用 |
 
 未从最终包观察到 console/page error。未在 Electron 内新增 `--no-sandbox`；E2E 中仅使用既有测试 harness 对原生文件对话框做受控替换（owner 报告已列明），未替换 Files 业务/权限/字节。
 
 ### 3.3 v4 2MiB 最坏页真实 BFF
 
-用既有真实 100 群 × 8192 字节消息种子（只读探针，不改数据），独立重跑 [test fixture probe](../../verification/phase2-20261217/scripts/v4_worst_page_probe.mjs) exit 0，`failures=[]`（[rerun](logs/worst-page-probe-rerun.json)）：`limit=100` → **502，142 bytes，`sync_response_too_large`，无 token、无页段**；`limit=40` → **200，2,006,049 bytes，v4 token 且含 `sticker_favorites` 页**；1/5/10/20 全部 200 且 v4；`first_success_limit=40`。这验证了超限不截断、不推进 cursor、不假成功；旧 HTTP 客户端无版本 gate 的残余风险见 §5.4。
+用既有真实 100 群 × 8192 字节消息种子（只读探针，不改数据），独立重跑 test fixture probe exit 0，`failures=[]`（rerun）：`limit=100` → **502，142 bytes，`sync_response_too_large`，无 token、无页段**；`limit=40` → **200，2,006,049 bytes，v4 token 且含 `sticker_favorites` 页**；1/5/10/20 全部 200 且 v4；`first_success_limit=40`。这验证了超限不截断、不推进 cursor、不假成功；旧 HTTP 客户端无版本 gate 的残余风险见 §5.4。
 
 ### 3.4 Web 静态/单测
 
-`cmd /c pnpm.cmd test`（Windows Node）exit 0，**88/88** 通过（[log](logs/web-unit-tests.log)），含同步 token/分页/失败回退、Files/Main 安全白名单、sticker 布局安全、群聊布局规则等；与 owner 报告数字一致。
+`cmd /c pnpm.cmd test`（Windows Node）exit 0，**88/88** 通过（log），含同步 token/分页/失败回退、Files/Main 安全白名单、sticker 布局安全、群聊布局规则等；与 owner 报告数字一致。
 
 ### 3.5 数据库/迁移/权限的真实核对
 
@@ -80,22 +80,22 @@
 
 ### 3.6 直接基础设施与独立故障抽查
 
-- **NATS JetStream**（真实协议、项目凭据在内存中，不打印；[direct-infra](logs/direct-infra-checks.json)）：health PING 成功；`SYNCWAVE_COLLABORATION_EVENTS` messages=86,974 / consumers=1，`SYNCWAVE_FILES_REF_EVENTS` messages=33,670 / consumers=1；`SYNCWAVE_REALTIME_DLQ` messages=1，`SYNCWAVE_FILES_REF_DLQ` messages=6。DLQ 保留来自已记录的 poison/故障注入测试，未清理；并非 0。
+- **NATS JetStream**（真实协议、项目凭据在内存中，不打印；direct-infra）：health PING 成功；`SYNCWAVE_COLLABORATION_EVENTS` messages=86,974 / consumers=1，`SYNCWAVE_FILES_REF_EVENTS` messages=33,670 / consumers=1；`SYNCWAVE_REALTIME_DLQ` messages=1，`SYNCWAVE_FILES_REF_DLQ` messages=6。DLQ 保留来自已记录的 poison/故障注入测试，未清理；并非 0。
 - **MinIO**：`/minio/health/live`、`/minio/health/ready`=200；匿名访问根与 `syncwave-files` bucket 均 403（私有）。
-- **Redis**：项目 health ACL 用户 `PING` → `PONG`（[redis-ping](logs/redis-ping.txt)）。
-- **独立 PostgreSQL 停启抽查**：[fault-spotcheck-postgres](logs/fault-spotcheck-postgres.txt) — 项目自有 PostgreSQL 停 20s（17001/17002/17005 ERR；17003/17004 保持 200，符合其无业务库依赖），启动后 0.35s 内 17001–17005 全部 200，outbox pending=0；之后独立 live 探针再次 103/103 通过（[post-fault probe](logs/independent-live-probe-post-fault.json)）。这**不替代** two-round 全矩阵；后者见 §4/§5。
-- **跨项目**：无操作其它项目容器/端口/卷；项目 12 容器与其它项目 11 容器在终态并存的快照见 [final-state](logs/final-state.txt)。
+- **Redis**：项目 health ACL 用户 `PING` → `PONG`（redis-ping）。
+- **独立 PostgreSQL 停启抽查**：fault-spotcheck-postgres — 项目自有 PostgreSQL 停 20s（17001/17002/17005 ERR；17003/17004 保持 200，符合其无业务库依赖），启动后 0.35s 内 17001–17005 全部 200，outbox pending=0；之后独立 live 探针再次 103/103 通过（post-fault probe）。这**不替代** two-round 全矩阵；后者见 §4/§5。
+- **跨项目**：无操作其它项目容器/端口/卷；项目 12 容器与其它项目 11 容器在终态并存的快照见 final-state。
 
 ### 3.7 秘密扫描
 
-- 证据/文档扫描（[secret_scan.mjs](scripts/secret_scan.mjs)，[结果](logs/secret-scan.json)）：1,764 个文本文件；从 11 个本地 env 文件在内存加载 30 个唯一凭据值并逐值检索，**不打印值**。未发现任何 access/refresh token、WS ticket、file grant 形成值，未发现 DB/Redis/NATS 密码、service token、sync/grant 密钥、MinIO/S3 secret key、带真实密码的 DSN；12 条 DSN 形状命中全部为文档中的占位示例（`likely_placeholder=true`）。
+- 证据/文档扫描（secret_scan.mjs，结果）：1,764 个文本文件；从 11 个本地 env 文件在内存加载 30 个唯一凭据值并逐值检索，**不打印值**。未发现任何 access/refresh token、WS ticket、file grant 形成值，未发现 DB/Redis/NATS 密码、service token、sync/grant 密钥、MinIO/S3 secret key、带真实密码的 DSN；12 条 DSN 形状命中全部为文档中的占位示例（`likely_placeholder=true`）。
 - 但发现 **18 处 S3 access-key 标识符**（`FILES_S3_ACCESS_KEY` / `FILES_TEST_S3_ACCESS_KEY` 的取值，同时被用作服务用户名和测试 bucket 名称）出现在 `im-files/files` 的部分证据日志/脚本/REPORT 与一个设计草案（`files-design.md`）中；**未发现对应的 secret key**。它属于凭据标识符层面的证据卫生问题，不是当前授权访问的充分条件，建议 Lead 决定是否脱敏（§5.2）。
-- 项目容器日志扫描（[scan_live_logs.py](scripts/scan_live_logs.py)，[结果](logs/live-log-secret-scan.json)）：12 个容器各最多 20,000 行，未命中任何 env 凭据精确值、token/grant/DSN 形状值。
+- 项目容器日志扫描（scan_live_logs.py，结果）：12 个容器各最多 20,000 行，未命中任何 env 凭据精确值、token/grant/DSN 形状值。
 - 未发现报告隐藏失败/限制；相反，owner/verification 报告保留了大量失败尝试（见 §4）。
 
 ### 3.8 复用证据的原始数据审计
 
-独立写审计脚本 [audit_evidence.mjs](scripts/audit_evidence.mjs) 读取最终窗口/Phase 2 原始 JSON 与 exit 文件（[结果](logs/evidence-audit.json)），核对报告数字：
+独立写审计脚本 audit_evidence.mjs 读取最终窗口/Phase 2 原始 JSON 与 exit 文件（结果），核对报告数字：
 
 - 类 A：4 场景 × 3 档 × 1000 = 12,000/12,000 有效，`failures=[]`，exit 0；P99@10 = send 16.455 / invite 21.633 / rooms.list 15.216 / pin 10.194ms。
 - 类 B：9,000/9,000 有效、0 HTTP 失败，exit 1；失败清单精确为 send@5 53.874ms、send@10 76.261ms、invite@10 92.480ms（均 >50ms 核心目标；<100ms 硬门槛满足）；rooms.list@10 12.805ms。
@@ -110,7 +110,7 @@
 
 | 复用证据 | 内容 | 绑定依据 | 本轮边界 |
 |---|---|---|---|
-| [final-freeze REPORT](../../final-freeze/20261217-01/REPORT.md) 与 [env-capture](logs/env-capture.txt) / [final-state](logs/final-state.txt) | 最终 Rust 冻结、重启、exe hash | 本轮独立读到相同 `/proc/1/exe` 与 target 哈希；冻结后无 Rust 源文件变更 | 本轮未重建、未重启 app 容器 |
+| [final-freeze REPORT](../../final-freeze/20261217-01/REPORT.md) 与 env-capture / final-state | 最终 Rust 冻结、重启、exe hash | 本轮独立读到相同 `/proc/1/exe` 与 target 哈希；冻结后无 Rust 源文件变更 | 本轮未重建、未重启 app 容器 |
 | [g2/collaboration](../../g2/collaboration/REPORT.md)、[followup](../../g2/collaboration/followup-20261216/REPORT.md)、[g2 realtime](../../g2/realtime/20261216-apply/REPORT.md) | 0003/0004、联系人/群、17 接口覆盖与负向 8/8、outbox/Router/WS 证据 | 迁移 checksum 对当前 SQL 匹配；v4 后最终回归另有 owner 证据；本轮独立重跑核心 API/WS | 老 0003 证据中的 v3 数字不用于 v4 性能结论；不重跑全部 owner fixture |
 | [g2 web](../../g2/web/20261217-apply/REPORT.md)、[pin web](../../pin/web/20261217-apply/REPORT.md)、[im-files web](../../im-files/web/20261217-apply/REPORT.md)、[im-stickers web](../../im-stickers/web/20261217-apply/REPORT.md)、[group-layout](../../group-chat-layout/20261217-apply/REPORT.md) | Web/Electron 功能与回归；最终布局包全量回归；500 成员 E2E | 最终包 hash 与本轮一致；布局源码 manifest 当前 0 失配；本轮独立跑了 6 组真实 Electron E2E；500 成员群在活库中独立查到 500 active，并查看截图/日志 | 未独立重跑 owners 全部 Electron 用例（尤其 23/23、500 成员 11 分钟 UI、全量无障碍专项）；这些作为复用证据 |
 | [pin backend](../../pin/20261217-apply/REPORT.md)、[im-files files](../../im-files/files/REPORT.md)、[im-files collaboration](../../im-files/collaboration/20261217-apply/REPORT.md)、[im-files realtime cutover](../../im-files/realtime/20261217-cutover/REPORT.md)、[im-stickers collaboration](../../im-stickers/collaboration/20261217-apply/REPORT.md)、[im-stickers files](../../im-stickers/files/REPORT.md) | 迁移、真实 PG/MinIO/NATS/worker、31/31 favorite E2E、28/28/31/31 Files 回归等 | 迁移 SQL checksum 匹配；最终 Rust exe 与迁移版本 7/1 及 Files user aggregate 状态的活库一致；本轮独立验证了主要生命周期与回读 | 未逐一重跑 owner 的 31/31 等脚本；不将 owner 自测声称为本轮独立执行 |
@@ -188,11 +188,11 @@
 
 ## 8. 证据与清单索引
 
-- 本报告：[REPORT.md](REPORT.md)；命令/退出码/关键输出：[commands-executed.txt](commands-executed.txt)
-- 最终工作树清单：[source-manifest.sha256](source-manifest.sha256)（SHA-256 `0244ddf9447141d0d28305c22b41f9dd82c65daf008e99352e35bc26e6482fd4`）、[source-manifest-meta.json](source-manifest-meta.json)；本目录完整性清单：[acceptance-files.sha256](acceptance-files.sha256)
-- 环境/终态：[env-capture.txt](logs/env-capture.txt)、[final-state.txt](logs/final-state.txt)、[migration-checksum-binding.txt](logs/migration-checksum-binding.txt)
-- 独立运行：[independent-live-probe-rerun.json](logs/independent-live-probe-rerun.json)、[independent-live-probe-post-fault.json](logs/independent-live-probe-post-fault.json)、[worst-page-probe-rerun.json](logs/worst-page-probe-rerun.json)、[electron E2E logs](logs/)、[web-unit-tests.log](logs/web-unit-tests.log)、[db-checks](logs/db-collaboration.txt)、[fault-spotcheck-postgres](logs/fault-spotcheck-postgres.txt)、[direct-infra-checks](logs/direct-infra-checks.json)、[redis-ping](logs/redis-ping.txt)
-- 审计：[evidence-audit.json](logs/evidence-audit.json)、[secret-scan.json](logs/secret-scan.json)、[live-log-secret-scan.json](logs/live-log-secret-scan.json)
+- 本报告：[REPORT.md](REPORT.md)；命令/退出码/关键输出：commands-executed.txt
+- 最终工作树清单：source-manifest.sha256（SHA-256 `0244ddf9447141d0d28305c22b41f9dd82c65daf008e99352e35bc26e6482fd4`）、source-manifest-meta.json；本目录完整性清单：acceptance-files.sha256
+- 环境/终态：env-capture.txt、final-state.txt、migration-checksum-binding.txt
+- 独立运行：independent-live-probe-rerun.json、independent-live-probe-post-fault.json、worst-page-probe-rerun.json、[electron E2E logs](logs/)、web-unit-tests.log、db-checks、fault-spotcheck-postgres、direct-infra-checks、redis-ping
+- 审计：evidence-audit.json、secret-scan.json、live-log-secret-scan.json
 - 脚本：[scripts](scripts/)（manifest、DB SQL、live probe、WS 复查、v4 最坏页复用探针调用、fault 抽查、证据审计、秘密扫描、source manifest 等）
 - 复用证据入口：[final-window](../../verification/20261217-final-window/REPORT.md)、[phase2](../../verification/phase2-20261217/PHASE2-REPORT.md)、[gap audit](../../verification/20261217-gap-audit/GAP-MATRIX.md)、[final freeze](../../final-freeze/20261217-01/REPORT.md)、[G2](../../g2/collaboration/REPORT.md)、[pin](../../pin/20261217-apply/REPORT.md)、[Files](../../im-files/files/REPORT.md)、[Stickers](../../im-stickers/collaboration/20261217-apply/REPORT.md)、[群聊布局](../../group-chat-layout/20261217-apply/REPORT.md)、[no-FK](../../no-foreign-keys/20261216-apply/REPORT.md)
 

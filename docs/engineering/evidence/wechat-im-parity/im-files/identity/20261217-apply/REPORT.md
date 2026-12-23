@@ -40,18 +40,18 @@
 
 | 项 | 命令 | 退出码 | 结果 | 原始日志 |
 | --- | --- | --- | --- | --- |
-| 格式检查 | `cargo fmt -p syncwave-identity -- --check` | 0 | 通过 | [logs/cargo-fmt-check.log](logs/cargo-fmt-check.log) |
-| Clippy | `cargo clippy -p syncwave-identity --all-targets --features integration --locked -- -D warnings` | 0 | 通过（无 warning） | [logs/cargo-clippy-identity.log](logs/cargo-clippy-identity.log) |
-| Identity 单测 | `cargo test -p syncwave-identity --lib --locked` | 0 | 12 passed / 0 failed | [logs/cargo-test-identity-unit.log](logs/cargo-test-identity-unit.log) |
-| Identity 全部真实集成/契约 | `cargo test -p syncwave-identity --features integration --tests --locked -- --test-threads=1`（真实 PG/Redis，含 Files token 共享 env） | 0 | 12 unit + 8 auth + 1 migration + 1 schema = 22 passed / 0 failed / 0 ignored；新增 Files caller 用例通过；既有认证/多设备/refresh/撤销/票据/内部 caller 回归全部通过 | [logs/cargo-test-identity-integration.log](logs/cargo-test-identity-integration.log) |
-| auth_integration 单独复跑 | `cargo test -p syncwave-identity --features integration --test auth_integration --locked -- --test-threads=1` | 0 | 8 passed / 0 failed | [logs/cargo-test-identity-auth-integration.log](logs/cargo-test-identity-auth-integration.log) |
-| 真实二进制构建 | `cargo build -p syncwave-identity --bin identity-server --locked` | 0 | 通过 | [logs/cargo-build-identity-server.log](logs/cargo-build-identity-server.log) |
-| 启动安全失败：缺 Files token | 真实 `identity-server`，env 过滤掉 `SYNCWAVE_IDENTITY_SERVICE_FILES_TOKEN` | 1 | 绑定前退出，输出 `identity: config_missing_service_token`，无 `http_started`，秘密未出现在日志 | [logs/startup-missing-files-token.log](logs/startup-missing-files-token.log) |
-| 启动安全失败：重复 token | 真实 `identity-server`，Files token 设成 collaboration token 值（值未记录） | 1 | 绑定前退出，输出 `identity: config_duplicate_service_tokens`，无 `http_started`，秘密未泄漏 | [logs/startup-duplicate-files-token.log](logs/startup-duplicate-files-token.log) |
-| 启动安全失败：非法 token | 真实 `identity-server`，Files token 设为 `short` | 1 | 绑定前退出，输出 `identity: config_invalid_service_token`，无 `http_started`，秘密未泄漏 | [logs/startup-invalid-files-token.log](logs/startup-invalid-files-token.log) |
-| 最终状态/秘密扫描 | `scripts/collect_final_state.sh` | 0 | revision/branch、源文件 SHA-256、9 个项目容器 Up、live identity health ok；扫描 30 个本地 env 秘密值在证据目录 `leaked_files=0`（UTF-8 转换后重扫） | [logs/final-state.log](logs/final-state.log) |
-| **Live Files-caller 验证**（lead 重建后） | `python3 scripts/validate_live_files_caller.py`（真实 live `17001` HTTP + 清理用真实 PG） | 0 | **23/23 checks true**：Files `sessions/verify` 200；Files ws-tickets/users-batch/sessions-status 403；Files token 外部用户 GET/PATCH 401；invalid user token 401；篡改 Files token 401；collaboration/realtime `sessions/verify` 200；realtime users/batch、collaboration session-status 仍 403；Files 不消费真实 ws ticket（Realtime 随后消费 200）；logout 后 Files 验证 401；测试用户清理成功 | [logs/live-files-caller-validation.log](logs/live-files-caller-validation.log) |
-| 重建后状态/清理核查 | `scripts/collect_post_recreate_state.sh` | 0 | live 容器 started 06:32:26Z、env keys 含 `SYNCWAVE_IDENTITY_SERVICE_FILES_TOKEN`、日志含 `http_started`、health ok；`livefiles%` 残留用户=0 | [logs/post-recreate-state.log](logs/post-recreate-state.log) |
+| 格式检查 | `cargo fmt -p syncwave-identity -- --check` | 0 | 通过 | logs/cargo-fmt-check.log |
+| Clippy | `cargo clippy -p syncwave-identity --all-targets --features integration --locked -- -D warnings` | 0 | 通过（无 warning） | logs/cargo-clippy-identity.log |
+| Identity 单测 | `cargo test -p syncwave-identity --lib --locked` | 0 | 12 passed / 0 failed | logs/cargo-test-identity-unit.log |
+| Identity 全部真实集成/契约 | `cargo test -p syncwave-identity --features integration --tests --locked -- --test-threads=1`（真实 PG/Redis，含 Files token 共享 env） | 0 | 12 unit + 8 auth + 1 migration + 1 schema = 22 passed / 0 failed / 0 ignored；新增 Files caller 用例通过；既有认证/多设备/refresh/撤销/票据/内部 caller 回归全部通过 | logs/cargo-test-identity-integration.log |
+| auth_integration 单独复跑 | `cargo test -p syncwave-identity --features integration --test auth_integration --locked -- --test-threads=1` | 0 | 8 passed / 0 failed | logs/cargo-test-identity-auth-integration.log |
+| 真实二进制构建 | `cargo build -p syncwave-identity --bin identity-server --locked` | 0 | 通过 | logs/cargo-build-identity-server.log |
+| 启动安全失败：缺 Files token | 真实 `identity-server`，env 过滤掉 `SYNCWAVE_IDENTITY_SERVICE_FILES_TOKEN` | 1 | 绑定前退出，输出 `identity: config_missing_service_token`，无 `http_started`，秘密未出现在日志 | logs/startup-missing-files-token.log |
+| 启动安全失败：重复 token | 真实 `identity-server`，Files token 设成 collaboration token 值（值未记录） | 1 | 绑定前退出，输出 `identity: config_duplicate_service_tokens`，无 `http_started`，秘密未泄漏 | logs/startup-duplicate-files-token.log |
+| 启动安全失败：非法 token | 真实 `identity-server`，Files token 设为 `short` | 1 | 绑定前退出，输出 `identity: config_invalid_service_token`，无 `http_started`，秘密未泄漏 | logs/startup-invalid-files-token.log |
+| 最终状态/秘密扫描 | `scripts/collect_final_state.sh` | 0 | revision/branch、源文件 SHA-256、9 个项目容器 Up、live identity health ok；扫描 30 个本地 env 秘密值在证据目录 `leaked_files=0`（UTF-8 转换后重扫） | logs/final-state.log |
+| **Live Files-caller 验证**（lead 重建后） | `python3 scripts/validate_live_files_caller.py`（真实 live `17001` HTTP + 清理用真实 PG） | 0 | **23/23 checks true**：Files `sessions/verify` 200；Files ws-tickets/users-batch/sessions-status 403；Files token 外部用户 GET/PATCH 401；invalid user token 401；篡改 Files token 401；collaboration/realtime `sessions/verify` 200；realtime users/batch、collaboration session-status 仍 403；Files 不消费真实 ws ticket（Realtime 随后消费 200）；logout 后 Files 验证 401；测试用户清理成功 | logs/live-files-caller-validation.log |
+| 重建后状态/清理核查 | `scripts/collect_post_recreate_state.sh` | 0 | live 容器 started 06:32:26Z、env keys 含 `SYNCWAVE_IDENTITY_SERVICE_FILES_TOKEN`、日志含 `http_started`、health ok；`livefiles%` 残留用户=0 | logs/post-recreate-state.log |
 
 说明：
 - 首次进程内测试用临时生成的独立 Files token（`logs/attempt1-temp-token-*`）已通过；随后使用 lead 写入共享 `identity.local.env` 的 Files token 重跑，结果见上表最终日志。
@@ -67,8 +67,8 @@
 - `scripts/run_identity_integration.sh`：读取共享 `identity.local.env` 的 Files token（值不打印，校验三者互异），在项目网络内用真实 PG/Redis 跑集成/契约测试。
 - `scripts/run_startup_checks.sh`：用真实 `identity-server` 验证缺失/重复/非法 Files token 均绑定前安全失败、日志不泄漏秘密。
 - `scripts/collect_final_state.sh`：最终 revision/环境/健康/秘密扫描。
-- `scripts/probe_live_identity_env.sh`：只读检查 live Identity 容器 env key 与挂载；输出见 [logs/live-identity-env-keys.log](logs/live-identity-env-keys.log)。
-- `scripts/probe_identity_app_config.sh`：只读检查 live Identity 容器网络/端口/挂载/cmd；输出见 [logs/live-identity-container-config.log](logs/live-identity-container-config.log)。
+- `scripts/probe_live_identity_env.sh`：只读检查 live Identity 容器 env key 与挂载；输出见 logs/live-identity-env-keys.log。
+- `scripts/probe_identity_app_config.sh`：只读检查 live Identity 容器网络/端口/挂载/cmd；输出见 logs/live-identity-container-config.log。
 - `scripts/recreate_identity_app.sh`：重建窗口脚本（默认 `--plan` 只读；`--apply` 才执行）。先以临时容器名 `syncwave-s1-identity-files-preflight` + 主机端口 17101 验证新二进制与更新 env 的健康，再停/删旧 `syncwave-s1-identity-app` 并以相同网络/端口/卷/env-file 启动，轮询 `/health/ready`；preflight 失败不会动旧容器。**尚未执行 `--apply`，等待 lead 窗口。**
 - `scripts/validate_live_files_caller.py`：重建后的 live Files-caller 正负向验证（真实 HTTP，含 Files allowlist/外部用户接口/其他 caller 回归/logout 撤销/真实 WS ticket 不被 Files 消费/测试用户清理；不打印 token）。**已执行，23/23 通过**（`logs/live-files-caller-validation.log`）。
 - `scripts/check_validation_prereqs.sh`：验证脚本语法检查与清理 psql 通道只读探测（`SELECT 1`）。

@@ -5,8 +5,10 @@
 - 范围：`p1-project-skeleton` 的 S0/S1 技术地基与 Electron Windows 桌面公共壳；不含 S2–S7 业务、生产部署/HA/容量、正式签名/安装器/自动更新。
 - 被测分支/基线：`refactor`，HEAD `ea69b4ca33b511c0aa18c829a06063b0d0d14c7a`。被测版本是当前工作区未跟踪文件 + 证据目录 `file-manifest.sha256`（102 项，含源码、配置、锁文件和最终打包产物），不是仅 HEAD。
 - **S1 结论：`passed`（通过）。**
-- 首轮 `independent-acceptance.md` 的 B1–B5 均已独立复核关闭；未发现必需 `failed` 或 `blocked`。本报告不继承首轮结论，只以本轮原始证据、哈希复算、只读命令和代码检查为依据。
+- 首轮 首轮独立验收记录 的 B1–B5 均已独立复核关闭；未发现必需 `failed` 或 `blocked`。本报告不继承首轮结论，只以本轮原始证据、哈希复算、只读命令和代码检查为依据。
 - 本报告只写验收结论；除本文件外未修改源码、规格、任务、测试、配置或既有证据，未停止任何服务/容器，未提交/推送/归档/切换分支。
+
+首轮独立验收原文保存在本地证据备份。
 
 ## 1. 必然失败/阻塞
 
@@ -55,7 +57,7 @@
 1. **原始构建/pack 日志**：`web-build-final.txt`、`web-pack-dir-final.txt`、`web-pack-win-final.txt` 均存在，输出包含真实命令头、Vite 产物名、electron-builder 输出和最终签名跳过说明；当前 `dist/assets/index-B-avZJ6F.js`、`index-CskWAK38.css` 与日志产物一致。原始日志本身未显式写 `exit_code=0`，退出 0 来自 `REPORT.md:74` 声明及成功产物，属于非阻塞记录形式问题。
 2. **保留的负向 fixture**：`syncwave-web/tests/fixtures/negative-baseline.test.mjs` 在仓库中，引用真实 `electron/main.ts` 的错误 CSP hash 断言；本报告独立执行 `node --test tests/fixtures/negative-baseline.test.mjs` 得到退出 1（预期失败），证明规则可真实失败且未被正常测试 glob 吞并。
 3. **idle 截图**：`screenshots/desktop-960-idle.png`、`desktop-1280-idle.png`、`desktop-1440-idle.png` 均显示三张卡片“未检查”，已修复首轮 `desktop-1280-idle`/`desktop-1440-idle` 被后续状态覆盖的问题；当前 E2E 代码在状态变更前依次抓取三尺寸 idle（`tests/electron.e2e.mjs:67-73`）。
-4. **Requirement/Scenario 映射**：`REPORT.md:97-109` 已补 9 行覆盖表，包含构建、健康、依赖故障、配置/隔离、生命周期、Electron 状态/可访问性/权限/打包等 Requirements/Scenarios；本报告第 5 节给出独立重排的映射。表中“阶段范围/独立证据”行仍引用首轮 `independent-acceptance.md`，建议后续归档时改为引用本 v2 报告；不构成阻塞。
+4. **Requirement/Scenario 映射**：`REPORT.md:97-109` 已补 9 行覆盖表，包含构建、健康、依赖故障、配置/隔离、生命周期、Electron 状态/可访问性/权限/打包等 Requirements/Scenarios；本报告第 5 节给出独立重排的映射。表中“阶段范围/独立证据”行仍引用首轮 首轮独立验收记录，建议后续归档时改为引用本 v2 报告；不构成阻塞。
 5. **README 解析器严格合同**：`syncwave-rust/README.md:43` 与 `syncwave-web/README.md:36` 已统一为“S1 严格校验依赖字段集合与 required 布尔值，不把未知 extra 字段或空 checks 当作正常”；`electron/health-policy.mjs:32-60` 的实现与文档一致，无首轮所指的前向兼容冲突。
 6. **过期 source-manifest 退役**：证据目录已无 `source-manifest.json`，旧副本改名为 `source-manifest.obsolete-2120.json`；`REPORT.md:87,95` 明确说明其不再作为最终绑定。仍有一个同哈希旧副本留在 `syncwave-web/test-results/source-manifest.json`（自测输出目录），未被最终证据或 manifest 引用；属非阻塞卫生项。
 7. **file-manifest 编码与最终哈希**：`file-manifest.sha256:94` 使用真实中文文件名 `syncwave-web/release/win-unpacked/同频.exe`；本报告逐项解析并复算 102 项，`ok=102, bad=0, missing=0`。

@@ -8,11 +8,11 @@
 
 - Windows `10.0.26300.0`，Node `v24.24.0`，pnpm `10.10.0`，Electron `45.7.0`，TypeScript `tsc --noEmit`。
 - 最终应用从 `syncwave-web` 构建并打包到临时普通 ACL 路径：`%TEMP%\syncwave-im-files-web-e2e`；不使用 `--no-sandbox`，不关闭 Electron 安全选项。
-- 最终包哈希（详见 [environment.txt](logs/environment.txt)）：
+- 最终包哈希（详见 environment.txt）：
   - `同频.exe` SHA256：`E4BAD8195BAAE13CDBDA49ED4021511B35E59872A0CC82B88BAA14708582491B`
   - `resources/app.asar` SHA256：`E88C2ECE5FCAEF1D954A9C1A66F6E111A4A4E31421D9B7379672050B979AA7E4`
-- 最终源码哈希清单：[file-manifest-sha256.txt](file-manifest-sha256.txt)（55 个关键合同、源码、测试文件）。
-- 最终构建/打包日志：[logs/build-pack.log](logs/build-pack.log)。
+- 最终源码哈希清单：file-manifest-sha256.txt（55 个关键合同、源码、测试文件）。
+- 最终构建/打包日志：logs/build-pack.log。
 
 ### 实时服务观察窗口（2026-12-17 15:50 本地，打包后）
 
@@ -24,7 +24,7 @@
 | 17004 | Realtime B | 200 | 同上 |
 | 17005 | Files | 200 | live Files/worker |
 
-原始响应见 [logs/live-services.txt](logs/live-services.txt)。Realtime 的 v3 cutover 由 lead/impl-realtime-files 执行，证据见 [im-files/realtime/20261217-cutover/REPORT.md](../../realtime/20261217-cutover/REPORT.md)。
+原始响应见 logs/live-services.txt。Realtime 的 v3 cutover 由 lead/impl-realtime-files 执行，证据见 [im-files/realtime/20261217-cutover/REPORT.md](../../realtime/20261217-cutover/REPORT.md)。
 
 ## 2. 本轮交付摘要
 
@@ -58,19 +58,19 @@ Renderer：
 
 ## 3. 最终执行与结果
 
-所有命令均由本人在最终打包之后执行；原始退出码与日志如下（命令列表见 [commands-executed.txt](commands-executed.txt)）：
+所有命令均由本人在最终打包之后执行；原始退出码与日志如下（命令列表见 commands-executed.txt）：
 
 | 命令 | 退出码 | 结果 | 日志 |
 |---|---:|---|---|
-| `pnpm.cmd typecheck` | 0 | 通过 | [logs/typecheck.log](logs/typecheck.log) |
-| `pnpm.cmd lint` | 0 | 通过（0 warnings） | [logs/lint.log](logs/lint.log) |
-| `pnpm.cmd test` | 0 | **82/82** 单元测试通过 | [logs/unit-tests.log](logs/unit-tests.log) |
-| `node --test tests/files-runtime.e2e.mjs` | 0 | **1/1** 真实 Main FilesRuntime 集成通过 | [logs/files-runtime-integration.log](logs/files-runtime-integration.log) |
-| `node --test tests/realtime-v3.e2e.mjs` | 0 | **1/1** 打包 Electron WS v3 正反例通过 | [logs/realtime-v3-fixture.log](logs/realtime-v3-fixture.log) |
-| `node --test tests/electron.e2e.mjs` | 0 | **2/2** 打包 Electron 安全/Preload/窗口 fixture 通过 | [logs/electron-fixture.log](logs/electron-fixture.log) |
-| `node --test tests/chat.e2e.mjs` | 0 | **1/1** 真实 v3 Realtime 下聊天界面 smoke 通过 | [logs/chat-smoke-v3.log](logs/chat-smoke-v3.log) |
-| `node --test tests/chat-stale-state.e2e.mjs` | 0 | **1/1** 经 v3 测试代理的真实聊天 smoke 通过 | [logs/chat-stale-state-proxy-v3.log](logs/chat-stale-state-proxy-v3.log) |
-| `node --test --test-concurrency=1 tests/chat-files.e2e.mjs tests/chat-files-faults.e2e.mjs` | 0 | **2/2** 打包 Electron Files UI E2E 通过（30.1s） | [logs/files-electron-e2e.log](logs/files-electron-e2e.log) |
+| `pnpm.cmd typecheck` | 0 | 通过 | logs/typecheck.log |
+| `pnpm.cmd lint` | 0 | 通过（0 warnings） | logs/lint.log |
+| `pnpm.cmd test` | 0 | **82/82** 单元测试通过 | logs/unit-tests.log |
+| `node --test tests/files-runtime.e2e.mjs` | 0 | **1/1** 真实 Main FilesRuntime 集成通过 | logs/files-runtime-integration.log |
+| `node --test tests/realtime-v3.e2e.mjs` | 0 | **1/1** 打包 Electron WS v3 正反例通过 | logs/realtime-v3-fixture.log |
+| `node --test tests/electron.e2e.mjs` | 0 | **2/2** 打包 Electron 安全/Preload/窗口 fixture 通过 | logs/electron-fixture.log |
+| `node --test tests/chat.e2e.mjs` | 0 | **1/1** 真实 v3 Realtime 下聊天界面 smoke 通过 | logs/chat-smoke-v3.log |
+| `node --test tests/chat-stale-state.e2e.mjs` | 0 | **1/1** 经 v3 测试代理的真实聊天 smoke 通过 | logs/chat-stale-state-proxy-v3.log |
+| `node --test --test-concurrency=1 tests/chat-files.e2e.mjs tests/chat-files-faults.e2e.mjs` | 0 | **2/2** 打包 Electron Files UI E2E 通过（30.1s） | logs/files-electron-e2e.log |
 
 说明：`tests/files-runtime.e2e.mjs`、`tests/chat.e2e.mjs`、`tests/chat-stale-state.e2e.mjs` 使用 live Identity/Collaboration/Files 或 live v3 Realtime；测试创建了临时用户、群、文件与消息。Fault E2E 使用本地 loopback 的测试侧 Files 故障注入代理做取消/503/重试控制，成功重试和正常路径的字节都转发到真实 Files 17005；生产代码没有故障代理开关。测试侧只替换 Main 的 `dialog` API；生产应用仍使用系统原生对话框，没有测试环境变量绕过。
 
@@ -111,7 +111,7 @@ Renderer：
 
 ## 6. 边界与证据实拍
 
-- 最终截图：[screenshots/files-room.png](screenshots/files-room.png)（图片/文件/表情消息与附件界面）、[files-group-avatar.png](screenshots/files-group-avatar.png)（群头像设置/冲突恢复后）、[files-member.png](screenshots/files-member.png)（普通成员只读）、[files-faults.png](screenshots/files-faults.png)（故障重试后）。
+- 最终截图：screenshots/files-room.png（图片/文件/表情消息与附件界面）、files-group-avatar.png（群头像设置/冲突恢复后）、files-member.png（普通成员只读）、files-faults.png（故障重试后）。
 - 测试仅在打包 Electron 的测试进程内替换了 `dialog.showOpenDialog/showSaveDialog` 以返回临时路径；生产 Main/Preload 代码不包含路径、环境变量或故障开关，测试也未关闭 sandbox/CSP。用例中保存文件为临时目录普通文件，随后按字节比对。
 - 真实升级窗口：Gateway A/B + Router 由 lead/impl-realtime-files 协调切到 v3；Web 只消费 17003/17004，不重启共享服务。Files 所有者曾在窗口内短重启 Files 容器，之后保持健康；Web 未重启任何容器。
 - Live API 观察：本轮没有发现阻塞性的 API gap；`POST /v1/rooms/{id}/messages` 返回既有 `PersistedAck`（`message_id`），不是完整 MessageView，客户端沿用既有 pending/ACK 路径。

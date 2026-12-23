@@ -3,7 +3,7 @@
 Execution status: this plan was executed after lead's Phase 2 all-clear. See
 the execution addendum at the end for actual outcomes. The existing layout
 results remain bound to the package recorded in
-[logs/environment.txt](logs/environment.txt). No Electron/live API command was
+logs/environment.txt. No Electron/live API command was
 started while preparing this plan before the all-clear.
 
 ## 1. Pin trigger fix (expected 3/3)
@@ -11,7 +11,7 @@ started while preparing this plan before the all-clear.
 Applied test-only change: `tests/chat-pin.e2e.mjs` measures the pin trigger
 before opening its modal DropdownMenu (the trigger is intentionally
 `aria-hidden` while the modal menu is open). See
-[logs/pin-root-cause.txt](logs/pin-root-cause.txt).
+logs/pin-root-cause.txt.
 
 After all-clear, on the final layout package:
 

@@ -55,18 +55,18 @@ Collaboration 同式加载 `collaboration.local.env` 与 `collaboration.migrate.
 
 | 验证 | 命令/方式 | 结果 | 证据 |
 | --- | --- | --- | --- |
-| 既有库 Identity 迁移 | `cargo test -p syncwave-identity --features integration --test migration_contract`（真实 PostgreSQL migrator 角色） | 1/1 通过；2 条迁移；FK=0；孤儿=0 | [rust-identity-integration.log](rust-identity-integration.log) |
-| 既有库 Collaboration 迁移 | 对应 `syncwave-collaboration` migration_contract | 1/1 通过；2 条迁移；FK=0；孤儿=0 | [rust-collaboration-integration.log](rust-collaboration-integration.log) |
-| Fresh Identity 临时库 | migration_contract + 临时库/migrator 授权 | 1/1 通过；随后删除临时库 | [fresh-identity-migration-contract.log](fresh-identity-migration-contract.log) |
-| Fresh Collaboration 临时库 | migration_contract + 临时库/migrator 授权 | 1/1 通过；随后删除临时库 | [fresh-collaboration-migration-contract.log](fresh-collaboration-migration-contract.log) |
-| Identity 全部真实集成/契约 | `cargo test -p syncwave-identity --features integration --tests --locked -- --test-threads=1` | 11 + 7 + 1 + 1 = 20 passed，0 failed | [rust-identity-integration.log](rust-identity-integration.log) |
-| Collaboration 全部真实集成/契约 | 对应 `syncwave-collaboration` 命令 | 10 + 1 + 1 + 7 + 1 = 20 passed，0 failed | [rust-collaboration-integration.log](rust-collaboration-integration.log) |
-| Workspace 单元/契约 | `cargo test --workspace --locked` | 55 passed，0 failed | [rust-workspace.log](rust-workspace.log) |
-| fmt / clippy | `cargo fmt --all -- --check`；`cargo clippy --workspace --all-targets --features integration --locked -- -D warnings` | 均 exit 0 | [rust-fmt.log](rust-fmt.log)、[rust-clippy.log](rust-clippy.log) |
-| Collaboration 真实 HTTP budget | `node --env-file=collaboration.local.env tests/fixture/collaboration_budget.mjs` | exit 0，1/5/10 档 member add/mute/remove 各 100 成功 | [collaboration-budget.log](collaboration-budget.log) |
-| Sync/after-change/recall budget | `node tests/fixture/sync_budget.mjs` | exit 0；680 请求，total_errors=0 | [sync-budget.log](sync-budget.log) |
+| 既有库 Identity 迁移 | `cargo test -p syncwave-identity --features integration --test migration_contract`（真实 PostgreSQL migrator 角色） | 1/1 通过；2 条迁移；FK=0；孤儿=0 | rust-identity-integration.log |
+| 既有库 Collaboration 迁移 | 对应 `syncwave-collaboration` migration_contract | 1/1 通过；2 条迁移；FK=0；孤儿=0 | rust-collaboration-integration.log |
+| Fresh Identity 临时库 | migration_contract + 临时库/migrator 授权 | 1/1 通过；随后删除临时库 | fresh-identity-migration-contract.log |
+| Fresh Collaboration 临时库 | migration_contract + 临时库/migrator 授权 | 1/1 通过；随后删除临时库 | fresh-collaboration-migration-contract.log |
+| Identity 全部真实集成/契约 | `cargo test -p syncwave-identity --features integration --tests --locked -- --test-threads=1` | 11 + 7 + 1 + 1 = 20 passed，0 failed | rust-identity-integration.log |
+| Collaboration 全部真实集成/契约 | 对应 `syncwave-collaboration` 命令 | 10 + 1 + 1 + 7 + 1 = 20 passed，0 failed | rust-collaboration-integration.log |
+| Workspace 单元/契约 | `cargo test --workspace --locked` | 55 passed，0 failed | rust-workspace.log |
+| fmt / clippy | `cargo fmt --all -- --check`；`cargo clippy --workspace --all-targets --features integration --locked -- -D warnings` | 均 exit 0 | rust-fmt.log、rust-clippy.log |
+| Collaboration 真实 HTTP budget | `node --env-file=collaboration.local.env tests/fixture/collaboration_budget.mjs` | exit 0，1/5/10 档 member add/mute/remove 各 100 成功 | collaboration-budget.log |
+| Sync/after-change/recall budget | `node tests/fixture/sync_budget.mjs` | exit 0；680 请求，total_errors=0 | sync-budget.log |
 | 运行中服务健康 | `GET /health/ready`（17001–17004） | 4 个均 200 | 见本节命令记录/执行日志 |
-| 迁移后 schema/完整性 | 真实 pg_constraint/pg_indexes/孤儿查询 | 当前 FK=0；无索引 diff；仅预期外键约束被删；孤儿全部 0；migration version 2 | [schema-diffs.txt](schema-diffs.txt)、[identity-foreign-keys.txt](identity-foreign-keys.txt)、[collaboration-foreign-keys.txt](collaboration-foreign-keys.txt)、`*-orphan-checks.txt`、`*-row-counts.txt` |
+| 迁移后 schema/完整性 | 真实 pg_constraint/pg_indexes/孤儿查询 | 当前 FK=0；无索引 diff；仅预期外键约束被删；孤儿全部 0；migration version 2 | schema-diffs.txt、identity-foreign-keys.txt、collaboration-foreign-keys.txt、`*-orphan-checks.txt`、`*-row-counts.txt` |
 
 边界：`collaboration-budget.log` 的成员变更档位是在迁移后对运行中服务执行；`sync-budget.log` 的 recall@10 p99 约 51.5ms 属于既有 P1 基线，低于本计划 JSON 硬门槛 <100ms、高于核心目标 50ms；本变更不借此调整任何性能门槛。迁移后行数快照包含集成/budget 测试新增的测试数据，不能与迁移前行数直接作等量比较；迁移 SQL 是纯 DDL（无 DML），索引与其余约束 diff 为证明依据。运行时源代码未变，未重建/重启服务容器；迁移由真实 SQLx migrator 测试执行，随后真实 HTTP 路径与健康检查通过。
 

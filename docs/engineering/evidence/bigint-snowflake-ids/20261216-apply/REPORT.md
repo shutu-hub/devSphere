@@ -32,11 +32,11 @@
 
 ## 4. 干净基线重建（按用户授权的无备份/不兼容操作）
 
-1. 记录旧 UUID 基线：Identity 7 个 `uuid` 列、Collaboration 18 个 `uuid` 列；见 [pre-reset-uuid-baseline.txt](pre-reset-uuid-baseline.txt)。
+1. 记录旧 UUID 基线：Identity 7 个 `uuid` 列、Collaboration 18 个 `uuid` 列；见 pre-reset-uuid-baseline.txt。
 2. 停止本项目 6 个 app 容器；以项目自有 PostgreSQL admin 角色对 `syncwave_identity`、`syncwave_collaboration` 执行 `DROP DATABASE ... WITH (FORCE)`、重建、恢复 runtime/migrator 最小授权；验证 public schema table count=0、授权正确。
 3. 执行显式迁移：
    - `identity-migrate` / `collaboration-migrate` exit 0；
-   - 新库 `_sqlx_migrations` 均 version 1 success，UUID 列 0，`bigint` 列 10/34（含原有非 ID 计数器）；见 [post-reset-schema.txt](post-reset-schema.txt)。
+   - 新库 `_sqlx_migrations` 均 version 1 success，UUID 列 0，`bigint` 列 10/34（含原有非 ID 计数器）；见 post-reset-schema.txt。
 4. Redis：临时停下项目 Redis 容器，在**已核对归属的项目自有卷** `syncwave-s1-20261215_redis_data` 上以无 ACL 临时 Redis 清理（原 ACL 用户无 SCAN/FLUSHALL 权限）；`DBSIZE` 前后均为 0，`FLUSHALL`/`SAVE` 成功；移除临时容器并恢复原 Redis 容器。
 5. NATS：以 setup 凭据真实删除 `SYNCWAVE_COLLABORATION_EVENTS`、`SYNCWAVE_REALTIME_DLQ`，再用 setup example 重建空 stream、Router durable 与 DLQ consumer，exit 0。
 6. 用新二进制重建本项目 6 个 app 容器（名称/端口/项目网络/目标卷保持）：
@@ -53,7 +53,7 @@
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | exit 0 |
 | `cargo test --workspace --locked`（默认 Docker 网络） | exit 0；55 项通过（platform lib 5 + http_contract 3 + rules 6、Identity 11、Collaboration 10、Realtime 20）；包含同 worker 重启跨时间片与并发唯一性测试 |
 | `cargo test -p syncwave-platform --features integration --test real_dependencies --locked -- --test-threads=1` | 5 passed / 0 failed（真实 PG/Redis/NATS/JetStream） |
-| Rust 目标源码扫描 | 无 `uuid` Cargo 依赖；无 `use uuid`/`Uuid::new_v4`/`Uuid::now_v7`/`Uuid::parse_str` 活跃路径；无旧 token/协议生成路径（负向测试中的字面 UUID/旧前缀除外）；见 [static-id-scan.txt](static-id-scan.txt) |
+| Rust 目标源码扫描 | 无 `uuid` Cargo 依赖；无 `use uuid`/`Uuid::new_v4`/`Uuid::now_v7`/`Uuid::parse_str` 活跃路径；无旧 token/协议生成路径（负向测试中的字面 UUID/旧前缀除外）；见 static-id-scan.txt |
 | Web：`pnpm typecheck`、`pnpm lint`、`pnpm test`、`pnpm build` | 全部 exit 0；55 个 Node 测试通过；renderer/Electron main 构建成功 |
 
 **环境注记：** 在 `--network host` 下执行的既有 `syncwave_platform` `http_contract` 测试因当前 WSL 宿主将 `127.0.0.1:1` 表现为超时而不是连接拒绝，`live_never_probes...` 期望 `unavailable` 得到 `timeout` 而失败；同一代码在默认 Docker 网络下 3/3 通过。其余真实依赖集成在项目网络执行。这是当前宿主网络行为，不是 ID 分支行为；未修改测试或放宽断言以隐藏它。

@@ -32,23 +32,23 @@
 
 | Fixture | 退出码 | 关键结果 | 日志 |
 | --- | --- | --- | --- |
-| `realtime_ws_v3.mjs` | 0 | 8 类非法子协议 400；坏 ticket+bad protocol 400；合法子协议+缺 ticket 401；旧 v2 客户端不能 open；同 ticket 随后 v3 升级成功（ready=3、101 回显）；Redis 租约无 gate 写入、真实连接写入并在关闭后移除 | [live-realtime-ws-v3.log](logs/live-realtime-ws-v3.log) |
-| `realtime_v3_frames.mjs` | 0 | 真实 text send→persisted v3、重复 ACK、冲突 error v3 连接保持、ping/pong v3、read.updated v3 | [live-realtime-v3-frames.log](logs/live-realtime-v3-frames.log) |
-| `realtime_router_version_mix.mjs` | 0 | 真实 NATS 注入 v2 节点投递被拒（`protocol_version_mismatch` 日志递增、客户端未收）；v3 投递版本 3 且 data 保留 | [live-realtime-router-version-mix.log](logs/live-realtime-router-version-mix.log) |
-| `realtime_security.mjs` | 0 | 缺/坏/legacy ticket 401、unknown query 400、bad origin 403、ticket replay 401、v2 帧/未知帧/file 事件帧 1008、会话撤销 4401（~20s） | [live-realtime-security.log](logs/live-realtime-security.log) |
-| `realtime_smoke.mjs` | 0 | 双 Gateway+单 Router 真实握手/发送/幂等/冲突/已读/非成员，全部帧 v3（`all_frames_v3: true`） | [live-realtime-smoke.log](logs/live-realtime-smoke.log) |
-| `realtime_membership.mjs` | 0 | 邀请/移除/重入 join_seq 过滤保持；连接 v3 | [live-realtime-membership.log](logs/live-realtime-membership.log) |
-| `realtime_budget.mjs` | 0 | 100 次真实 ticket 握手；1/5/10 档各 100 send + 100 read，0 错误；`frame_version_violations: 0`；最终 room_seq=300 | [live-realtime-budget.log](logs/live-realtime-budget.log) |
-| `realtime_router_g2.mjs` | 0（重跑） | 首次运行 exit 1：旧 fixture Outbox 类型 allowlist 不含 im-files 新增且预期的 `file.scope.released`（disband 时由 Collaboration 写入，走 Files stream；不是 Router/v3 故障）。最小更新 fixture 允许该预期事件并断言 Router/WS 不转发 Files 事件、disband 确写 `file.scope.released` 后，重跑通过；成员事件最小化、角色/禁言/资料/转让/解散空快照、解散后重放不投递保持 | [首次失败](logs/live-realtime-router-g2-initial-failed.log) / [重跑](logs/live-realtime-router-g2.log) |
-| `realtime_ticket_expiry.mjs` | 0 | 带 v3 子协议 fresh 101 + 回显；等待 62016ms 后 expired 401 | [live-realtime-ticket-expiry.log](logs/live-realtime-ticket-expiry.log) |
-| `realtime_negative_baseline.test.mjs` | 1（预期） | 3/3 故意失败断言按安全预期失败：重放 401、v2 帧 1008、无子协议旧客户端 400 | [live-realtime-negative-baseline.log](logs/live-realtime-negative-baseline.log) |
-| `realtime_sync_v3.mjs` | 0 | `/v1/sync` v3 段透传、v2 token 409 reset(sync/room)、WS v3 无 G2 新帧、未知 G2 帧 1008、重连收敛 | [live-realtime-sync-v3.log](logs/live-realtime-sync-v3.log) |
-| `realtime_sync_v3_size.mjs` | 0 | 真实最坏页 1,002,950 bytes（<2MiB）；超限真实响应 502 `sync_response_too_large`、无 token；同 cursor limit=5 成功 200 | [live-realtime-sync-v3-size.log](logs/live-realtime-sync-v3-size.log) |
-| `sync_recall_realtime.mjs` | 0 | message.updated v3 路由；迟到者不收到加群前撤回；`message.updated` 无 content | [live-sync-recall-realtime.log](logs/live-sync-recall-realtime.log) |
-| `sync_calibration.mjs` | 0 | 独立校准在 24398ms 恢复被客户端丢弃的最后事件（≤90s 窗口），预算内 | [live-sync-calibration.log](logs/live-sync-calibration.log) |
-| `realtime_lease_probe.mjs`（临时 Gateway 17015） | 0 | node `limits-node` 租约续期 TTL=2s、user/node 索引正确、v3 握手 | [live-realtime-lease-probe.log](logs/live-realtime-lease-probe.log) |
-| `realtime_limits.mjs`（临时 Gateway 17015） | 0 | 短租约心跳续租并路由；2KiB 队列 1013；优雅 SIGTERM 1001、exit 0（stop 541ms） | [live-realtime-limits.log](logs/live-realtime-limits.log) |
-| `realtime_core_loss.mjs`（临时 loss Gateway 17015） | 0 | SIGKILL 临时 Gateway 后客户 1006；另一节点 owner 仍收到 2 条 routed 消息；被 kill 节点不恢复（S5 负责） | [live-realtime-core-loss.log](logs/live-realtime-core-loss.log) |
+| `realtime_ws_v3.mjs` | 0 | 8 类非法子协议 400；坏 ticket+bad protocol 400；合法子协议+缺 ticket 401；旧 v2 客户端不能 open；同 ticket 随后 v3 升级成功（ready=3、101 回显）；Redis 租约无 gate 写入、真实连接写入并在关闭后移除 | live-realtime-ws-v3.log |
+| `realtime_v3_frames.mjs` | 0 | 真实 text send→persisted v3、重复 ACK、冲突 error v3 连接保持、ping/pong v3、read.updated v3 | live-realtime-v3-frames.log |
+| `realtime_router_version_mix.mjs` | 0 | 真实 NATS 注入 v2 节点投递被拒（`protocol_version_mismatch` 日志递增、客户端未收）；v3 投递版本 3 且 data 保留 | live-realtime-router-version-mix.log |
+| `realtime_security.mjs` | 0 | 缺/坏/legacy ticket 401、unknown query 400、bad origin 403、ticket replay 401、v2 帧/未知帧/file 事件帧 1008、会话撤销 4401（~20s） | live-realtime-security.log |
+| `realtime_smoke.mjs` | 0 | 双 Gateway+单 Router 真实握手/发送/幂等/冲突/已读/非成员，全部帧 v3（`all_frames_v3: true`） | live-realtime-smoke.log |
+| `realtime_membership.mjs` | 0 | 邀请/移除/重入 join_seq 过滤保持；连接 v3 | live-realtime-membership.log |
+| `realtime_budget.mjs` | 0 | 100 次真实 ticket 握手；1/5/10 档各 100 send + 100 read，0 错误；`frame_version_violations: 0`；最终 room_seq=300 | live-realtime-budget.log |
+| `realtime_router_g2.mjs` | 0（重跑） | 首次运行 exit 1：旧 fixture Outbox 类型 allowlist 不含 im-files 新增且预期的 `file.scope.released`（disband 时由 Collaboration 写入，走 Files stream；不是 Router/v3 故障）。最小更新 fixture 允许该预期事件并断言 Router/WS 不转发 Files 事件、disband 确写 `file.scope.released` 后，重跑通过；成员事件最小化、角色/禁言/资料/转让/解散空快照、解散后重放不投递保持 | 首次失败 / 重跑 |
+| `realtime_ticket_expiry.mjs` | 0 | 带 v3 子协议 fresh 101 + 回显；等待 62016ms 后 expired 401 | live-realtime-ticket-expiry.log |
+| `realtime_negative_baseline.test.mjs` | 1（预期） | 3/3 故意失败断言按安全预期失败：重放 401、v2 帧 1008、无子协议旧客户端 400 | live-realtime-negative-baseline.log |
+| `realtime_sync_v3.mjs` | 0 | `/v1/sync` v3 段透传、v2 token 409 reset(sync/room)、WS v3 无 G2 新帧、未知 G2 帧 1008、重连收敛 | live-realtime-sync-v3.log |
+| `realtime_sync_v3_size.mjs` | 0 | 真实最坏页 1,002,950 bytes（<2MiB）；超限真实响应 502 `sync_response_too_large`、无 token；同 cursor limit=5 成功 200 | live-realtime-sync-v3-size.log |
+| `sync_recall_realtime.mjs` | 0 | message.updated v3 路由；迟到者不收到加群前撤回；`message.updated` 无 content | live-sync-recall-realtime.log |
+| `sync_calibration.mjs` | 0 | 独立校准在 24398ms 恢复被客户端丢弃的最后事件（≤90s 窗口），预算内 | live-sync-calibration.log |
+| `realtime_lease_probe.mjs`（临时 Gateway 17015） | 0 | node `limits-node` 租约续期 TTL=2s、user/node 索引正确、v3 握手 | live-realtime-lease-probe.log |
+| `realtime_limits.mjs`（临时 Gateway 17015） | 0 | 短租约心跳续租并路由；2KiB 队列 1013；优雅 SIGTERM 1001、exit 0（stop 541ms） | live-realtime-limits.log |
+| `realtime_core_loss.mjs`（临时 loss Gateway 17015） | 0 | SIGKILL 临时 Gateway 后客户 1006；另一节点 owner 仍收到 2 条 routed 消息；被 kill 节点不恢复（S5 负责） | live-realtime-core-loss.log |
 
 说明：
 - 临时测试 Gateway（`syncwave-s1-realtime-limits`、`syncwave-s1-realtime-loss`）使用独立 node id/instance 与宿主 17015（Files 已占用 17005），测试后已移除；证据 `logs/temp-*-gateway-*`。
@@ -73,5 +73,5 @@
 
 - Live 状态：`syncwave-s1-realtime-app`（17003）、`syncwave-s1-realtime-b-app`（17004）、`syncwave-s1-router-app` 均 v3 运行中；health 200；`/ws` 无子协议返回 400 `unsupported_protocol`；101 回显 `syncwave.ws.v3`。
 - 已通知 Web：可用 live 17003/17004 运行 Files Electron E2E。
-- 证据目录：`docs/engineering/evidence/wechat-im-parity/im-files/realtime/20261217-cutover/`；命令/退出码见 [commands-executed.txt](commands-executed.txt)；秘密扫描 `leaked_files=0`。
+- 证据目录：`docs/engineering/evidence/wechat-im-parity/im-files/realtime/20261217-cutover/`；命令/退出码见 commands-executed.txt；秘密扫描 `leaked_files=0`。
 - 未提交/推送/归档；未勾选 OpenSpec tasks；无独立验收结论。
