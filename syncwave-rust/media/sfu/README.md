@@ -7,6 +7,7 @@
 - `SYNCWAVE_RTC_AUTHORITY_URL` 为 Collaboration 内部 HTTP 或 HTTPS 根地址。
 - `SYNCWAVE_RTC_AUTHORITY_TOKEN` 为当前节点在 Collaboration 登记的独立凭证。
 - `SYNCWAVE_RTC_LIVEKIT_API_KEY` 和 `SYNCWAVE_RTC_LIVEKIT_API_SECRET` 为同频媒体凭证签发配置。签发密钥与节点凭证独立。
+- `SYNCWAVE_SFU_WEBHOOK_API_KEY` 与 `SYNCWAVE_SFU_WEBHOOK_API_SECRET` 启用向 Collaboration 发送签名入媒、离场事件。两项须一同配置，使用 Collaboration 为当前节点登记的独立回调凭证。
 - `SYNCWAVE_SFU_ROOM_SERVICE_BIND`、`SYNCWAVE_SFU_ROOM_SERVICE_API_KEY` 和 `SYNCWAVE_SFU_ROOM_SERVICE_API_SECRET` 一起启用环回 RoomService 监听。当前通过官方 Protobuf 和 JSON Twirp 客户端验证 `ListRooms`、`ListParticipants`、`GetParticipant`。使用独立管理凭证，`roomList` 可列房间，`roomAdmin` 仅访问令牌指定房间。
 
 ```powershell

@@ -8,16 +8,19 @@ use rtc::{
     rtcp::transport_feedbacks::transport_layer_nack::TransportLayerNack,
     rtp_transceiver::RTCRtpSenderId,
 };
-use syncwave_platform::{SafeError, id::random_correlation_id};
+use syncwave_platform::{id::random_correlation_id, SafeError};
 
 use crate::{
-    media::{Activity, Codec, Transport},
+    media::{Activity, Codec, IngressPacket, Transport},
     rooms::{MediaEvent, MediaPacket, Membership, Publication, PublicationPermit},
     signaling::livekit::{
-        AddTrackRequest, MediaSectionsRequirement, ParticipantPermission, RequestResponse,
-        SessionDescription, TrackInfo, TrackPublishedResponse, TrackSource, TrackType,
-        UpdateSubscription, request_response, signal_response,
+        request_response, signal_response, AddTrackRequest, MediaSectionsRequirement,
+        ParticipantPermission, RequestResponse, SessionDescription, TrackInfo,
+        TrackPublishedResponse, TrackSource, TrackType, UpdateSubscription, UpdateTrackSettings,
+        VideoQuality,
     },
+    video_layers::{allocate_encoding, MediaRate, VideoEncoding, Vp8Descriptor, Vp8Numbers},
+    video_pacer::trace_millis,
     video_reorder::VideoReorder,
 };
 
@@ -25,6 +28,11 @@ const MAX_RESERVATIONS: usize = 64;
 const VISUAL_PENDING_TTL: Duration = Duration::from_secs(10);
 const KEYFRAME_INTERVAL: Duration = Duration::from_millis(250);
 const REPAIR_WAIT: Duration = Duration::from_millis(400);
+const NACK_HISTORY: Duration = Duration::from_millis(800);
+const MAX_TRACKED_NACKS: usize = 8;
+const ALLOCATION_INTERVAL: Duration = Duration::from_millis(200);
+const PROBE_INTERVAL: Duration = Duration::from_secs(2);
+const PROBE_KEYFRAME_WAIT: Duration = Duration::from_millis(700);
 
 struct Reservation {
     track: TrackInfo,
@@ -36,8 +44,13 @@ struct Reservation {
 
 struct ActivePublication {
     codec: Codec,
-    ssrc: u32,
     permit: Arc<PublicationPermit>,
+    negotiated_layers: u8,
+    encodings: [Option<SourceEncoding>; 4],
+}
+
+struct SourceEncoding {
+    ssrc: u32,
     last_pli: Option<Instant>,
     reorder: Option<VideoReorder>,
 }
@@ -49,28 +62,60 @@ struct Subscription {
     permit: Arc<PublicationPermit>,
     codec: Codec,
     video_started: bool,
+    active_encoding: Option<VideoEncoding>,
+    allocation: Option<VideoEncoding>,
+    probe_rate: Option<u64>,
+    upgrade_pending: Option<(VideoEncoding, Instant)>,
+    negotiated_layers: u8,
+    rates: [MediaRate; 4],
+    screen_share: bool,
+    bandwidth_paused: bool,
+    resume_queue: bool,
+    vp8_numbers: Option<Vp8Numbers>,
     numbers: Option<EgressNumbers>,
     rebase_sequence: bool,
-    nack_since: Option<(u16, Instant)>,
-    last_keyframe_request: Option<Instant>,
+    nack_since: Vec<(u16, Instant)>,
+    last_keyframe_request: [Option<Instant>; 4],
 }
 
 struct EgressNumbers {
     sequence_offset: u16,
     timestamp_offset: u32,
     last_sequence: u16,
+    last_timestamp: u32,
+    last_sent: Instant,
+}
+
+struct ProbeRequest {
+    ssrc: u32,
+    rate: u64,
+    until: Instant,
 }
 
 impl EgressNumbers {
-    fn map(&mut self, sequence: u16, timestamp: u32, rebase: bool) -> (u16, u32) {
+    fn map(
+        &mut self,
+        sequence: u16,
+        timestamp: u32,
+        rebase: bool,
+        switch_encoding: bool,
+        now: Instant,
+    ) -> (u16, u32) {
         if rebase {
             self.sequence_offset = self.last_sequence.wrapping_add(1).wrapping_sub(sequence);
         }
+        if switch_encoding {
+            let elapsed = now.duration_since(self.last_sent).as_micros() * 90 / 1000;
+            let ticks = elapsed.clamp(1, u128::from(i32::MAX as u32)) as u32;
+            self.timestamp_offset = self
+                .last_timestamp
+                .wrapping_add(ticks)
+                .wrapping_sub(timestamp);
+        }
         self.last_sequence = sequence.wrapping_add(self.sequence_offset);
-        (
-            self.last_sequence,
-            timestamp.wrapping_add(self.timestamp_offset),
-        )
+        self.last_timestamp = timestamp.wrapping_add(self.timestamp_offset);
+        self.last_sent = now;
+        (self.last_sequence, self.last_timestamp)
     }
 }
 
@@ -80,7 +125,11 @@ pub(crate) struct Tracks {
     auto_subscribe: bool,
     reservations: HashMap<String, Reservation>,
     requested: HashMap<String, bool>,
+    video_settings: HashMap<String, VideoEncoding>,
     subscriptions: BTreeMap<String, Subscription>,
+    allocate_at: Option<Instant>,
+    probe_after: Instant,
+    probe_request: Option<ProbeRequest>,
     awaiting_offer: bool,
     negotiation_needed: bool,
 }
@@ -97,7 +146,11 @@ impl Tracks {
             auto_subscribe,
             reservations: HashMap::new(),
             requested: HashMap::new(),
+            video_settings: HashMap::new(),
             subscriptions: BTreeMap::new(),
+            allocate_at: None,
+            probe_after: Instant::now(),
+            probe_request: None,
             awaiting_offer: false,
             negotiation_needed: false,
         }
@@ -219,7 +272,14 @@ impl Tracks {
                 membership.remove_publication(&track.track.sid);
             }
         }
-        for (cid, codec, packet) in activity.packets {
+        for IngressPacket {
+            cid,
+            codec,
+            encoding,
+            negotiated_layers,
+            packet,
+        } in activity.packets
+        {
             let Some(reservation) = self.reservations.get_mut(&cid) else {
                 continue;
             };
@@ -233,24 +293,34 @@ impl Tracks {
                     reservation.expires = None;
                     reservation.publication = Some(ActivePublication {
                         codec,
-                        ssrc,
                         permit,
-                        last_pli: None,
-                        reorder: codec.is_video().then(VideoReorder::new),
+                        negotiated_layers,
+                        encodings: Default::default(),
                     });
                 }
             }
             if let Some(source) = &mut reservation.publication {
                 if source.codec == codec
-                    && source.ssrc == ssrc
+                    && source.negotiated_layers == negotiated_layers
                     && source.permit.allowed(Instant::now())
                 {
-                    if let Some(reorder) = &mut source.reorder {
+                    let stream =
+                        source.encodings[encoding.index()].get_or_insert_with(|| SourceEncoding {
+                            ssrc,
+                            last_pli: None,
+                            reorder: codec.is_video().then(VideoReorder::new),
+                        });
+                    if stream.ssrc != ssrc {
+                        continue;
+                    }
+                    if let Some(reorder) = &mut stream.reorder {
                         reorder.push(packet, now);
                     } else {
                         membership.forward(MediaPacket {
                             track: reservation.track.sid.clone(),
                             permit: source.permit.clone(),
+                            encoding,
+                            negotiated_layers,
                             packet,
                         });
                     }
@@ -265,7 +335,12 @@ impl Tracks {
                 })
             {
                 if self.requested.get(sid) != Some(&false)
-                    && subscription.request_keyframe(membership, sid, now)
+                    && subscription.request_keyframe(
+                        membership,
+                        sid,
+                        subscription.active_encoding,
+                        now,
+                    )
                 {
                     subscription.wait_for_keyframe();
                 }
@@ -280,7 +355,12 @@ impl Tracks {
                 if self.requested.get(sid) != Some(&false)
                     && subscription.video_started
                     && repair_wait_elapsed(&mut subscription.nack_since, &nack, now)
-                    && subscription.request_keyframe(membership, sid, now)
+                    && subscription.request_keyframe(
+                        membership,
+                        sid,
+                        subscription.active_encoding,
+                        now,
+                    )
                 {
                     subscription.wait_for_keyframe();
                 }
@@ -293,19 +373,24 @@ impl Tracks {
             let Some(source) = &mut reservation.publication else {
                 continue;
             };
-            let Some(reorder) = &mut source.reorder else {
-                continue;
-            };
-            if !source.permit.allowed(now) {
-                reorder.reset();
-                continue;
-            }
-            while let Some(packet) = reorder.pop_ready(now) {
-                membership.forward(MediaPacket {
-                    track: reservation.track.sid.clone(),
-                    permit: source.permit.clone(),
-                    packet,
-                });
+            for (encoding, stream) in VideoEncoding::ALL.into_iter().zip(&mut source.encodings) {
+                let Some(reorder) = stream.as_mut().and_then(|stream| stream.reorder.as_mut())
+                else {
+                    continue;
+                };
+                if !source.permit.allowed(now) {
+                    reorder.reset();
+                    continue;
+                }
+                while let Some(packet) = reorder.pop_ready(now) {
+                    membership.forward(MediaPacket {
+                        track: reservation.track.sid.clone(),
+                        permit: source.permit.clone(),
+                        encoding,
+                        negotiated_layers: source.negotiated_layers,
+                        packet,
+                    });
+                }
             }
         }
     }
@@ -313,7 +398,9 @@ impl Tracks {
     pub fn deadline(&self) -> Option<Instant> {
         self.reservations
             .values()
-            .filter_map(|track| track.publication.as_ref()?.reorder.as_ref()?.deadline())
+            .filter_map(|track| track.publication.as_ref())
+            .flat_map(|source| source.encodings.iter().flatten())
+            .filter_map(|stream| stream.reorder.as_ref()?.deadline())
             .min()
     }
 
@@ -336,12 +423,35 @@ impl Tracks {
         }
     }
 
+    pub fn set_video_quality(&mut self, membership: &Membership, settings: UpdateTrackSettings) {
+        if !self.can_subscribe {
+            return;
+        }
+        let maximum = match VideoQuality::try_from(settings.quality) {
+            Ok(VideoQuality::Low) => VideoEncoding::Low,
+            Ok(VideoQuality::Medium) => VideoEncoding::Medium,
+            Ok(VideoQuality::High) => VideoEncoding::High,
+            _ => return,
+        };
+        let publications = membership.publications();
+        for sid in settings.track_sids {
+            if publications
+                .iter()
+                .any(|entry| entry.info.sid == sid && entry.codec.is_video())
+            {
+                self.video_settings.insert(sid, maximum);
+            }
+        }
+    }
+
     fn wanted(&mut self, membership: &Membership) -> BTreeMap<String, Publication> {
         if !self.can_subscribe {
             return BTreeMap::new();
         }
         let publications = membership.publications();
         self.requested
+            .retain(|sid, _| publications.iter().any(|entry| &entry.info.sid == sid));
+        self.video_settings
             .retain(|sid, _| publications.iter().any(|entry| &entry.info.sid == sid));
         publications
             .into_iter()
@@ -434,10 +544,20 @@ impl Tracks {
                     permit: publication.permit,
                     codec: publication.codec,
                     video_started: false,
+                    active_encoding: None,
+                    allocation: None,
+                    probe_rate: None,
+                    upgrade_pending: None,
+                    negotiated_layers: 0,
+                    rates: Default::default(),
+                    screen_share: publication.info.source == TrackSource::ScreenShare as i32,
+                    bandwidth_paused: false,
+                    resume_queue: false,
+                    vp8_numbers: None,
                     numbers: None,
                     rebase_sequence: false,
-                    nack_since: None,
-                    last_keyframe_request: None,
+                    nack_since: Vec::new(),
+                    last_keyframe_request: Default::default(),
                 },
             );
         }
@@ -496,7 +616,7 @@ impl Tracks {
         answer.mid_to_track_id = self.mids(media);
         for (sid, subscription) in &mut self.subscriptions {
             if subscription.codec.is_video() && !subscription.video_started {
-                subscription.request_keyframe(membership, sid, Instant::now());
+                subscription.request_keyframe(membership, sid, None, Instant::now());
             }
         }
         self.awaiting_offer = false;
@@ -512,19 +632,32 @@ impl Tracks {
     ) -> Result<(), SafeError> {
         match event {
             MediaEvent::Packet(packet) => self.packet(media, membership, packet),
-            MediaEvent::Keyframe { track, permit } => {
+            MediaEvent::Keyframe {
+                track,
+                permit,
+                encoding,
+            } => {
                 let now = Instant::now();
                 for (cid, reservation) in &mut self.reservations {
                     if reservation.track.sid != track || !reservation.visual {
                         continue;
                     }
                     if let Some(source) = &mut reservation.publication {
-                        if Arc::ptr_eq(&source.permit, &permit)
-                            && permit.allowed(now)
-                            && interval_elapsed(source.last_pli, now)
-                        {
-                            media.request_keyframe(cid, source.ssrc)?;
-                            source.last_pli = Some(now);
+                        if Arc::ptr_eq(&source.permit, &permit) && permit.allowed(now) {
+                            for (layer, stream) in
+                                VideoEncoding::ALL.into_iter().zip(&mut source.encodings)
+                            {
+                                if encoding.is_some_and(|wanted| wanted != layer) {
+                                    continue;
+                                }
+                                if let Some(stream) = stream
+                                    .as_mut()
+                                    .filter(|stream| interval_elapsed(stream.last_pli, now))
+                                {
+                                    media.request_keyframe(cid, stream.ssrc)?;
+                                    stream.last_pli = Some(now);
+                                }
+                            }
                         }
                     }
                     break;
@@ -538,46 +671,146 @@ impl Tracks {
         &mut self,
         media: &mut Transport,
         membership: &Membership,
-        packet: MediaPacket,
+        mut packet: MediaPacket,
     ) -> Result<(), SafeError> {
         let Some(subscription) = self.subscriptions.get_mut(&packet.track) else {
             return Ok(());
         };
+        let now = Instant::now();
         if self.requested.get(&packet.track) == Some(&false)
             || !Arc::ptr_eq(&subscription.permit, &packet.permit)
-            || !packet.permit.allowed(Instant::now())
+            || !packet.permit.allowed(now)
         {
             return Ok(());
         }
-        if subscription.codec.is_video() && !subscription.video_started {
-            let payload = &packet.packet.payload;
-            match subscription.codec {
-                Codec::Vp8 if vp8_keyframe_start(payload) => subscription.video_started = true,
-                Codec::H264(_) => match h264_start(payload) {
-                    H264Start::Idr => subscription.video_started = true,
-                    H264Start::Parameters => {}
-                    H264Start::Other => {
-                        subscription.request_keyframe(membership, &packet.track, Instant::now());
+        let encoding = packet.encoding;
+        subscription.negotiated_layers = packet.negotiated_layers;
+        if subscription.codec.is_video() {
+            // GCC accounts for the paced downlink RTP packet after its TWCC header is written.
+            subscription.rates[encoding.index()].record(now, packet.packet.payload.len() + 20);
+        }
+        self.allocate_video(media.video_bandwidth(), media.media_port(), now);
+        let subscription = self.subscriptions.get_mut(&packet.track).unwrap();
+        if subscription.bandwidth_paused {
+            return Ok(());
+        }
+        let mut switched = false;
+        let mut probe = None;
+        if subscription.codec == Codec::Vp8 {
+            let requested = self
+                .video_settings
+                .get(&packet.track)
+                .copied()
+                .unwrap_or(VideoEncoding::High);
+            let maximum = subscription
+                .allocation
+                .filter(|layer| layer.index() < requested.index())
+                .unwrap_or(requested);
+            let wanted = VideoEncoding::select(packet.negotiated_layers, maximum);
+            let begins_target =
+                encoding == wanted && subscription.active_encoding != Some(encoding);
+            let resumes_source =
+                subscription.active_encoding == Some(encoding) && !subscription.video_started;
+            if !begins_target && subscription.active_encoding != Some(encoding) {
+                return Ok(());
+            }
+            if packet.negotiated_layers != 0 || begins_target || resumes_source {
+                let Some(descriptor) = Vp8Descriptor::parse(&packet.packet.payload) else {
+                    return Ok(());
+                };
+                let keyframe = descriptor.keyframe_start();
+                if begins_target || resumes_source {
+                    if !keyframe {
+                        subscription.request_keyframe(
+                            membership,
+                            &packet.track,
+                            Some(encoding),
+                            now,
+                        );
                         return Ok(());
                     }
-                },
-                _ => {
-                    subscription.request_keyframe(membership, &packet.track, Instant::now());
+                    switched = subscription.active_encoding.is_some() && begins_target;
+                    subscription.active_encoding = Some(encoding);
+                    subscription.video_started = true;
+                    if switched {
+                        subscription.nack_since.clear();
+                    }
+                }
+                if !switched && !begins_target && !resumes_source && encoding == wanted {
+                    if let Some(rate) = subscription.probe_rate {
+                        if now >= self.probe_after && media.video_probe_ready(now) {
+                            self.probe_after = now + PROBE_INTERVAL;
+                            self.probe_request = Some(ProbeRequest {
+                                ssrc: subscription.ssrc,
+                                rate,
+                                until: now + PROBE_KEYFRAME_WAIT,
+                            });
+                            if !keyframe {
+                                subscription.request_keyframe(
+                                    membership,
+                                    &packet.track,
+                                    Some(encoding),
+                                    now,
+                                );
+                            }
+                        } else if now >= self.probe_after {
+                            self.probe_after = now + ALLOCATION_INTERVAL;
+                        }
+                        if keyframe
+                            && self.probe_request.as_ref().is_some_and(|request| {
+                                request.ssrc == subscription.ssrc && now < request.until
+                            })
+                        {
+                            probe = self
+                                .probe_request
+                                .take()
+                                .map(|request| request.rate.min(rate));
+                        }
+                    }
+                }
+                if packet.negotiated_layers != 0 {
+                    let vp8 = subscription
+                        .vp8_numbers
+                        .get_or_insert_with(Vp8Numbers::default);
+                    if switched {
+                        vp8.switch_source();
+                    }
+                    packet.packet.payload = vp8.rewrite(descriptor, packet.packet.payload);
+                }
+            }
+        } else if subscription.codec.is_video() && !subscription.video_started {
+            let payload = &packet.packet.payload;
+            match h264_start(payload) {
+                H264Start::Idr => subscription.video_started = true,
+                H264Start::Parameters => {}
+                H264Start::Other => {
+                    subscription.request_keyframe(membership, &packet.track, Some(encoding), now);
                     return Ok(());
                 }
             }
+            subscription.active_encoding = Some(encoding);
         }
         let header = &packet.packet.header;
         let numbers = subscription.numbers.get_or_insert_with(|| EgressNumbers {
             sequence_offset: (random_u32() as u16).wrapping_sub(header.sequence_number),
             timestamp_offset: random_u32().wrapping_sub(header.timestamp),
             last_sequence: 0,
+            last_timestamp: 0,
+            last_sent: now,
         });
         let (sequence, timestamp) = numbers.map(
             header.sequence_number,
             header.timestamp,
-            std::mem::take(&mut subscription.rebase_sequence),
+            std::mem::take(&mut subscription.rebase_sequence) || switched,
+            switched,
+            now,
         );
+        if switched || std::mem::take(&mut subscription.resume_queue) {
+            media.switch_video_layer(subscription.ssrc, timestamp);
+        }
+        if let Some(target) = probe {
+            media.probe_video(now, subscription.ssrc, timestamp, target);
+        }
         media.write_rtp(
             subscription.sender,
             packet.packet,
@@ -585,31 +818,168 @@ impl Tracks {
             sequence,
             timestamp,
             subscription.codec,
-        )
+        )?;
+        if switched && std::env::var("SYNCWAVE_SFU_PACING_TRACE").as_deref() == Ok("1") {
+            eprintln!("SYNCWAVE_SFU_VIDEO_SWITCH at_ms={} port={} ssrc={} encoding={encoding:?} sequence={sequence} timestamp={timestamp}", trace_millis(), media.media_port(), subscription.ssrc);
+        }
+        Ok(())
+    }
+
+    fn allocate_video(&mut self, estimate: u64, port: u16, now: Instant) {
+        if estimate == 0 || self.allocate_at.is_some_and(|deadline| now < deadline) {
+            return;
+        }
+        self.allocate_at = Some(now + ALLOCATION_INTERVAL);
+        let has_share = self.subscriptions.iter().any(|(track, subscription)| {
+            subscription.screen_share
+                && subscription.active_encoding.is_some()
+                && subscription.permit.allowed(now)
+                && self.requested.get(track) != Some(&false)
+                && subscription.minimum_rate(now) != 0
+        });
+        let mut spent = 0u64;
+        self.reserve_video_minimum(true, false, estimate, &mut spent, now);
+        for screen_share in [true, false] {
+            if !screen_share {
+                self.reserve_video_minimum(false, has_share, estimate, &mut spent, now);
+            }
+            for (track, subscription) in &mut self.subscriptions {
+                let mask = subscription.negotiated_layers;
+                if mask == 0
+                    || subscription.screen_share != screen_share
+                    || !subscription.permit.allowed(now)
+                    || subscription.bandwidth_paused
+                    || self.requested.get(track) == Some(&false)
+                {
+                    continue;
+                }
+                let minimum = VideoEncoding::select(mask, VideoEncoding::Low);
+                let maximum = self
+                    .video_settings
+                    .get(track)
+                    .copied()
+                    .unwrap_or(VideoEncoding::High);
+                let requested = VideoEncoding::select(mask, maximum);
+                let rates =
+                    std::array::from_fn(|index| subscription.rates[index].bits_per_second(now));
+                if rates[minimum.index()] == 0 || rates[requested.index()] == 0 {
+                    continue;
+                }
+                let previous = subscription
+                    .allocation
+                    .or(subscription.active_encoding)
+                    .unwrap_or(requested);
+                let chosen = allocate_encoding(
+                    requested,
+                    previous,
+                    minimum,
+                    rates,
+                    estimate.saturating_sub(spent),
+                    &mut subscription.upgrade_pending,
+                    now,
+                );
+                spent = spent
+                    .saturating_add(rates[chosen.index()].saturating_sub(rates[minimum.index()]));
+                subscription.allocation = Some(chosen);
+                if chosen.index() < requested.index()
+                    && subscription.active_encoding == Some(chosen)
+                {
+                    let demand = spent
+                        .saturating_sub(rates[chosen.index()])
+                        .saturating_add(rates[requested.index()].saturating_mul(11) / 10);
+                    let peak = demand.saturating_mul(5) / 4;
+                    if peak <= estimate.saturating_mul(4)
+                        && peak <= estimate.saturating_add(360_000)
+                    {
+                        subscription.probe_rate = Some(peak);
+                    }
+                }
+                if previous != chosen
+                    && std::env::var("SYNCWAVE_SFU_PACING_TRACE").as_deref() == Ok("1")
+                {
+                    eprintln!("SYNCWAVE_SFU_VIDEO_ALLOCATION at_ms={} port={port} ssrc={} target_bps={estimate} old={previous:?} new={chosen:?} layer_bps={rates:?}", trace_millis(), subscription.ssrc);
+                }
+            }
+        }
+    }
+
+    fn reserve_video_minimum(
+        &mut self,
+        screen_share: bool,
+        allow_pause: bool,
+        estimate: u64,
+        spent: &mut u64,
+        now: Instant,
+    ) {
+        for (track, subscription) in &mut self.subscriptions {
+            if !subscription.codec.is_video() || subscription.screen_share != screen_share {
+                continue;
+            }
+            subscription.probe_rate = None;
+            if !subscription.permit.allowed(now) || self.requested.get(track) == Some(&false) {
+                continue;
+            }
+            let base = subscription.minimum_rate(now);
+            let next = spent.saturating_add(base);
+            let paused = allow_pause && base != 0 && next > estimate;
+            if paused && !subscription.bandwidth_paused {
+                subscription.wait_for_keyframe();
+                subscription.resume_queue = true;
+                subscription.allocation = Some(VideoEncoding::select(
+                    subscription.negotiated_layers,
+                    VideoEncoding::Low,
+                ));
+                subscription.upgrade_pending = None;
+            }
+            if paused != subscription.bandwidth_paused
+                && std::env::var("SYNCWAVE_SFU_PACING_TRACE").as_deref() == Ok("1")
+            {
+                eprintln!("SYNCWAVE_SFU_VIDEO_PAUSE at_ms={} ssrc={} paused={paused} minimum_bps={base} available_bps={}",
+                    trace_millis(), subscription.ssrc, estimate.saturating_sub(*spent));
+            }
+            subscription.bandwidth_paused = paused;
+            if !paused {
+                *spent = next;
+            }
+        }
     }
 
     pub fn allowed_ssrc(&self, ssrc: u32) -> bool {
         self.subscriptions.iter().any(|(track, entry)| {
             (entry.ssrc == ssrc || entry.rtx_ssrc == Some(ssrc))
                 && self.requested.get(track) != Some(&false)
+                && !entry.bandwidth_paused
                 && entry.permit.allowed(Instant::now())
         })
     }
 }
 
 impl Subscription {
+    fn minimum_rate(&self, now: Instant) -> u64 {
+        let base = VideoEncoding::select(self.negotiated_layers, VideoEncoding::Low);
+        self.rates[base.index()].bits_per_second(now)
+    }
+
     fn wait_for_keyframe(&mut self) {
         if self.video_started {
             self.video_started = false;
             self.rebase_sequence = self.numbers.is_some();
         }
-        self.nack_since = None;
+        self.nack_since.clear();
     }
 
-    fn request_keyframe(&mut self, membership: &Membership, sid: &str, now: Instant) -> bool {
-        if self.permit.allowed(now) && interval_elapsed(self.last_keyframe_request, now) {
-            membership.request_keyframe(sid.to_owned(), self.permit.clone());
-            self.last_keyframe_request = Some(now);
+    fn request_keyframe(
+        &mut self,
+        membership: &Membership,
+        sid: &str,
+        encoding: Option<VideoEncoding>,
+        now: Instant,
+    ) -> bool {
+        let last =
+            &mut self.last_keyframe_request[encoding.unwrap_or(VideoEncoding::Single).index()];
+        if !self.bandwidth_paused && self.permit.allowed(now) && interval_elapsed(*last, now) {
+            membership.request_keyframe(sid.to_owned(), self.permit.clone(), encoding);
+            *last = Some(now);
             return true;
         }
         false
@@ -617,55 +987,25 @@ impl Subscription {
 }
 
 fn repair_wait_elapsed(
-    observed: &mut Option<(u16, Instant)>,
+    observed: &mut Vec<(u16, Instant)>,
     nack: &TransportLayerNack,
     now: Instant,
 ) -> bool {
-    if let Some((sequence, since)) = *observed {
-        if nack
-            .nacks
-            .iter()
-            .flat_map(|pair| *pair)
-            .any(|missing| missing == sequence)
-        {
-            return now.duration_since(since) >= REPAIR_WAIT;
+    observed.retain(|(_, since)| now.duration_since(*since) <= NACK_HISTORY);
+    for missing in nack.nacks.iter().flat_map(|pair| *pair) {
+        if let Some((_, since)) = observed.iter().find(|(sequence, _)| *sequence == missing) {
+            if now.duration_since(*since) >= REPAIR_WAIT {
+                return true;
+            }
+        } else if observed.len() < MAX_TRACKED_NACKS {
+            observed.push((missing, now));
         }
     }
-    *observed = nack.nacks.first().map(|pair| (pair.packet_id, now));
     false
 }
 
 fn interval_elapsed(last: Option<Instant>, now: Instant) -> bool {
     last.is_none_or(|sent| now.duration_since(sent) >= KEYFRAME_INTERVAL)
-}
-
-fn vp8_keyframe_start(payload: &[u8]) -> bool {
-    let Some((&descriptor, mut frame)) = payload.split_first() else {
-        return false;
-    };
-    // The S bit and partition index identify the beginning of the VP8 frame.
-    if descriptor & 0x1f != 0x10 {
-        return false;
-    }
-    if descriptor & 0x80 != 0 {
-        let Some((&extensions, remainder)) = frame.split_first() else {
-            return false;
-        };
-        let mut skip = 0;
-        if extensions & 0x80 != 0 {
-            let Some(&picture_id) = remainder.first() else {
-                return false;
-            };
-            skip += if picture_id & 0x80 != 0 { 2 } else { 1 };
-        }
-        skip += usize::from(extensions & 0x40 != 0);
-        skip += usize::from(extensions & 0x30 != 0);
-        let Some(remainder) = remainder.get(skip..) else {
-            return false;
-        };
-        frame = remainder;
-    }
-    frame.first().is_some_and(|tag| tag & 1 == 0) && frame.get(3..6) == Some(&[0x9d, 0x01, 0x2a])
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -730,7 +1070,10 @@ fn random_u32() -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{EgressNumbers, H264Start, REPAIR_WAIT, h264_start, repair_wait_elapsed};
+    use super::{
+        h264_start, repair_wait_elapsed, EgressNumbers, H264Start, MAX_TRACKED_NACKS, NACK_HISTORY,
+        REPAIR_WAIT,
+    };
     use rtc::rtcp::transport_feedbacks::transport_layer_nack::{NackPair, TransportLayerNack};
     use std::time::{Duration, Instant};
 
@@ -744,8 +1087,13 @@ mod tests {
             }],
             ..Default::default()
         };
-        let mut observed = None;
+        let mut observed = Vec::new();
         assert!(!repair_wait_elapsed(&mut observed, &nack(17), now));
+        assert!(!repair_wait_elapsed(
+            &mut observed,
+            &nack(18),
+            now + REPAIR_WAIT / 2
+        ));
         assert!(!repair_wait_elapsed(
             &mut observed,
             &nack(17),
@@ -764,20 +1112,49 @@ mod tests {
         assert!(repair_wait_elapsed(
             &mut observed,
             &nack(18),
-            now + REPAIR_WAIT * 2
+            now + REPAIR_WAIT + REPAIR_WAIT / 2
+        ));
+        for sequence in 19..40 {
+            assert!(!repair_wait_elapsed(
+                &mut observed,
+                &nack(sequence),
+                now + REPAIR_WAIT + REPAIR_WAIT / 2
+            ));
+        }
+        assert_eq!(observed.len(), MAX_TRACKED_NACKS);
+        assert!(!repair_wait_elapsed(
+            &mut observed,
+            &nack(17),
+            now + NACK_HISTORY + Duration::from_millis(1)
         ));
     }
 
     #[test]
     fn keyframe_rebase_skips_only_intentional_gaps_and_keeps_timestamp_offset() {
+        let now = Instant::now();
         let mut numbers = EgressNumbers {
             sequence_offset: 0,
             timestamp_offset: 80,
             last_sequence: 0,
+            last_timestamp: 0,
+            last_sent: now,
         };
-        assert_eq!(numbers.map(u16::MAX, 100, false), (u16::MAX, 180));
-        assert_eq!(numbers.map(20, 200, true), (0, 280));
-        assert_eq!(numbers.map(22, 300, false), (2, 380));
+        assert_eq!(
+            numbers.map(u16::MAX, 100, false, false, now),
+            (u16::MAX, 180)
+        );
+        assert_eq!(numbers.map(20, 200, true, false, now), (0, 280));
+        assert_eq!(numbers.map(22, 300, false, false, now), (2, 380));
+        let switched_at = now + Duration::from_millis(20);
+        assert_eq!(
+            numbers.map(50, u32::MAX, true, true, switched_at),
+            (3, 2180)
+        );
+        assert_eq!(
+            numbers.map(51, u32::MAX, false, false, switched_at),
+            (4, 2180)
+        );
+        assert_eq!(numbers.map(53, 999, false, false, switched_at), (6, 3180));
     }
 
     #[test]

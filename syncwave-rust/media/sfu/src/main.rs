@@ -6,28 +6,33 @@ use std::{
 };
 
 use axum::{
-    Router,
     extract::{
+        ws::{rejection::WebSocketUpgradeRejection, WebSocketUpgrade},
         State,
-        ws::{WebSocketUpgrade, rejection::WebSocketUpgradeRejection},
     },
-    http::{HeaderMap, StatusCode, Uri, header},
+    http::{header, HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
     routing::get,
+    Router,
 };
 use syncwave_platform::SafeError;
 use tokio_util::sync::CancellationToken;
 
 mod authority;
 mod media;
+mod media_webhook;
 mod room_service;
 mod rooms;
 mod session;
 mod signaling;
 mod tracks;
+mod video_layers;
+mod video_pacer;
+mod video_probe;
 mod video_reorder;
 
 use authority::Authority;
+use media_webhook::MediaWebhook;
 use rooms::Rooms;
 use signaling::{Preflight, Rejection};
 
@@ -36,6 +41,7 @@ struct AppState {
     preflight: Arc<Preflight>,
     rooms: Arc<Rooms>,
     media_ip: IpAddr,
+    webhook: Option<Arc<MediaWebhook>>,
 }
 
 #[tokio::main]
@@ -60,10 +66,9 @@ async fn run() -> Result<(), SafeError> {
     if authority_token == secret {
         return Err(SafeError("sfu_credentials_must_be_distinct"));
     }
-    let authority = Authority::new(
-        &required("SYNCWAVE_RTC_AUTHORITY_URL")?,
-        authority_token.clone(),
-    )?;
+    let authority_url = required("SYNCWAVE_RTC_AUTHORITY_URL")?;
+    let authority = Authority::new(&authority_url, authority_token.clone())?;
+    let webhook = MediaWebhook::configured(&authority_url, &media_key, &secret, &authority_token)?;
     let preflight = Arc::new(Preflight::new(media_key.clone(), &secret, authority)?);
     let media_ip: IpAddr = env::var("SYNCWAVE_SFU_MEDIA_IP")
         .map(|value| value.parse().map_err(|_| SafeError("invalid_sfu_media_ip")))
@@ -78,6 +83,7 @@ async fn run() -> Result<(), SafeError> {
         preflight,
         media_ip,
         rooms,
+        webhook,
     };
     let routes = Router::new()
         .route("/rtc/validate", get(validate).head(not_found))
@@ -171,6 +177,7 @@ async fn upgrade_v1(
                 state.preflight,
                 state.rooms,
                 state.media_ip,
+                state.webhook,
             )
             .await
             {

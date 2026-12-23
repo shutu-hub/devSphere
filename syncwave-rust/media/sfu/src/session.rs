@@ -11,15 +11,16 @@ use syncwave_platform::SafeError;
 use tokio::sync::{mpsc, watch};
 
 use crate::{
-    media::{Transport, candidate_io_error},
+    media::{candidate_io_error, Transport},
+    media_webhook::MediaWebhook,
     rooms::{Membership, Rooms},
     signaling::{
-        Admission, Preflight,
         livekit::{
-            DisconnectReason, JoinResponse, LeaveRequest, ParticipantUpdate, Pong,
-            ReconnectResponse, ServerInfo, SignalRequest, SignalResponse, UpdateSubscription,
-            leave_request, signal_request, signal_response,
+            leave_request, signal_request, signal_response, DisconnectReason, JoinResponse,
+            LeaveRequest, ParticipantUpdate, Pong, ReconnectResponse, ServerInfo, SignalRequest,
+            SignalResponse, UpdateSubscription,
         },
+        Admission, Preflight,
     },
     tracks::Tracks,
 };
@@ -71,6 +72,7 @@ pub(crate) async fn run(
     preflight: Arc<Preflight>,
     rooms: Arc<Rooms>,
     media_ip: IpAddr,
+    webhook: Option<Arc<MediaWebhook>>,
 ) -> Result<(), SafeError> {
     let mut request = admission
         .request
@@ -166,6 +168,7 @@ pub(crate) async fn run(
     };
 
     let mut packet = [0; 2048];
+    let mut _connected_webhook = None;
     let mut connected = false;
     let mut reconcile_tracks = true;
     let mut refresh_at = Instant::now();
@@ -193,6 +196,13 @@ pub(crate) async fn run(
         if activity.connected {
             if !connected {
                 membership.activate();
+                _connected_webhook = webhook.as_ref().map(|webhook| {
+                    webhook.connected(
+                        admission.room.clone(),
+                        admission.identity.clone(),
+                        membership.participant.sid.clone(),
+                    )
+                });
                 connected = true;
             }
             reconcile_tracks = true;
@@ -342,6 +352,10 @@ fn handle_frame(
         Some(Request::Subscription(subscription)) => {
             tracks.select(membership, subscription);
             (None, true)
+        }
+        Some(Request::TrackSetting(settings)) => {
+            tracks.set_video_quality(membership, settings);
+            (None, false)
         }
         Some(Request::SyncState(state)) => {
             if let Some(subscription) = state.subscription {

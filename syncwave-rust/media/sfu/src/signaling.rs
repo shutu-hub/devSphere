@@ -5,8 +5,8 @@ use std::{
 };
 
 use base64::{
-    Engine as _,
     engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD},
+    Engine as _,
 };
 use flate2::read::MultiGzDecoder;
 use hmac::{Hmac, Mac};
@@ -119,6 +119,16 @@ impl GrantVerifier {
         }
         Some(claims)
     }
+
+    pub fn sign(&self, claims: &serde_json::Value) -> Result<String, serde_json::Error> {
+        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
+        let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims)?);
+        let signed = format!("{header}.{payload}");
+        let mut mac = self.key.clone();
+        mac.update(signed.as_bytes());
+        let signature = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
+        Ok(format!("{signed}.{signature}"))
+    }
 }
 
 pub struct Preflight {
@@ -180,14 +190,7 @@ impl Preflight {
                 "canUpdateOwnMetadata": permission.can_update_metadata,
             },
         });
-        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
-        let claims = serde_json::to_vec(&claims).map_err(|_| unavailable())?;
-        let payload = URL_SAFE_NO_PAD.encode(claims);
-        let signed = format!("{header}.{payload}");
-        let mut mac = self.grants.key.clone();
-        mac.update(signed.as_bytes());
-        let signature = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
-        Ok(format!("{signed}.{signature}"))
+        self.grants.sign(&claims).map_err(|_| unavailable())
     }
 
     pub async fn authorize(

@@ -2,6 +2,10 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     io,
     net::{IpAddr, SocketAddr},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
     time::Instant,
 };
 
@@ -9,22 +13,24 @@ use bytes::BytesMut;
 use rtc::{
     data_channel::RTCDataChannelInit,
     interceptor::{
-        Attribute, Interceptor, NackGeneratorBuilder, NackResponderBuilder,
-        Packet as InterceptorPacket, Registry, Slot, StreamInfo, TaggedPacket, TwccReceiverBuilder,
-        TwccSenderBuilder,
+        Attribute, CongestionControlBuilder, Gcc, Interceptor, NackGeneratorBuilder,
+        NackResponderBuilder, Packet as InterceptorPacket, Registry, Slot, StreamInfo,
+        TaggedPacket, TwccReceiverBuilder, TwccSenderBuilder,
     },
     media_stream::MediaStreamTrack,
     peer_connection::{
-        RTCPeerConnection, RTCPeerConnectionBuilder,
-        configuration::interceptor_registry::configure_rtcp_reports,
+        configuration::interceptor_registry::{
+            configure_rtcp_reports, configure_simulcast_extension_headers,
+        },
         configuration::media_engine::{
-            MIME_TYPE_H264, MIME_TYPE_OPUS, MIME_TYPE_RTX, MIME_TYPE_VP8, MediaEngine,
+            MediaEngine, MIME_TYPE_H264, MIME_TYPE_OPUS, MIME_TYPE_RTX, MIME_TYPE_VP8,
         },
         event::{RTCPeerConnectionEvent, RTCTrackEvent},
         message::{RTCMessage, TaggedRTCMessage},
         sdp::RTCSessionDescription,
         state::RTCPeerConnectionState,
         transport::{CandidateConfig, CandidateHostConfig, RTCIceCandidate, RTCIceCandidateInit},
+        RTCPeerConnection, RTCPeerConnectionBuilder,
     },
     rtcp::{
         payload_feedbacks::picture_loss_indication::PictureLossIndication,
@@ -32,20 +38,23 @@ use rtc::{
     },
     rtp::{header::Header, packet::Packet},
     rtp_transceiver::{
-        RTCRtpReceiverId, RTCRtpSenderId,
         rtp_sender::{
             RTCPFeedback, RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters,
             RTCRtpEncodingParameters, RTCRtpHeaderExtensionCapability, RTCRtpRtxParameters,
             RtpCodecKind,
         },
+        RTCRtpReceiverId, RTCRtpSenderId,
     },
     sansio::Protocol,
-    shared::{TaggedBytesMut, TransportContext, TransportProtocol, error::Error as RtcError},
+    shared::{error::Error as RtcError, TaggedBytesMut, TransportContext, TransportProtocol},
 };
 use syncwave_platform::SafeError;
 use tokio::net::UdpSocket;
 
 use crate::signaling::livekit::SessionDescription;
+use crate::video_layers::VideoEncoding;
+use crate::video_pacer::{layer_switch_key, VideoPacer, TWCC_URI, VIDEO_REPAIR_HISTORY};
+use crate::video_probe::{ProbingGcc, VideoProbe};
 
 pub(crate) struct Transport {
     pub socket: UdpSocket,
@@ -53,15 +62,26 @@ pub(crate) struct Transport {
     rtc: RTCPeerConnection,
     receivers: HashMap<String, RTCRtpReceiverId>,
     video_sources: HashSet<String>,
+    video_estimate: Arc<AtomicU64>,
+    video_layer_switch: Arc<AtomicU64>,
+    video_probe: Arc<VideoProbe>,
 }
 
 #[derive(Default)]
 pub(crate) struct Activity {
     pub connected: bool,
-    pub packets: Vec<(String, Codec, Packet)>,
+    pub packets: Vec<IngressPacket>,
     pub closed_tracks: Vec<String>,
     pub picture_loss: Vec<u32>,
     pub nack: Vec<TransportLayerNack>,
+}
+
+pub(crate) struct IngressPacket {
+    pub cid: String,
+    pub codec: Codec,
+    pub encoding: VideoEncoding,
+    pub negotiated_layers: u8,
+    pub packet: Packet,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -248,13 +268,16 @@ impl Transport {
         let interceptors = Registry::new()
             .with(
                 Slot::NackResponder,
-                NackResponderBuilder::new().with_size(256).build(),
+                NackResponderBuilder::new()
+                    .with_size(VIDEO_REPAIR_HISTORY)
+                    .build(),
             )
             .with(Slot::NackGenerator, NackGeneratorBuilder::new().build())
             .with(
                 Slot::from(Slot::JitterBuffer.slot() + 1),
-                PliDelivery::default(),
+                MediaFeedbackDelivery::default(),
             );
+        configure_simulcast_extension_headers(&mut engine).map_err(|_| failed())?;
         // Advertise transport feedback on the video media sections.
         engine.register_feedback(
             RTCPFeedback {
@@ -266,21 +289,41 @@ impl Transport {
         engine
             .register_header_extension(
                 RTCRtpHeaderExtensionCapability {
-                    uri:
-                        "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01"
-                            .into(),
+                    uri: TWCC_URI.into(),
                 },
                 RtpCodecKind::Video,
                 None,
             )
             .map_err(|_| failed())?;
+        let now = Instant::now();
+        let video_estimate = Arc::new(AtomicU64::new(0));
+        let video_layer_switch = Arc::new(AtomicU64::new(0));
+        let video_probe = Arc::new(VideoProbe::new(local.port()));
         let interceptors = configure_rtcp_reports(interceptors)
             .with(Slot::TwccSender, TwccSenderBuilder::new().build())
-            .with(Slot::TwccReceiver, TwccReceiverBuilder::new().build());
+            .with(Slot::TwccReceiver, TwccReceiverBuilder::new().build())
+            .with(
+                Slot::CongestionControl,
+                CongestionControlBuilder::new(ProbingGcc {
+                    inner: Gcc::default(),
+                    probe: video_probe.clone(),
+                })
+                .build(),
+            )
+            .with(
+                Slot::Pacer,
+                VideoPacer::new(
+                    now,
+                    video_estimate.clone(),
+                    video_layer_switch.clone(),
+                    video_probe.clone(),
+                    local.port(),
+                ),
+            );
         let mut rtc = RTCPeerConnectionBuilder::new()
             .with_media_engine(engine)
             .with_interceptor_registry(interceptors)
-            .build(Instant::now())
+            .build(now)
             .map_err(|_| failed())?;
         // IDs from the fixed LiveKit NegotiatedDataChannelID enum. Business data is not forwarded.
         for (id, name, reliable) in [
@@ -323,6 +366,9 @@ impl Transport {
             rtc,
             receivers: HashMap::new(),
             video_sources: HashSet::new(),
+            video_estimate,
+            video_layer_switch,
+            video_probe,
         })
     }
 
@@ -369,6 +415,29 @@ impl Transport {
 
     pub fn has_video_source(&self, cid: &str) -> bool {
         self.video_sources.contains(cid)
+    }
+
+    pub fn video_bandwidth(&self) -> u64 {
+        self.video_estimate.load(Ordering::Relaxed)
+    }
+
+    pub fn media_port(&self) -> u16 {
+        self.local.port()
+    }
+
+    pub fn switch_video_layer(&self, ssrc: u32, timestamp: u32) {
+        self.video_layer_switch
+            .store(layer_switch_key(ssrc, timestamp), Ordering::Relaxed);
+    }
+
+    pub fn probe_video(&self, now: Instant, ssrc: u32, timestamp: u32, target: u64) {
+        if self.video_probe.ready(now) {
+            self.video_probe.arm(now, ssrc, timestamp, target);
+        }
+    }
+
+    pub fn video_probe_ready(&self, now: Instant) -> bool {
+        self.video_probe.ready(now)
     }
 
     pub fn complete_answer(&mut self, id: u32) -> Result<SessionDescription, SafeError> {
@@ -603,6 +672,7 @@ impl Transport {
         while let Some(TaggedRTCMessage { message, .. }) = self.rtc.poll_read() {
             match message {
                 RTCMessage::RtpPacket(track, packet) => {
+                    let is_video_source = self.has_video_source(&track);
                     if let Some(mut receiver) = self
                         .receivers
                         .get(&track)
@@ -617,8 +687,39 @@ impl Transport {
                             .find(|codec| codec.payload_type == packet.header.payload_type)
                             .and_then(|codec| Codec::from_negotiated(kind, &codec.rtp_codec))
                         {
-                            if !codec.is_video() || self.has_video_source(&track) {
-                                activity.packets.push((track, codec, packet));
+                            if !codec.is_video() || is_video_source {
+                                let track_info = receiver.track();
+                                let mut negotiated_layers = 0;
+                                let mut encoding = VideoEncoding::Single;
+                                if codec == Codec::Vp8 {
+                                    negotiated_layers = track_info
+                                        .codings()
+                                        .iter()
+                                        .filter_map(|coding| {
+                                            VideoEncoding::from_rid(
+                                                &coding.rtp_coding_parameters.rid,
+                                            )
+                                        })
+                                        .fold(0, |mask, layer| mask | layer.bit());
+                                    if negotiated_layers.count_ones() > 1 {
+                                        let Some(layer) = track_info
+                                            .rid(packet.header.ssrc)
+                                            .and_then(|rid| VideoEncoding::from_rid(rid))
+                                        else {
+                                            continue;
+                                        };
+                                        encoding = layer;
+                                    } else {
+                                        negotiated_layers = 0;
+                                    }
+                                }
+                                activity.packets.push(IngressPacket {
+                                    cid: track,
+                                    codec,
+                                    encoding,
+                                    negotiated_layers,
+                                    packet,
+                                });
                             }
                         }
                     }
@@ -676,12 +777,12 @@ impl Transport {
 }
 
 #[derive(Default)]
-struct PliDelivery {
+struct MediaFeedbackDelivery {
     incoming: VecDeque<TaggedPacket>,
     outgoing: VecDeque<TaggedPacket>,
 }
 
-impl Protocol<TaggedPacket, TaggedPacket, ()> for PliDelivery {
+impl Protocol<TaggedPacket, TaggedPacket, ()> for MediaFeedbackDelivery {
     type Rout = TaggedPacket;
     type Wout = TaggedPacket;
     type Eout = ();
@@ -689,12 +790,20 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for PliDelivery {
     type Time = Instant;
 
     fn handle_read(&mut self, mut packet: TaggedPacket) -> Result<(), RtcError> {
-        if let InterceptorPacket::Rtcp(packets) = &packet.message.packet {
-            if packets.iter().any(|part| {
+        if let InterceptorPacket::Rtcp(packets) = &mut packet.message.packet {
+            // The endpoint routes RTCP by the first destination SSRC in each message.
+            // Other interceptors have already consumed the original compound packet.
+            for feedback in packets.extract_if(.., |part| {
                 part.as_any().is::<PictureLossIndication>()
                     || part.as_any().is::<TransportLayerNack>()
             }) {
-                packet.message.add(Attribute::DeliverToApplication);
+                let mut message = TaggedPacket {
+                    now: packet.now,
+                    transport: packet.transport,
+                    message: InterceptorPacket::Rtcp(vec![feedback]).into(),
+                };
+                message.message.add(Attribute::DeliverToApplication);
+                self.incoming.push_back(message);
             }
         }
         self.incoming.push_back(packet);
@@ -715,11 +824,60 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for PliDelivery {
     }
 }
 
-impl Interceptor for PliDelivery {
+impl Interceptor for MediaFeedbackDelivery {
     fn bind_local_stream(&mut self, _info: &StreamInfo) {}
     fn unbind_local_stream(&mut self, _info: &StreamInfo) {}
     fn bind_remote_stream(&mut self, _info: &StreamInfo) {}
     fn unbind_remote_stream(&mut self, _info: &StreamInfo) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rtc::rtcp::receiver_report::ReceiverReport;
+
+    #[test]
+    fn compound_feedback_routes_each_request_by_its_own_destination() {
+        let mut delivery = MediaFeedbackDelivery::default();
+        let now = Instant::now();
+        let mut message = TaggedPacket {
+            now,
+            transport: Default::default(),
+            message: InterceptorPacket::Rtcp(vec![
+                Box::new(ReceiverReport::default()),
+                Box::new(PictureLossIndication {
+                    sender_ssrc: 1,
+                    media_ssrc: 42,
+                }),
+                Box::new(TransportLayerNack {
+                    sender_ssrc: 1,
+                    media_ssrc: 43,
+                    ..Default::default()
+                }),
+            ])
+            .into(),
+        };
+        let target = Attribute::TargetBitrateChanged {
+            bits_per_second: 300_000.0,
+        };
+        message.message.add(target.clone());
+        delivery.handle_read(message).unwrap();
+
+        for destination in [42, 43] {
+            let routed = delivery.poll_read().unwrap();
+            assert_eq!(routed.now, now);
+            assert!(routed.message.has(&Attribute::DeliverToApplication));
+            let InterceptorPacket::Rtcp(parts) = routed.message.packet else {
+                panic!("expected RTCP feedback");
+            };
+            assert_eq!(parts.len(), 1, "route each feedback packet individually");
+            assert_eq!(parts[0].destination_ssrc(), vec![destination]);
+        }
+        let remainder = delivery.poll_read().unwrap();
+        assert!(remainder.message.has(&target));
+        assert!(!remainder.message.has(&Attribute::DeliverToApplication));
+        assert!(delivery.poll_read().is_none());
+    }
 }
 
 fn media_ssrc(datagram: &[u8]) -> Option<u32> {

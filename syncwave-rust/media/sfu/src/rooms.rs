@@ -1,8 +1,8 @@
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{
-        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
     },
     time::Instant,
 };
@@ -14,9 +14,10 @@ use tokio_util::sync::CancellationToken;
 use crate::media::Codec;
 use crate::session::ResumeSignal;
 use crate::signaling::{
+    livekit::{participant_info::State, ParticipantInfo, Room, TrackInfo, TrackSource},
     Admission,
-    livekit::{ParticipantInfo, Room, TrackInfo, TrackSource, participant_info::State},
 };
+use crate::video_layers::VideoEncoding;
 
 const MAX_PARTICIPANTS: usize = 16;
 const PARTICIPANT_UPDATES: usize = 64;
@@ -77,6 +78,8 @@ impl PublicationPermit {
 pub(crate) struct MediaPacket {
     pub track: String,
     pub permit: Arc<PublicationPermit>,
+    pub encoding: VideoEncoding,
+    pub negotiated_layers: u8,
     pub packet: rtc::rtp::packet::Packet,
 }
 
@@ -86,6 +89,7 @@ pub(crate) enum MediaEvent {
     Keyframe {
         track: String,
         permit: Arc<PublicationPermit>,
+        encoding: Option<VideoEncoding>,
     },
 }
 
@@ -392,14 +396,23 @@ impl Membership {
         let _ = self.media.send(MediaEvent::Packet(packet));
     }
 
-    pub fn request_keyframe(&self, track: String, permit: Arc<PublicationPermit>) {
+    pub fn request_keyframe(
+        &self,
+        track: String,
+        permit: Arc<PublicationPermit>,
+        encoding: Option<VideoEncoding>,
+    ) {
         if self
             .lease
             .borrow()
             .is_some_and(|deadline| deadline > Instant::now())
             && !self.stop.is_cancelled()
         {
-            let _ = self.media.send(MediaEvent::Keyframe { track, permit });
+            let _ = self.media.send(MediaEvent::Keyframe {
+                track,
+                permit,
+                encoding,
+            });
         }
     }
 
