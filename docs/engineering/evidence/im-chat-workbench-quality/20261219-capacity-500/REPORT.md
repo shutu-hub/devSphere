@@ -1,5 +1,9 @@
 # 500 在线成员双 Gateway 容量复测
 
+2026-12-22 最终观测候选的独立验收结论为 `passed`。独立报告包含最终 B＋S、直接资源观测、故障与同包回归，以及前序失败和适用范围。[最终独立报告](INDEPENDENT-ACCEPTANCE-20261222-OBSERVED.md)
+
+2026-12-22 的 release 候选结果见[正式 A／F／B 九档](#新-collaboration-映像的正式-a-f-b-复验)、[两轮同窗 B](#新-collaboration-映像的两轮正式-b-与队首采样)和[第五次真实混合 S](#当前候选的第五次真实混合-s)。以下先列 12 月 19 日的基线及早期诊断。
+
 2026-12-19（Asia/Shanghai）。实现者容量自测，工作树基点 `ea69b4ca33b511c0aa18c829a06063b0d0d14c7a`。环境为 [Windows 原生隔离栈](../20261219-native-stack/REPORT.md)，两轮均为 Rust debug 产物。每轮 500 个真实 Identity 账号完成好友建立和同一热群入群；Gateway A/B 分别接入 250 个实际 WebSocket，覆盖每个发送者自己的回显。没有复用适配器返回固定结果，也没有触碰默认 live 服务端口。
 
 测试入口为 `syncwave-web` 下 `node tests/chat-capacity-v5.mjs`，使用 `SYNCWAVE_CAPACITY_MODE=hot`。通过 `SYNCWAVE_TEST_IDENTITY_ENDPOINT`、`SYNCWAVE_TEST_COLLABORATION_ENDPOINT`、`SYNCWAVE_TEST_REALTIME_ENDPOINT`、`SYNCWAVE_TEST_REALTIME_B_ENDPOINT`、`SYNCWAVE_TEST_FILES_ENDPOINT` 使用隔离 38101–38105，`SYNCWAVE_CAPACITY_PSQL` 指向真实 PostgreSQL 自带 `psql`，其只读连接由隔离角色提供。凭据在测试目录存放，报告只有服务端口、夹具分母与聚合数据。A/F 独立房间场景使用 `SYNCWAVE_CAPACITY_MODE=independent`。
@@ -20,22 +24,22 @@ Push 原路径按用户集合和连接租约发起独立 Redis 查询。候选�
 
 ## 基线 S 场景
 
-退出码 1。30,000 次发送尝试，26,902 次接受和落库，25,293 条在观察窗和 30 秒收尾内完整送达，共观察 12,646,500 / 13,451,000 次接收。已接受且完整送达样本的在线尾 P99 是 123.34 秒。最后阶段 3,098 个 HTTP 401 来自负载夹具未更新十分钟级访问令牌；分母及失败保留。候选夹具使用实际 refresh 提前更新令牌，继续复用同一会话和发送语义，没有对失败发送做无声重放。[原始 JSON](baseline-hot.json) · [运行日志](baseline-hot.log) · [受测二进制哈希](baseline-binaries.json)
+退出码 1。30,000 次发送尝试，26,902 次接受和落库，25,293 条在观察窗和 30 秒收尾内完整送达，共观察 12,646,500 / 13,451,000 次接收。已接受且完整送达样本的在线尾 P99 是 123.34 秒。最后阶段 3,098 个 HTTP 401 来自负载夹具未更新十分钟级访问令牌；分母及失败保留。候选夹具使用实际 refresh 提前更新令牌，继续复用同一会话和发送语义，没有对失败发送做无声重放。原始 JSON · 运行日志 · 受测二进制哈希
 
 ## 批量化后的 S 场景
 
-固定注入 50 条文本/秒、600 秒，50 个发送者、500 个在线连接。30,000/30,000 文本真实接受、落库、完整送达，对账 15,000,000/15,000,000 次实际接收，顺序或身份错误 0。51 次通过真实 Identity 刷新访问令牌，401 和意外断线均为 0。21/21 条真实图片消息落库并完整送达，10,500/10,500 次实际接收。另做 121 次历史请求和 121 次写已读，无失败。全命令退出码仍为 1，因为 B 档超预算。[原始 JSON](batched-hot.json) · [运行日志](batched-hot.log) · [受测二进制哈希](batched-binaries.json)
+固定注入 50 条文本/秒、600 秒，50 个发送者、500 个在线连接。30,000/30,000 文本真实接受、落库、完整送达，对账 15,000,000/15,000,000 次实际接收，顺序或身份错误 0。51 次通过真实 Identity 刷新访问令牌，401 和意外断线均为 0。21/21 条真实图片消息落库并完整送达，10,500/10,500 次实际接收。另做 121 次历史请求和 121 次写已读，无失败。全命令退出码仍为 1，因为 B 档超预算。原始 JSON · 运行日志 · 受测二进制哈希
 
 | 样本 | 接受 P99 | 在线尾 P99 | 逐端 P99 | 落库观察上界 P99 |
 | --- | ---: | ---: | ---: | ---: |
 | 持续文本 | 11.81 ms | 29.51 ms | 28 ms | 59.95 ms |
 | 混入图片 | 22.74 ms | 49.75 ms | 49 ms | 54.78 ms |
 
-21 个 JetStream/PG 观测样本覆盖 S 的后段和收尾。Seq、Push、Persist 三流流内消息峰值各为 1，最终为 0；DLQ 始终为 0，样本内未观察到重投。35 个原生进程资源快照中，Push 工作集峰值 26.3 MiB，Gateway 单进程工作集峰值 63.3 MiB。Node 观察器在内存保留每条消息的逐端计时数组，其增长与后端资源分别记录。未做 Redis 命令统计、独立验收或生产 SLA 判断。[队列与 PG 状态](batched-native-queue-samples.jsonl) · [进程资源](batched-native-process-samples.jsonl)
+21 个 JetStream/PG 观测样本覆盖 S 的后段和收尾。Seq、Push、Persist 三流流内消息峰值各为 1，最终为 0；DLQ 始终为 0，样本内未观察到重投。35 个原生进程资源快照中，Push 工作集峰值 26.3 MiB，Gateway 单进程工作集峰值 63.3 MiB。Node 观察器在内存保留每条消息的逐端计时数组，其增长与后端资源分别记录。未做 Redis 命令统计、独立验收或生产 SLA 判断。队列与 PG 状态 · 进程资源
 
 ## 首轮 Release 复跑
 
-同一个原生隔离环境，轮换为 `cargo build --release --locked` 产生的服务和 Worker，应用隔离 Collaboration 0013。复用 500 名合成账号的真实登录，创建新热群，仍是两 Gateway 各 250 个在线设备。三个档位实测均 1,000/1,000 接受、落库和完整送达，每档 500,000 次真实接收。[B 窗口原始日志](release-B-window.log) · [Release 产物哈希](release-binaries.json)
+同一个原生隔离环境，轮换为 `cargo build --release --locked` 产生的服务和 Worker，应用隔离 Collaboration 0013。复用 500 名合成账号的真实登录，创建新热群，仍是两 Gateway 各 250 个在线设备。三个档位实测均 1,000/1,000 接受、落库和完整送达，每档 500,000 次真实接收。B 窗口原始日志 · Release 产物哈希
 
 | 并发发送者 | 接受 P99 | 在线尾 P99 | 落库观察 P99 | 硬预算 |
 | ---: | ---: | ---: | ---: | --- |
@@ -43,9 +47,9 @@ Push 原路径按用户集合和连接租约发起独立 Redis 查询。候选�
 | 5 | 23.92 ms | 1,884.20 ms | 1,102.03 ms | 通过 |
 | 10 | 30.90 ms | 4,514.64 ms | 2,854.01 ms | 在线尾及落库超预算 |
 
-同一轮 Release 的 S 也已结束。固定速率 50 条文本/秒，全程两节点 500 端在线，30,000/30,000 文本落库且完整送达，共 15,000,000 次接收。文本的接受、在线尾、落库观察 P99 为 12.31 / 16.18 / 58.70 ms。21 条真实图片、121 次历史读取和 121 次写已读均成功。独立私聊 A1/A5/A10 和文件 F1/F5/F10 各 1,000 条，六档全部落库、完整送达且符合硬预算。热群整轮退出 1，独立负载退出 0。[S 和 B 原始数据](release-hot.json) · [A/F 原始数据](release-independent.json) · [退出码](release-exit-codes.json)
+同一轮 Release 的 S 也已结束。固定速率 50 条文本/秒，全程两节点 500 端在线，30,000/30,000 文本落库且完整送达，共 15,000,000 次接收。文本的接受、在线尾、落库观察 P99 为 12.31 / 16.18 / 58.70 ms。21 条真实图片、121 次历史读取和 121 次写已读均成功。独立私聊 A1/A5/A10 和文件 F1/F5/F10 各 1,000 条，六档全部落库、完整送达且符合硬预算。热群整轮退出 1，独立负载退出 0。S 和 B 原始数据 · A/F 原始数据 · 退出码
 
-针对 B10 的下一候选将租约值合并为有界 `MGET`，并在持久化事务内合并冲突检测查询与室内游标、搜索任务、作者已读的写入。新 SQL 已在原生 PostgreSQL 进行只读 `EXPLAIN`，三个冲突分支各使用对应唯一索引，房间更新和已读写入分别使用房间主键和活动成员索引。只解释执行计划，实际优化需重新构建与跑负载。[候选执行计划](persist-candidate-explain.log)
+针对 B10 的下一候选将租约值合并为有界 `MGET`，并在持久化事务内合并冲突检测查询与室内游标、搜索任务、作者已读的写入。新 SQL 已在原生 PostgreSQL 进行只读 `EXPLAIN`，三个冲突分支各使用对应唯一索引，房间更新和已读写入分别使用房间主键和活动成员索引。只解释执行计划，实际优化需重新构建与跑负载。候选执行计划
 
 跨 Worker、真实 Agent 混合流量、故障和独立验收仍按原计划执行。Release B10 缺口保留为失败项。
 
@@ -65,45 +69,45 @@ Push 原路径按用户集合和连接租约发起独立 Redis 查询。候选�
 | 5 | 27.65 ms | 1,309.82 ms | 862.50 ms | 通过 |
 | 10 | 30.41 ms | 2,498.08 ms | 2,158.97 ms | 在线尾及落库仍超 2 秒 |
 
-每档 1,000 条均完整落库与逐端送达，500,000/500,000 次真实接收。命令退出 1。[初始握手失败](merged-bursts.log) · [复跑原始数据](merged-bursts-rerun.json) · [受测二进制哈希](merged-binaries.json)
+每档 1,000 条均完整落库与逐端送达，500,000/500,000 次真实接收。命令退出 1。初始握手失败 · 复跑原始数据 · 受测二进制哈希
 
-后续对照把初始消息 INSERT 也移入投影 CTE，并只对完全相同的 Redis 租约原文字节复用解码结果。B5 在线尾／落库 P99 为 2,310.70／2,115.44 ms，B10 为 3,563.27／3,476.47 ms。三档依然全部落库与送达。两项变更均已撤回，保留 MGET 和前一轮的 SQL。[原始数据](combined-bursts.json) · [运行日志](combined-bursts.log) · [受测二进制哈希](combined-binaries.json)
+后续对照把初始消息 INSERT 也移入投影 CTE，并只对完全相同的 Redis 租约原文字节复用解码结果。B5 在线尾／落库 P99 为 2,310.70／2,115.44 ms，B10 为 3,563.27／3,476.47 ms。三档依然全部落库与送达。两项变更均已撤回，保留 MGET 和前一轮的 SQL。原始数据 · 运行日志 · 受测二进制哈希
 
 ## 已完成的定向故障与桌面结果查询子场景
 
-- `node --test tests/chat-send-status.e2e.mjs` 退出 0。打包版经真实 Collaboration 发送十条消息，控制代理只在上游返回 HTTP 200 后断开响应；五条用原键及同一 `message_id` 重试，另五条直接检查发送结果。均从权威状态取回正式消息，接收者历史顺序为 1–10，无重复。[执行日志](merged-ack-loss-e2e-final.log)
-- `SYNCWAVE_TEST_NATIVE_FAULT_ROLE=gateway-b node --test tests/chat-native-fault-matrix.e2e.mjs` 复跑退出 0。十次实际关闭并重启隔离 Gateway B，接收侧真实 WebSocket 断开和重新连接，停机期间接受的消息均按相同键核对，并最终通过当前授权历史读到连续序号。一次夹具启动失败保留；修改夹具子进程的进程生命周期后重跑。[首轮失败](merged-gateway-restart-10.log) · [十轮通过](merged-gateway-restart-10-rerun.log)
-- Redis 首轮失败于等待持久终态。Redis 成功回放 AOF，Seq 和 Push 在监听恢复后才退出，夹具仅按进程存在判就绪。候选夹具改为对实际退出的进程启动恢复流程，开始消费前等待 Redis 中完整分片租约。保留首轮故障作为失败证据。[首轮日志](combined-redis-restart-10.log)
+- `node --test tests/chat-send-status.e2e.mjs` 退出 0。打包版经真实 Collaboration 发送十条消息，控制代理只在上游返回 HTTP 200 后断开响应；五条用原键及同一 `message_id` 重试，另五条直接检查发送结果。均从权威状态取回正式消息，接收者历史顺序为 1–10，无重复。执行日志
+- `SYNCWAVE_TEST_NATIVE_FAULT_ROLE=gateway-b node --test tests/chat-native-fault-matrix.e2e.mjs` 复跑退出 0。十次实际关闭并重启隔离 Gateway B，接收侧真实 WebSocket 断开和重新连接，停机期间接受的消息均按相同键核对，并最终通过当前授权历史读到连续序号。一次夹具启动失败保留；修改夹具子进程的进程生命周期后重跑。首轮失败 · 十轮通过
+- Redis 首轮失败于等待持久终态。Redis 成功回放 AOF，Seq 和 Push 在监听恢复后才退出，夹具仅按进程存在判就绪。候选夹具改为对实际退出的进程启动恢复流程，开始消费前等待 Redis 中完整分片租约。保留首轮故障作为失败证据。首轮日志
 
 ## 通知意图与在线投递的耦合
 
-当前工作树的 Push 已集成 离线通知意图。隔离 NATS 使用当前 `nats_p1_setup` 补齐通知流和 Consumer，Push 使用单独 Snowflake 实例 ID。同一 Release 对照让 Seq、Persist、Push 通过一次拉取请求串行处理至多 16 条，三个 Consumer 的 `max_ack_pending=1` 与显式确认保持不变。旧的全量持续压测在接入离线意图前完成。
+当前工作树的 Push 已集成离线意图。隔离 NATS 使用当前 `nats_p1_setup` 补齐通知流和 Consumer，Push 使用单独 Snowflake 实例 ID。同一 Release 对照让 Seq、Persist、Push 通过一次拉取请求串行处理至多 16 条，三个 Consumer 的 `max_ack_pending=1` 与显式确认保持不变。旧的全量持续压测在接入离线意图前完成。
 
-默认选项下，500 个真实桌面端都在线，Push 仍为每条消息产生 499 个用户的其他支持平台离线候选。每个候选单独等待 PubAck，成功后才确认原始 `to_push`。B1/B5/B10 共接受、落库 3,000/3,000 条，完整送达分别只观测到 481/1,000、0/1,000、0/1,000。采样时通知流 239,045 条待消费，已用 134,217,542 / 134,217,728 字节；`to_push` 剩 2,506 条，消息 DLQ 15 条。通知处理尚在 `im-core-capabilities` 9.x 实施。默认候选判 `failed`。[默认参数原始数据](batch-pull-bursts.json) · [运行日志](batch-pull-bursts.log) · [真实流快照](batch-pull-default-stream-snapshot.jsonl) · [Push 计数与失败](batch-pull-offline-push-log.jsonl) · [产物哈希](batch-pull-binaries.json)
+默认选项下，500 个真实桌面端都在线，Push 仍为每条消息产生 499 个用户的其他支持平台离线候选。每个候选单独等待 PubAck，成功后才确认原始 `to_push`。B1/B5/B10 共接受、落库 3,000/3,000 条，完整送达分别只观测到 481/1,000、0/1,000、0/1,000。采样时通知流 239,045 条待消费，已用 134,217,542 / 134,217,728 字节；`to_push` 剩 2,506 条，消息 DLQ 15 条。通知处理尚在 `im-core-capabilities` 9.x 实施。默认候选判 `failed`。默认参数原始数据 · 运行日志 · 真实流快照 · Push 计数与失败 · 产物哈希
 
-同一候选和发送量，以最终协议 `metadata.not_offline_push=true` 做对照。三档全部落库、完整送达，每档 500,000 次逐端真实接收。B1 接受／在线尾／落库 P99 为 12.10／16.79／51.33 ms，B5 为 24.71／1,588.37／806.83 ms，B10 为 32.37／2,782.37／2,064.70 ms。两轮命令都退出 1。此对照帮助定位通知积压的影响，B10 在线和落库仍需改善。[对照原始数据](batch-pull-online-only-bursts.json) · [运行日志](batch-pull-online-only-bursts.log)
+同一候选和发送量，以最终协议 `metadata.not_offline_push=true` 做对照。三档全部落库、完整送达，每档 500,000 次逐端真实接收。B1 接受／在线尾／落库 P99 为 12.10／16.79／51.33 ms，B5 为 24.71／1,588.37／806.83 ms，B10 为 32.37／2,782.37／2,064.70 ms。两轮命令都退出 1。此对照帮助定位通知积压的影响，B10 在线和落库仍需改善。对照原始数据 · 运行日志
 
-按 50 条文本/秒计算，以每条 499 个候选跑 600 秒会产生 14,970,000 条离线意图。即使供应商完全健康，当前在线推送分片也要同步承担这部分发布开销。下一次设计复核应把按消息的持久通知事实与在线分片分开，由 Notifications 分页扩展用户/设备和复验权限，目标仍按现有消息、用户和设备身份去重。候选方案是在消息落库事务内写最小通知 Outbox，由独立发布者服务通知流；在线 Push 保持当前成员、租约与节点投递。该方案会改变 通知模块 的意图信封、发布端、故障与顺序合同，须在其 OpenSpec 中修订和重新验收。当前工作树继续采用冻结的原合同。
+按 50 条文本/秒计算，以每条 499 个候选跑 600 秒会产生 14,970,000 条离线意图。即使供应商完全健康，当前在线推送分片也要同步承担这部分发布开销。下一次设计复核应把按消息的持久通知事实与在线分片分开，由 Notifications 分页扩展用户/设备和复验权限，目标仍按现有消息、用户和设备身份去重。候选方案是在消息落库事务内写最小通知 Outbox，由独立发布者服务通知流；在线 Push 保持当前成员、租约与节点投递。该方案会改变  9.x 的意图信封、发布端、故障与顺序合同，须在其 OpenSpec 中修订和重新验收。当前工作树继续采用冻结的原合同。
 
 ## 落库快路径与慢接收端复验
 
-保留 Seq、Persist 的有界拉取和逐条确认，恢复 Push 的单条拉取。Persist 在持有房间行锁后，对严格下一序号用现有三个唯一索引处理首次插入。重放、缺口或碰撞再读既有行，原冲突优先级及事务内投影不变。关闭离线通知的容量对照中，B1/B5/B10 每档 1,000/1,000 条持久且完整投递，接受／在线尾／落库 P99 分别为 10.71／24.91／57.21 ms、23.09／1,325.99／483.38 ms、27.08／2,759.91／1,948.18 ms。B10 落库在 2 秒以内，在线尾仍超预算。退出 1。[原始数据](persist-index-online-only-bursts.json) · [运行日志](persist-index-online-only-bursts.log) · [产物哈希](persist-index-binaries.json)
+保留 Seq、Persist 的有界拉取和逐条确认，恢复 Push 的单条拉取。Persist 在持有房间行锁后，对严格下一序号用现有三个唯一索引处理首次插入。重放、缺口或碰撞再读既有行，原冲突优先级及事务内投影不变。关闭离线通知的容量对照中，B1/B5/B10 每档 1,000/1,000 条持久且完整投递，接受／在线尾／落库 P99 分别为 10.71／24.91／57.21 ms、23.09／1,325.99／483.38 ms、27.08／2,759.91／1,948.18 ms。B10 落库在 2 秒以内，在线尾仍超预算。退出 1。原始数据 · 运行日志 · 产物哈希
 
-`node --test tests/chat-slow-receiver.e2e.mjs` 退出 0。单独合成群中 10 轮暂停 Gateway B 实际 TCP 读取，每轮 10 条合法最坏转义大小的持久文本。Gateway A 健康客户端按序接收 100/100，Gateway B 慢连接每轮都由服务关闭，重新建立连接后按序从历史恢复 100/100。源与接收账号非真实用户，使用 `metadata.not_offline_push=true` 隔离通知子链。当前故障证据不覆盖快照中的默认通知积压。[测试日志](persist-index-slow-receiver-10.log)
+`node --test tests/chat-slow-receiver.e2e.mjs` 退出 0。单独合成群中 10 轮暂停 Gateway B 实际 TCP 读取，每轮 10 条合法最坏转义大小的持久文本。Gateway A 健康客户端按序接收 100/100，Gateway B 慢连接每轮都由服务关闭，重新建立连接后按序从历史恢复 100/100。源与接收账号非真实用户，使用 `metadata.not_offline_push=true` 隔离通知子链。当前故障证据不覆盖快照中的默认通知积压。测试日志
 
-真实 `message_persist_integration` 以 Release 产物在隔离 PostgreSQL、Redis、JetStream 和 Files 上复验，退出 0，覆盖持久消息、重投、三个唯一键冲突、非法 metadata、缺失房间以及文件引用。Web 单测 123/123 通过。[Rust 实测](persist-index-persist-integration.log) · [Web 单测](persist-index-web-unit-rerun.log)
+真实 `message_persist_integration` 以 Release 产物在隔离 PostgreSQL、Redis、JetStream 和 Files 上复验，退出 0，覆盖持久消息、重投、三个唯一键冲突、非法 metadata、缺失房间以及文件引用。Web 单测 123/123 通过。Rust 实测 · Web 单测
 
-Redis、Seq、Persist、Gateway B、Push、NATS、PostgreSQL 进程故障各 10 轮最终通过，恢复后核对同键、真实持久终态及连续序号。Redis 停机期间 10 次提交均为 HTTP 503，恢复窗口约 6.6–36.4 秒，包含实际回放和 Worker 租约接管。PostgreSQL 十轮停机提交均为 HTTP 503，从注入到核对历史约 55 秒一轮。Seq/Persist 停机时仍能获得健康输入流的接受回执，Push 十轮均收到恢复后的实际 v5 `message.created`。NATS 断开时观察到传输超时与 `message_in_progress`，受控同键复验跨越现有 30 秒占用期。七项均使用 `metadata.not_offline_push=true`。[Redis](persist-index-redis-restart-10.log) · [Seq](persist-index-seq-restart-10.log) · [Persist](persist-index-persist-restart-10.log) · [Gateway B](persist-index-gateway-b-final-10.log) · [Push](persist-index-push-rerun-10.log) · [NATS](persist-index-nats-rerun-10.log) · [PostgreSQL](persist-index-postgres-restart-10.log)
+Redis、Seq、Persist、Gateway B、Push、NATS、PostgreSQL 进程故障各 10 轮最终通过，恢复后核对同键、真实持久终态及连续序号。Redis 停机期间 10 次提交均为 HTTP 503，恢复窗口约 6.6–36.4 秒，包含实际回放和 Worker 租约接管。PostgreSQL 十轮停机提交均为 HTTP 503，从注入到核对历史约 55 秒一轮。Seq/Persist 停机时仍能获得健康输入流的接受回执，Push 十轮均收到恢复后的实际 v5 `message.created`。NATS 断开时观察到传输超时与 `message_in_progress`，受控同键复验跨越现有 30 秒占用期。七项均使用 `metadata.not_offline_push=true`。Redis · Seq · Persist · Gateway B · Push · NATS · PostgreSQL
 
-保留之前的夹具失败：Redis 恢复后的首个取票 503 或 Gateway 的首个握手无 ready、Push 预检进程缺失、NATS 首轮同键等候短于现有占用期。进程测试的子启动器退出后，需由常驻夹具启动器重新拉起 Push 并检查分片租约，再运行后续业务用例。[Gateway B 初测](persist-index-gateway-b-restart-10.log) · [Gateway B 二测](persist-index-gateway-b-rerun-10.log) · [Push 初测](persist-index-push-restart-10.log) · [NATS 初测](persist-index-nats-restart-10.log)
+保留之前的夹具失败：Redis 恢复后的首个取票 503 或 Gateway 的首个握手无 ready、Push 预检进程缺失、NATS 首轮同键等候短于现有占用期。进程测试的子启动器退出后，需由常驻夹具启动器重新拉起 Push 并检查分片租约，再运行后续业务用例。Gateway B 初测 · Gateway B 二测 · Push 初测 · NATS 初测
 
-真实在线权限测试完成 10 轮移除／重新加入，49 次与移除并发的请求中 42 次在授权时点被接受、7 次被拒；移除确认后 100/100 新请求被拒，接收端无移除后消息，仍有权限端 10/10 实际收到对应帧及持久历史。使用 `metadata.not_offline_push=true`。另以默认协议复验合法 64 KiB 全转义正文、附加字段和离线描述，真实 Gateway B 和持久历史均可见；多一个字节返回 `400 invalid_request`，历史只保留合法条目。本用例的 @ 对象是一个成员。[失权复验](persist-index-membership-removal-rerun-10.log) · [格式边界复验](persist-index-wire-boundary-rerun.log) · [夹具未就绪时失权首测](persist-index-membership-removal-10.log) · [夹具未就绪时边界首测](persist-index-wire-boundary-final.log)
+真实在线权限测试完成 10 轮移除／重新加入，49 次与移除并发的请求中 42 次在授权时点被接受、7 次被拒；移除确认后 100/100 新请求被拒，接收端无移除后消息，仍有权限端 10/10 实际收到对应帧及持久历史。使用 `metadata.not_offline_push=true`。另以默认协议复验合法 64 KiB 全转义正文、附加字段和离线描述，真实 Gateway B 和持久历史均可见；多一个字节返回 `400 invalid_request`，历史只保留合法条目。本用例的 @ 对象是一个成员。失权复验 · 格式边界复验 · 夹具未就绪时失权首测 · 夹具未就绪时边界首测
 
 以上均为实现者定向自测。默认消息的 `CHAT-A/B` 仍有已知失败，当前候选的 `CHAT-S` 含真实模型混合负载、其余核心场景的样本与排列、完整桌面回归及独立结论仍需取得。
 
 ## 在线 Push 分段复核
 
-2026-12-19 复查发现成员快照随新房间持续写入分片缓存，只有同房间再次访问时才剔除过期条目。Push 现在每分片至多保留 64 个已验证的快照，以共享引用读取，达到上限清过期快照并按取回时间逐出。TTL 与所需 ACL 版本继续校验，记录回收和三个在线步骤的累积耗时、样本数。事件 ID 的辅助 JSON 解析只在失败时运行。18 项 Release Push 单测通过，包括缓存上限、版本提升、房间不匹配、过期和读取失败。[构建](lease-profile-profile-build.log) · [单测](lease-profile-profile-unit.log)
+2026-12-19 复查发现成员快照随新房间持续写入分片缓存，只有同房间再次访问时才剔除过期条目。Push 现在每分片至多保留 64 个已验证的快照，以共享引用读取，达到上限清过期快照并按取回时间逐出。TTL 与所需 ACL 版本继续校验，记录回收和三个在线步骤的累积耗时、样本数。事件 ID 的辅助 JSON 解析只在失败时运行。18 项 Release Push 单测通过，包括缓存上限、版本提升、房间不匹配、过期和读取失败。构建 · 单测
 
 三个阶段分别复跑双 Gateway 500 在线、B1/B5/B10 每档 1,000 条实际消息，使用 `metadata.not_offline_push=true` 隔离已知默认通知故障。每轮均 3,000/3,000 落库和完整送达。B10 结果如下。
 
@@ -113,57 +117,57 @@ Redis、Seq、Persist、Gateway B、Push、NATS、PostgreSQL 进程故障各 10 
 | 有界快照与分段计时 | 35.93 ms | 2,595.96 ms | 1,746.73 ms |
 | 再将 `SMEMBERS` pipeline 改为有界 Lua | 26.59 ms | 3,263.74 ms | 3,191.41 ms |
 
-保留有界快照及计时，已撤回 Lua 试验并恢复受测的 pipeline 二进制。保留版本在压测结束的累计样本中，Redis 租约阶段每次平均约 3.56 ms，构建节点帧约 0.18 ms，Core NATS 发布和 flush 约 0.15 ms。采样混有原隔离流的少量通知重试，且三轮接受速率不同，应用阶段耗时用于定位，三次 B10 均未达在线门槛。下一轮应针对连接索引、租约读和解码分别测量，保留逐事件授权和租约失效的真实性。[基线](lease-profile-current-baseline.json) · [保留候选](lease-profile-bounded-profile.json) · [保留候选计数](lease-profile-bounded-profile-stage-metrics.jsonl) · [Lua 候选](lease-profile-redis-batch.json) · [Lua 候选计数](lease-profile-redis-batch-stage-metrics.jsonl)
+保留有界快照及计时，已撤回 Lua 试验并恢复受测的 pipeline 二进制。保留版本在压测结束的累计样本中，Redis 租约阶段每次平均约 3.56 ms，构建节点帧约 0.18 ms，Core NATS 发布和 flush 约 0.15 ms。采样混有原隔离流的少量通知重试，且三轮接受速率不同，应用阶段耗时用于定位，三次 B10 均未达在线门槛。下一轮应针对连接索引、租约读和解码分别测量，保留逐事件授权和租约失效的真实性。基线 · 保留候选 · 保留候选计数 · Lua 候选 · Lua 候选计数
 
 ## 500 人群编码极限与原生打包回归
 
-`SYNCWAVE_TEST_WIRE_ACTORS` 指向实际 500 人合成账号夹具，登录后创建 500 成员群。通过最终 HTTP 提交 65,536 字节全转义正文、500 个合法 @ 对象、`@所有人`、最大客户端格式号和已定义长度上限的扩展字段。Gateway B 实际收到 492,924 字节的 v5 帧，正文、提及和元数据对账成功，正式历史和 `send-status` 确认同一已持久消息。正文或附加字段超一字节各返回 `400 invalid_request`，历史只保留一条。500 人边界采样显式使用 `not_offline_push`，两人默认路径另有独立证据。[500 人用例](lease-profile-wire-max-group.log) · [默认小群](persist-index-wire-boundary-rerun.log)
+`SYNCWAVE_TEST_WIRE_ACTORS` 指向实际 500 人合成账号夹具，登录后创建 500 成员群。通过最终 HTTP 提交 65,536 字节全转义正文、500 个合法 @ 对象、`@所有人`、最大客户端格式号和已定义长度上限的扩展字段。Gateway B 实际收到 492,924 字节的 v5 帧，正文、提及和元数据对账成功，正式历史和 `send-status` 确认同一已持久消息。正文或附加字段超一字节各返回 `400 invalid_request`，历史只保留一条。500 人边界采样显式使用 `not_offline_push`，两人默认路径另有独立证据。500 人用例 · 默认小群
 
-较早 Windows 解包候选在隔离服务上完成 4 个桌面用例、1 个 Gateway B 进程重启及 3 个待发用例。附件失败用例保留真实 Files/MinIO，仅故障请求经局部代理产生 503 或阻塞。`SYNCWAVE_TEST_NATIVE_FIXTURE` 让两个重启用例使用现有原生进程控制，只操作受检的 38102/38104，服务停止后实际等待不可用，重启后验证健康和 UI 行为。测试进程退出后，由常驻启动器重新启动两个隔离进程并复核 HTTP，再运行下一组。联系人、双 Gateway 权限和两套贴图分别通过。[桌面 4/4](lease-profile-packaged-chat-steady.log) · [网关重启](lease-profile-packaged-gateway-native.log) · [待发 3/3](lease-profile-packaged-pending-native.log) · [权限与贴图组日志](lease-profile-packaged-chat-permissions.log) · [受测包](lease-profile-tested-package-sha.json)
+较早 Windows 解包候选在隔离服务上完成 4 个桌面用例、1 个 Gateway B 进程重启及 3 个待发用例。附件失败用例保留真实 Files/MinIO，仅故障请求经局部代理产生 503 或阻塞。`SYNCWAVE_TEST_NATIVE_FIXTURE` 让两个重启用例使用现有原生进程控制，只操作受检的 38102/38104，服务停止后实际等待不可用，重启后验证健康和 UI 行为。测试进程退出后，由常驻启动器重新启动两个隔离进程并复核 HTTP，再运行下一组。联系人、双 Gateway 权限和两套贴图分别通过。桌面 4/4 · 网关重启 · 待发 3/3 · 权限与贴图组日志 · 受测包
 
-对比度检查只采样实际可见字形，撤回复验用键盘把焦点移到操作，确认操作出现且颜色达标。长历史测试放行真实历史响应前采样可见消息的实际位置，中文组字事件断言 Enter 未发送，提交后读回正式消息。原生对照保留了滚动位置抖动和桌面默认路径的在线投递缺口，不用布局断言代替大群尾延迟验收。[960 px](lease-profile-chat-960.png) · [1440 px](lease-profile-chat-1440.png) · [390 px](lease-profile-chat-390-chat.png) · [重连后](lease-profile-chat-reconnect.png)
+对比度检查只采样实际可见字形，撤回复验用键盘把焦点移到操作，确认操作出现且颜色达标。长历史测试放行真实历史响应前采样可见消息的实际位置，中文组字事件断言 Enter 未发送，提交后读回正式消息。原生对照保留了滚动位置抖动和桌面默认路径的在线投递缺口，不用布局断言代替大群尾延迟验收。960 px · 1440 px · 390 px · 重连后
 
-补充受控回归覆盖读取旧页期间继续滚动。真实旧页响应暂留在测试代理，renderer 向下滚动 120 px 后采样当前可见的消息，再放行响应。同一条消息从视口内 8 px 变为 −48 px，重复走到失败。诊断确认分组重渲染可以在滚动命令完成前清理当前恢复过程。尝试保留稳定分组、手动恢复、通过虚拟列表命令完成定位及标准末端锚点等调整，候选未稳定通过这条回归，相关产品试验已撤回。恢复原代码后再次复现 56 px 偏移。回归测试和失败证据保留，`CHAT-UI` 不能据上述较早的普通滚动通过判定整体达标。[诊断](lease-profile-anchor-debug.log) · [库内锚点试验](lease-profile-anchor-library-1.log) · [原包严格复现](lease-profile-anchor-kept-baseline.log)
+补充受控回归覆盖读取旧页期间继续滚动。真实旧页响应暂留在测试代理，renderer 向下滚动 120 px 后采样当前可见的消息，再放行响应。同一条消息从视口内 8 px 变为 −48 px，重复走到失败。诊断确认分组重渲染可以在滚动命令完成前清理当前恢复过程。尝试保留稳定分组、手动恢复、通过虚拟列表命令完成定位及标准末端锚点等调整，候选未稳定通过这条回归，相关产品试验已撤回。恢复原代码后再次复现 56 px 偏移。回归测试和失败证据保留，`CHAT-UI` 不能据上述较早的普通滚动通过判定整体达标。诊断 · 库内锚点试验 · 原包严格复现
 
 ## 独立测量消息行后的打包复验
 
-消息和时间分隔改用独立虚拟行，消息身份直接作为键，发送分组继续决定头像和间距。分页可插入或移除单独的时间分隔，消息行由现有虚拟列表按身份保留。首次按消息拆分的候选连续通过 120 px 场景和桌面回归。增加严格顶端场景后发现，只要部分历史首屏仍渲染临时日期标题，顶端会锚定这个随后消失的项目。最终候选在确认可见历史起点前以首条消息为头部项目，等前一条消息可用再判断时间分隔。[顶端失败与移动通过的对照](row-anchor-top-and-moving.log) · [构建](row-anchor-final-build.log) · [打包](row-anchor-final-pack.log) · [包及运行时哈希](row-anchor-final-package-sha256.json)
+消息和时间分隔改用独立虚拟行，消息身份直接作为键，发送分组继续决定头像和间距。分页可插入或移除单独的时间分隔，消息行由现有虚拟列表按身份保留。首次按消息拆分的候选连续通过 120 px 场景和桌面回归。增加严格顶端场景后发现，只要部分历史首屏仍渲染临时日期标题，顶端会锚定这个随后消失的项目。最终候选在确认可见历史起点前以首条消息为头部项目，等前一条消息可用再判断时间分隔。顶端失败与移动通过的对照 · 构建 · 打包 · 包及运行时哈希
 
-同一 Windows 最终包中，停在已加载页顶端、等待期间向下滚动各跑三轮。所有轮次在真实旧页合并及接收者翻阅旧历史时收到真实新消息后，同一可见消息的位置保持在 3 px 内，跳到最近、中文组字与提交均验证。另验证加载到最早可见页时仍保持锚点。对端探针显式关闭通知，UI 中提交的消息使用正常发送，并按实际投递情况通过确认入口核对。日志保留确认入口回退记录。[第 1 轮](row-anchor-final-history-1.log) · [第 2 轮](row-anchor-final-history-2.log) · [第 3 轮](row-anchor-final-history-3.log) · [历史最早页](row-anchor-final-history-earliest.log) · [聊天截图](row-anchor-final-chat-history.png)
+同一 Windows 最终包中，停在已加载页顶端、等待期间向下滚动各跑三轮。所有轮次在真实旧页合并及接收者翻阅旧历史时收到真实新消息后，同一可见消息的位置保持在 3 px 内，跳到最近、中文组字与提交均验证。另验证加载到最早可见页时仍保持锚点。对端探针显式关闭通知，UI 中提交的消息使用正常发送，并按实际投递情况通过确认入口核对。日志保留确认入口回退记录。第 1 轮 · 第 2 轮 · 第 3 轮 · 历史最早页 · 聊天截图
 
-最终包的联系人、Files 故障、四档布局、丢确认、贴图及双 Gateway 权限全部通过。组合脚本未设置 `SYNCWAVE_TEST_AGENT_RUNTIME_READY=1`，Agent 局部用例第一次按缺少运行时断言而超时。同一个带固定运行时的包按实际配置单独复跑通过，覆盖本地密钥保护和房间来源 UI，无供应商推理。待发和 Collaboration 进程重启也在最终包通过。Gateway B 首次重启回归恢复了此前消息和目录，随后新消息在 20 秒窗口未出现。该消息已在隔离 PostgreSQL 查到序号 3，所在分片是 8，位于已有通知积压的 Push 分片。[组合日志](row-anchor-final-desktop.log) · [正确配置后 Agent](row-anchor-final-agent-local.log) · [首轮重启日志](row-anchor-final-restart.log) · [现场流量积压](row-anchor-post-ui-stream-state.jsonl)
+最终包的联系人、Files 故障、四档布局、丢确认、贴图及双 Gateway 权限全部通过。组合脚本未设置 `SYNCWAVE_TEST_AGENT_RUNTIME_READY=1`，Agent 局部用例第一次按缺少运行时断言而超时。同一个带固定运行时的包按实际配置单独复跑通过，覆盖本地密钥保护和房间来源 UI，无供应商推理。待发和 Collaboration 进程重启也在最终包通过。Gateway B 首次重启回归恢复了此前消息和目录，随后新消息在 20 秒窗口未出现。该消息已在隔离 PostgreSQL 查到序号 3，所在分片是 8，位于已有通知积压的 Push 分片。组合日志 · 正确配置后 Agent · 首轮重启日志 · 现场流量积压
 
-四项真实同步恢复回归均通过同一最终包，包括延迟历史的 WebSocket 缓冲、截断单房间变更后恢复、截断新建测试账号的控制事件后重建目录，以及同时恢复两个房间的预算。PostgreSQL 操作由 Windows 原生夹具连接到隔离 Collaboration 库，范围限于当次测试新建的帐号或房间。断言保留同步依赖、正式消息和目录结果。此证据补足 `CHAT-STATE` 的部分恢复顺序，四种事件顺序的全组合仍未覆盖。[四项同步恢复](row-anchor-native-sync.log) · [目录重建截图](row-anchor-final-chat-sync-reset.png)
+四项真实同步恢复回归均通过同一最终包，包括延迟历史的 WebSocket 缓冲、截断单房间变更后恢复、截断新建测试账号的控制事件后重建目录，以及同时恢复两个房间的预算。PostgreSQL 操作由 Windows 原生夹具连接到隔离 Collaboration 库，范围限于当次测试新建的帐号或房间。断言保留同步依赖、正式消息和目录结果。此证据补足 `CHAT-STATE` 的部分恢复顺序，四种事件顺序的全组合仍未覆盖。四项同步恢复 · 目录重建截图
 
-Gateway B 的功能复跑仍实际停止并恢复进程，随后先等客户端收到该连接的新 `connection.ready` 再从对端发送。最初对 `onState` 的等待不适用，Main 在实际 ready 帧到来时通过 connect 结果完成连接并继续转发该帧。通过实际 ready 帧确认后，断线期间遗漏的消息和目录均恢复，重连后的新消息也收到，退出 0。[错误等待通道的对照](row-anchor-final-reconnect-ready.log) · [验证](row-anchor-wire-final-reconnect.log)
+Gateway B 的功能复跑仍实际停止并恢复进程，随后先等客户端收到该连接的新 `connection.ready` 再从对端发送。最初对 `onState` 的等待不适用，Main 在实际 ready 帧到来时通过 connect 结果完成连接并继续转发该帧。通过实际 ready 帧确认后，断线期间遗漏的消息和目录均恢复，重连后的新消息也收到，退出 0。错误等待通道的对照 · 验证
 
 ## 打包版最大帧与跨页读取
 
-早期最大帧用例观察原始 Gateway 收件端，打包 Electron Main 虽已向 WebSocket 库配置 512 KiB，却在收到正文后仍按 64 KiB 二次拒绝。将实际打包 renderer 加入接收方，在同次发送利用真实独立 WebSocket 对照后，旧包在 IPC 收件处超时。Main 统一使用协议 `MAX_MESSAGE_WIRE_BYTES` 后，500 人群中 492,924 字节、默认两人群中 482,444 字节的合法帧均以同一消息身份完整通过 IPC 并出现在聊天列表。两个测试均验证真实持久状态、剩余历史一致和超一字节拒绝。[旧包超时](row-anchor-packaged-wire-baseline.log) · [500 人打包用例](row-anchor-packaged-wire-final-500.log) · [默认打包用例](row-anchor-packaged-wire-final-default.log) · [新包哈希](row-anchor-wire-package-sha256.json)
+早期最大帧用例观察原始 Gateway 收件端，打包 Electron Main 虽已向 WebSocket 库配置 512 KiB，却在收到正文后仍按 64 KiB 二次拒绝。将实际打包 renderer 加入接收方，在同次发送利用真实独立 WebSocket 对照后，旧包在 IPC 收件处超时。Main 统一使用协议 `MAX_MESSAGE_WIRE_BYTES` 后，500 人群中 492,924 字节、默认两人群中 482,444 字节的合法帧均以同一消息身份完整通过 IPC 并出现在聊天列表。两个测试均验证真实持久状态、剩余历史一致和超一字节拒绝。旧包超时 · 500 人打包用例 · 默认打包用例 · 新包哈希
 
-进一步实测，累计六条合法最大正文的原历史响应为 2,361,668 字节，超出桌面 HTTP 层的 2 MiB 上限。重开房间时界面报告消息不可用。Collaboration 按原请求计数和响应字节限制保留有序前缀，按序号前后读和变更同步都只推进已纳入的游标范围，预留 4 KiB 给封套和游标。[修复前重新打开房间](row-anchor-packaged-large-history-probe.log)
+进一步实测，累计六条合法最大正文的原历史响应为 2,361,668 字节，超出桌面 HTTP 层的 2 MiB 上限。重开房间时界面报告消息不可用。Collaboration 按原请求计数和响应字节限制保留有序前缀，按序号前后读和变更同步都只推进已纳入的游标范围，预留 4 KiB 给封套和游标。修复前重新打开房间
 
-以原生 Release Collaboration、同一打包版和 `SYNCWAVE_TEST_WIRE_REOPEN=1` 复测。默认两人群和 500 人群各持久化七条最大正文，使用三种游标各读两页。`before_seq`、`after_seq` 和 `after_change` 的最大响应分别为 1,968,115、1,968,115、1,968,065 字节，检查完整有序序列，重开房间后桌面读到正式消息。500 人群 492,924 字节 IPC 首帧依然通过。第一次 500 人复验的原始投递排入已积压的分片 8；一次复跑用重复使用的接收账号时，重开后目录中未显示测试房间。最终改用本次新注册、加入同一 500 人群的接收账号进行受控历史复验。两次失败证据保留，目录问题和默认通知压力不由这条边界测试覆盖。分页改动后同一隔离栈的四项真实同步恢复复验再次通过。[Collaboration 构建](row-anchor-page-budget-build.log) · [二进制哈希](row-anchor-page-budget-collaboration-sha.json) · [两人群](row-anchor-page-budget-final-default.log) · [500 人首轮投递](row-anchor-page-budget-final-max.log) · [复用账号目录](row-anchor-page-budget-max-reopen.log) · [500 人最终复验](row-anchor-page-budget-max-fresh-recipient.log) · [同步复验](row-anchor-page-budget-native-sync.log)
+以原生 Release Collaboration、同一打包版和 `SYNCWAVE_TEST_WIRE_REOPEN=1` 复测。默认两人群和 500 人群各持久化七条最大正文，使用三种游标各读两页。`before_seq`、`after_seq` 和 `after_change` 的最大响应分别为 1,968,115、1,968,115、1,968,065 字节，检查完整有序序列，重开房间后桌面读到正式消息。500 人群 492,924 字节 IPC 首帧依然通过。第一次 500 人复验的原始投递排入已积压的分片 8；一次复跑用重复使用的接收账号时，重开后目录中未显示测试房间。最终改用本次新注册、加入同一 500 人群的接收账号进行受控历史复验。两次失败证据保留，目录问题和默认通知压力不由这条边界测试覆盖。分页改动后同一隔离栈的四项真实同步恢复复验再次通过。Collaboration 构建 · 二进制哈希 · 两人群 · 500 人首轮投递 · 复用账号目录 · 500 人最终复验 · 同步复验
 
 ## 四类事件的打包版顺序矩阵
 
-Windows 打包 Electron 同时运行发送和接收两端，分别连接真实 Gateway A/B。`node --test tests/chat-packaged-reconciliation.e2e.mjs` 使用隔离栈 38101–38105。每回合先从正常输入框发送目标消息，局部代理扣留该条真实 HTTP ACK 和两端的真实 `message.created`。通过后一条合法标记消息触发两端的 `after_seq` 缺口读；只快进 renderer 的定时器以触发现有校准，`/v1/sync` 与两端随后发起的 `after_change` 访问真实服务。历史和变更响应实际包含同一目标消息。按 24 种排列放行已捕获的响应，所有回合两端均出现同 ID 的一条正式消息，发送侧待发归零。接收方历史逐 ID 及序号对账到 49 条。HTTP 和 WebSocket 保持真实传输，主进程请求超时仍使用实际时钟。矩阵退出 0，用时约 222 秒。[矩阵日志](reconciliation-packaged-four-source-full.log) · [产物哈希](reconciliation-artifacts-sha256.json)
+Windows 打包 Electron 同时运行发送和接收两端，分别连接真实 Gateway A/B。`node --test tests/chat-packaged-reconciliation.e2e.mjs` 使用隔离栈 38101–38105。每回合先从正常输入框发送目标消息，局部代理扣留该条真实 HTTP ACK 和两端的真实 `message.created`。通过后一条合法标记消息触发两端的 `after_seq` 缺口读；只快进 renderer 的定时器以触发现有校准，`/v1/sync` 与两端随后发起的 `after_change` 访问真实服务。历史和变更响应实际包含同一目标消息。按 24 种排列放行已捕获的响应，所有回合两端均出现同 ID 的一条正式消息，发送侧待发归零。接收方历史逐 ID 及序号对账到 49 条。HTTP 和 WebSocket 保持真实传输，主进程请求超时仍使用实际时钟。矩阵退出 0，用时约 222 秒。矩阵日志 · 产物哈希
 
-另从真实双 Gateway 取两端的 v5 创建帧，取真实历史、发送确认与撤回后的变更页，在生产消息和待发模型中重放全部顺序及重复输入。发送侧 24 种、接收侧 6 种在每个前缀检查唯一正式消息、连续进度和待发状态，晚到的旧正文无法复活撤回。这项模型测试补充了逐回调对账。在打包版中也独立验证真实确认先到和真实创建先到。[生产模型复验](reconciliation-orders.log) · [打包版复验](reconciliation-regression.log)
+另从真实双 Gateway 取两端的 v5 创建帧，取真实历史、发送确认与撤回后的变更页，在生产消息和待发模型中重放全部顺序及重复输入。发送侧 24 种、接收侧 6 种在每个前缀检查唯一正式消息、连续进度和待发状态，晚到的旧正文无法复活撤回。这项模型测试补充了逐回调对账。在打包版中也独立验证真实确认先到和真实创建先到。生产模型复验 · 打包版复验
 
-丢确认场景扩大到 100 次。在上游真实返回接受成功后断开回应，同时暂时隔离独立校准，让待发走测试指定的用户入口。50 条用原键重试并收到相同消息身份，50 条直接查询发送状态，100 条均核对持久终态并恢复为正式消息。对端用真实分页历史去重、对账序号 1–100。组合脚本各阶段退出 0。[100 次确认丢失及其他回归](reconciliation-regression.log) · [退出码](reconciliation-exits.json)
+丢确认场景扩大到 100 次。在上游真实返回接受成功后断开回应，同时暂时隔离独立校准，让待发走测试指定的用户入口。50 条用原键重试并收到相同消息身份，50 条直接查询发送状态，100 条均核对持久终态并恢复为正式消息。对端用真实分页历史去重、对账序号 1–100。组合脚本各阶段退出 0。100 次确认丢失及其他回归 · 退出码
 
 ## Redis 租约查询的分段容量复测
 
-Push 在真实 Windows Release 产物中分开记录用户连接索引 pipeline 和连接租约 MGET 的次数及累计微秒。复测仍为既有双 Gateway 隔离栈、500 真实用户和 B1/B5/B10 每档 1,000 条，使用 `SYNCWAVE_CAPACITY_NOT_OFFLINE_PUSH=1` 测量在线路线。首次新建的测试群被分到有通知积压的分片 12。三档均有 1,000 条真实接受和落库，窗口内收端未观测到该群的推送。指标返回的全是背景事件，不能用于估计 500 在线路径。[失败首轮](reconciliation-lease-query-capacity.json) · [当轮采样](reconciliation-lease-query-metrics.jsonl)
+Push 在真实 Windows Release 产物中分开记录用户连接索引 pipeline 和连接租约 MGET 的次数及累计微秒。复测仍为既有双 Gateway 隔离栈、500 真实用户和 B1/B5/B10 每档 1,000 条，使用 `SYNCWAVE_CAPACITY_NOT_OFFLINE_PUSH=1` 测量在线路线。首次新建的测试群被分到有通知积压的分片 12。三档均有 1,000 条真实接受和落库，窗口内收端未观测到该群的推送。指标返回的全是背景事件，不能用于估计 500 在线路径。失败首轮 · 当轮采样
 
-保留原队列和夹具，用新群复跑。三档分别完成 1,000/1,000 条持久和全量投递，实际逐端收件分母各为 500,000。B1、B5、B10 的在线尾 P99 为 12.53、1,730.22、2,392.58 ms，B10 落库观察 P99 为 1,713.29 ms，整轮因在线尾上限仍为退出 1。采样区间累计 3,133 次租约目标读取，涵盖本轮 3,000 条测量事件和 133 条通知故障路径。平均总读取 3.620 ms，其中查询用户连接索引的 pipeline 为 2.492 ms，租约值 MGET 为 0.803 ms。其余约 0.325 ms 包含准备、解析、目标校验与逻辑开销。后续性能改动优先针对已定位的索引读，并复验跨 Gateway、成员失权和默认通知链路。原计划容量门槛继续适用。[复跑结果](reconciliation-lease-query-rerun.json) · [采样前](reconciliation-lease-rerun-before.jsonl) · [采样后](reconciliation-lease-rerun-after.jsonl) · [Release 构建](reconciliation-push-metrics-build.log) · [Push 产物哈希](reconciliation-push-metrics-sha256.json)
+保留原队列和夹具，用新群复跑。三档分别完成 1,000/1,000 条持久和全量投递，实际逐端收件分母各为 500,000。B1、B5、B10 的在线尾 P99 为 12.53、1,730.22、2,392.58 ms，B10 落库观察 P99 为 1,713.29 ms，整轮因在线尾上限仍为退出 1。采样区间累计 3,133 次租约目标读取，涵盖本轮 3,000 条测量事件和 133 条通知故障路径。平均总读取 3.620 ms，其中查询用户连接索引的 pipeline 为 2.492 ms，租约值 MGET 为 0.803 ms。其余约 0.325 ms 包含准备、解析、目标校验与逻辑开销。后续性能改动优先针对已定位的索引读，并复验跨 Gateway、成员失权和默认通知链路。原计划容量门槛继续适用。复跑结果 · 采样前 · 采样后 · Release 构建 · Push 产物哈希
 
-此轮结束时复核 通知任务 9.9。该任务使用现有生产 Push 流程，自测覆盖三条消息和进入数据库 `retry_wait` 的通知任务，真实通知意图流已被 worker 读空。报告确认消息及在线投递在供应商连接失败时仍成功。默认热群压测仍须覆盖真实通知意图流的吞吐与饱和时的在线投递。[同频 9.9 的三条消息实测](../../im-core-capabilities/phase9/20261219-notifications-decoupling/REPORT.md)
+此轮结束时复核任务 9.9。该任务使用现有生产 Push 流程，自测覆盖三条消息和进入数据库 `retry_wait` 的通知任务，真实通知意图流已被 worker 读空。报告确认消息及在线投递在供应商连接失败时仍成功。默认热群压测仍须覆盖真实通知意图流的吞吐与饱和时的在线投递。 9.9 的三条消息实测
 
 ## 用户连接索引的同房间容量对照
 
-`SYNCWAVE_CAPACITY_DIAGNOSTIC_ROOM` 仅用于关闭离线通知的突发诊断。压测复用该隔离栈原先已跑通的 500 人测试群，从真实 PostgreSQL 对账 500 个活跃成员，从授权历史查询对照持久序号起点，再连接双 Gateway。每轮起点和产物哈希均写入证据；正常基准仍创建新群并走原参数。四轮各有 1,000 条 B1/B5/B10，全部持久且全量逐端对账。[基线](index-pair-baseline.json) · [双连接方案](index-pair-parallel.json) · [用户索引第一轮](index-pair-string-index-rerun.json) · [确认轮](index-pair-string-index-confirm.json)
+`SYNCWAVE_CAPACITY_DIAGNOSTIC_ROOM` 仅用于关闭离线通知的突发诊断。压测复用该隔离栈原先已跑通的 500 人测试群，从真实 PostgreSQL 对账 500 个活跃成员，从授权历史查询对照持久序号起点，再连接双 Gateway。每轮起点和产物哈希均写入证据；正常基准仍创建新群并走原参数。四轮各有 1,000 条 B1/B5/B10，全部持久且全量逐端对账。基线 · 双连接方案 · 用户索引第一轮 · 确认轮
 
 | 诊断样本 | Redis 用户索引平均 | B10 在线尾 P99 | B10 落库 P99 | B10 接受 P99 | B10 每秒实际接受 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -172,14 +176,1325 @@ Push 在真实 Windows Release 产物中分开记录用户连接索引 pipeline 
 | 用户字符串索引第一轮 | 1.81 ms | 891.29 ms | 677.07 ms | 88.77 ms | 199.60 |
 | 用户字符串索引确认轮 | 1.83 ms | 722.02 ms | 449.74 ms | 61.37 ms | 241.77 |
 
-并行拆批的整个 Redis 读取由平均 4.33 ms 升到 4.61 ms，B5 在线尾也从 821.02 ms 升到 1,543.25 ms，已撤回。保留用户连接列表的字符串索引和有界 MGET；两次 B10 在线诊断均通过 2 秒尾延迟、2 秒落库和 100 ms 接受的硬预算，接受 P99 的 50 ms 目标仍未达到。两轮接受速率比旧实现低，索引分段采样只用于定位读开销，不能把端到端降幅全部归因于索引。全计划的默认通知和混合 `CHAT-S` 未由此覆盖。[基线采样](index-pair-baseline-before.jsonl) · [基线结束](index-pair-baseline-after.jsonl) · [确认轮起始](index-pair-string-index-confirm-before.jsonl) · [确认轮结束](index-pair-string-index-confirm-after.jsonl)
+并行拆批的整个 Redis 读取由平均 4.33 ms 升到 4.61 ms，B5 在线尾也从 821.02 ms 升到 1,543.25 ms，已撤回。保留用户连接列表的字符串索引和有界 MGET；两次 B10 在线诊断均通过 2 秒尾延迟、2 秒落库和 100 ms 接受的硬预算，接受 P99 的 50 ms 目标仍未达到。两轮接受速率比旧实现低，索引分段采样只用于定位读开销，不能把端到端降幅全部归因于索引。全计划的默认通知和混合 `CHAT-S` 未由此覆盖。基线采样 · 基线结束 · 确认轮起始 · 确认轮结束
 
-隔离 Redis 为 Gateway 增加现有键范围内的 `MGET`、`EVAL`，保持原 AOF。原生 Redis 重启后，第一次已知房间历史前置查询返回 503，压测没有发消息。随后真实 Redis 房间序号和 PostgreSQL 的已持久序号均查到 9,000，未写入序号或清库，重新前置读取通过。新产物的 5 项租约单测和真实双设备、慢端、失权回归通过。双设备分属两个 Gateway，关闭其一保留另一个，实际 Push 清除已关闭连接的残项，关闭最后一个连接后索引删除。慢端首次回归按旧假设只查一页，字节分页返回了五条。复验跟随 `next_after_seq`，10 轮共恢复 100 条。失权回归以授权实体对端观测并验证 100 次移除后拒绝。[Redis 后首轮探针](index-pair-string-index.log) · [Release 构建](index-pair-string-index-build.log) · [单测](index-pair-string-index-unit.log) · [首次故障复验](index-pair-string-index-realtime-regression.log) · [通过的真实故障复验](index-pair-string-index-realtime-regression-rerun.log)
+隔离 Redis 为 Gateway 增加现有键范围内的 `MGET`、`EVAL`，保持原 AOF。原生 Redis 重启后，第一次已知房间历史前置查询返回 503，压测没有发消息。随后真实 Redis 房间序号和 PostgreSQL 的已持久序号均查到 9,000，未写入序号或清库，重新前置读取通过。新产物的 5 项租约单测和真实双设备、慢端、失权回归通过。双设备分属两个 Gateway，关闭其一保留另一个，实际 Push 清除已关闭连接的残项，关闭最后一个连接后索引删除。慢端首次回归按旧假设只查一页，字节分页返回了五条。复验跟随 `next_after_seq`，10 轮共恢复 100 条。失权回归以授权实体对端观测并验证 100 次移除后拒绝。Redis 后首轮探针 · Release 构建 · 单测 · 首次故障复验 · 通过的真实故障复验
 
 ## Windows 原生通知消费与默认容量
 
-使用 `tests/chat-native-notifications.ps1` 只在现有隔离 Windows fixture 增配 Notifications。脚本在 38132 的隔离 PostgreSQL 建独立库和 runtime/migrator 角色，执行真实迁移；Redis/NATS 增加各自的最小 `notifications` 权限，继续使用各自的原目录。`-Action worker` 启动原生 Release `notifications-worker` 消费真实持久通知意图。供应商启用列表为空，测试账号没有登记推送令牌。本轮采样的 Notifications 数据库有 1,002,654 条 `no_target`，包含旧积压和本轮事件，实际 provider tasks/attempts 均为 0。[原生构建](native-notifications-notifications-build.log) · [组件哈希](native-notifications-default-capacity-binaries.json) · [通知库统计](native-notifications-post-hot-notifications-stats.json)
+使用 `tests/chat-native-notifications.ps1` 只在现有隔离 Windows fixture 增配 Notifications。脚本在 38132 的隔离 PostgreSQL 建独立库和 runtime/migrator 角色，执行真实迁移；Redis/NATS 增加各自的最小 `notifications` 权限，继续使用各自的原目录。`-Action worker` 启动原生 Release `notifications-worker` 消费真实持久通知意图。供应商启用列表为空，测试账号没有登记推送令牌。本轮采样的 Notifications 数据库有 1,002,654 条 `no_target`，包含旧积压和本轮事件，实际 provider tasks/attempts 均为 0。原生构建 · 组件哈希 · 通知库统计
 
-默认消息热群 B 从实际通知流为空、消息 Push 消费者 pending/ack_pending 都为 0 起步，500 端在线分布在双 Gateway，真实通知 worker 在跑。三档共 3,000 条接受、持久化。B1 至观察窗末仅 504/1,000 条完整送达，已完整送达样本的在线尾 P99 为 32,064.64 ms。B5、B10 各有 1,000 条落库，观察窗内完整到达均为 0。B10 接受 P99 12.39 ms、落库观察 P99 1,556.4 ms。测后采样中通知流达到 134,186,931 / 134,217,728 字节，同期在线 Push pending 超过 2,000。验证结论为失败。[空队列起点](native-notifications-default-hot-preflight.jsonl) · [默认热群](native-notifications-default-hot.json) · [退出摘要](native-notifications-default-capacity-exits.json) · [队列采样](native-notifications-drain-state.jsonl)
+默认消息热群 B 从实际通知流为空、消息 Push 消费者 pending/ack_pending 都为 0 起步，500 端在线分布在双 Gateway，真实通知 worker 在跑。三档共 3,000 条接受、持久化。B1 至观察窗末仅 504/1,000 条完整送达，已完整送达样本的在线尾 P99 为 32,064.64 ms。B5、B10 各有 1,000 条落库，观察窗内完整到达均为 0。B10 接受 P99 12.39 ms、落库观察 P99 1,556.4 ms。测后采样中通知流达到 134,186,931 / 134,217,728 字节，同期在线 Push pending 超过 2,000。验证结论为失败。空队列起点 · 默认热群 · 退出摘要 · 队列采样
 
-默认独立房间首次在真实创建接口遇到 503，停在建房阶段。复跑用同一合成账号夹具，在上述热群的隔离通知积压仍存在时执行。六档各 1,000 条接受并落库；A1、A5 全量到达但在线尾为 2,245.74、1,471.00 ms，A10 只完整到达 800/1,000；F1 全量到达，F5 超在线预算，F10 只完整到达 800/1,000。该压力复跑同时记录了不同房间与热群共享通知流时的影响。安静条件下的独立容量仍需按冻结拓扑复验。[建房失败](native-notifications-default-independent.log) · [真实压力复跑](native-notifications-default-independent-rerun.json)
+默认独立房间首次在真实创建接口遇到 503，停在建房阶段。复跑用同一合成账号夹具，在上述热群的隔离通知积压仍存在时执行。六档各 1,000 条接受并落库；A1、A5 全量到达但在线尾为 2,245.74、1,471.00 ms，A10 只完整到达 800/1,000；F1 全量到达，F5 超在线预算，F10 只完整到达 800/1,000。该压力复跑同时记录了不同房间与热群共享通知流时的影响。安静条件下的独立容量仍需按冻结拓扑复验。建房失败 · 真实压力复跑
+## 消息级通知扇出后的默认容量复测
+
+原生 Windows 隔离栈跑新 Collaboration Persist、Outbox、Notifications Worker 和 Realtime Push。通知流用 `SYNCWAVE_NOTIFICATION_FANOUT`，测试保持默认离线推送选项。真实私聊/群聊冒烟测试覆盖单条来源、重发幂等、无可用设备、禁用离线通知、普通调用者拒绝、游标与撤回后的资格。外部通知供应商关闭。
+
+另在隔离栈按实际可执行文件路径停止 Notifications Worker。发送群聊消息后 Gateway B 收到同一服务端消息 ID，PostgreSQL 中通知 Outbox 已发布，Notifications 数据库尚无对应记录。等待原 Redis 所有权键过期并启动实际 Worker 后，该事件落成唯一一条 `no_target`。本轮 2/2 退出 0，覆盖进程停机和恢复的一个窗口。停机测试
+
+满流单轮复验同样退出 0、2/2。测试空流下临时设置 `max_msgs=1` 并停止真实 Notifications Worker。第一条通知进入流，第二条 IM 消息仍正常落库并由 Gateway B 投递，同时 Outbox 保留可重试的发布失败。恢复原配置、启动 Worker 后，两条消息均有唯一来源记录。这是实际 JetStream 拒收和完整收敛，不包含满流下的所有容量档位或重复故障次数。满流测试
+
+使用真实 Outbox 凭据在私聊和群聊分别把原始事件重新发布为一个新 JetStream 序号，等待已部署消费者的 ACK 游标。通知数据库仍各只有一个来源。再次发布序号非法的合成事件，确认 ACK 后可读取同一流序号的本地脱敏死信。退出 0、1/1。重投与死信
+
+从真实 500 人压测房间读取已落库消息，对同一权限入口连续读取 100、100、100、100、99 条，结果与 PostgreSQL 活跃成员除发送者后的列表完全一致。无漏项或重复，退出 0、2/2。分页验证
+
+启用隔离 iOS JPush 测试任务，以本机关闭端口检验真实连接失败。首次先生成了来源、意图与设备任务，旧 Identity 回答批量会话入口 404，Worker 因校验失败没有调用供应商。以当前代码重新构建隔离 Identity，保持 PG 数据原样，并配置已 provision 的 Notifications caller，确认同一入口 200 与有效会话。复测显示 Windows 约 2.1 秒才返回闭口拒连，1.5 秒的试验超时先触发了未知结果分支。将该拒连用例的测试超时设为 5 秒、任务租约 8 秒，保留拒连错误分类和失败不计成功的断言。最终三条消息全部接受、落库且在线送达，每条离线任务实测连接拒绝并进入 `retry_wait`，退出 0。未连接外部通知供应商。入口 404 首轮 · 超时复现 · 拒连复验
+
+| 测试窗口 | 阶段 | 接受 / PG / 全端收到 | 接受 P99 | 落库 P99 | 在线尾 P99 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 初次 500 在线 | B1 | 1000 / 1000 / 1000 | 46.11 ms | 512.15 ms | 483.10 ms |
+| 初次 500 在线 | B5 | 1000 / 1000 / 1000 | 78.25 ms | 10268.13 ms | 9597.79 ms |
+| 初次 500 在线 | B10 | 1000 / 1000 / 1000 | 68.97 ms | 11366.21 ms | 10402.41 ms |
+| 服务恢复后 500 在线 | B1 | 1000 / 1000 / 1000 | 16.04 ms | 54.27 ms | 24.90 ms |
+| 服务恢复后 500 在线 | B5 | 1000 / 1000 / 1000 | 37.81 ms | 837.88 ms | 807.81 ms |
+| 服务恢复后 500 在线 | B10 | 1000 / 1000 / 1000 | 54.85 ms | 2683.70 ms | 2660.08 ms |
+| 10 个独立私聊 | A1 | 1000 / 1000 / 1000 | 16.66 ms | 218.00 ms | 194.38 ms |
+| 10 个独立私聊 | A5 | 1000 / 1000 / 1000 | 44.46 ms | 298.33 ms | 258.17 ms |
+| 10 个独立私聊 | A10 | 1000 / 1000 / 1000 | 18.44 ms | 513.85 ms | 476.80 ms |
+| 10 个独立私聊 | F1 | 1000 / 1000 / 1000 | 15.12 ms | 56.09 ms | 10.99 ms |
+| 10 个独立私聊 | F5 | 1000 / 1000 / 1000 | 28.28 ms | 65.33 ms | 17.14 ms |
+| 10 个独立私聊 | F10 | 1000 / 1000 / 1000 | 25.46 ms | 549.32 ms | 508.63 ms |
+
+独立私聊首次测量用了已存在房间，脚本把游标错误地从 0 开始，真实第一条在线帧从 2601 开始被记为失败。更正脚本，在开始计时前用 PostgreSQL 房间头与对端可读历史绑定起点，保留逐条顺序、全端分母和全部预算。复测 A1/A5/A10 达标，F10 超出 500 ms。B10 复测同时超出线上尾延迟与落库的 2 s 门槛。私聊初次试验 · 修正后复测 · 热群突发复测
+
+10 分钟 S 热群实际 500 连接、250/250 分布、50 个发送者、每秒 50 条的发起计划。25,675 次尝试，25,310 接受，窗口内 15,840 落库且 24,439 全端接收，累计收到 12,220,083/12,655,000 条端点投递。错误包括 100 次队列 503、265 次请求超时，发起计划跳过 4,325 个槽。实际持续 600 秒这一轮为 `failed`，未搭配有效模型。序列和持久化 Worker 在 UTC 07:02:58 左右退出，在线 Push 随后因租约过期退出。Redis 日志另记录 AOF 刷盘长尾，但没有证据把所有退出都归因于刷盘。恢复后群内 PG 序号 1–28,432 连续且唯一，28,432 条通知来源都发布并被领取，无 token 的受测群产生 0 条逐用户意图。持久化总数包括响应不明确的写入，压测输出没有逐条记录这些请求的键，不能用聚合数推定每个失败请求的最终状态。S 和初次 B · 队列 · PG 回对与索引 · 通知回对与索引
+
+热群初次失败时消息队列的待处理增长主要出现在 Seq 及其后续 Persist。通知流采样在起量时只有少量消息。此次结论支持职责解耦，不构成 500 在线容量通过。需要按阶段计时、用稳定环境复跑 B/S、完成默认通知故障矩阵和独立验收。
+
+补采 Seq 128 条一组的排队与调用延迟。采样轮 B10 在线尾 P99 为 194.13 ms、落库 P99 为 278.78 ms，但接受 P99 达到 111.78 ms，仍超过 100 ms。窗口采样 Redis 准备与缓存 P99 最高约 9.96 ms，已揭示环境和负载变化能把瓶颈分别推到接收端或序列队列。后续将两个 Redis 写入的 owner 校验与操作合入 Lua。真实 Redis/NATS/PostgreSQL 的 prepared/redelivery 用例退出 0，同时断言失效 owner 无法分配新序号或写入缓存。阶段数据 · 采样时负载 · 当前 owner 回归
+
+Lua owner 校验候选的后续 S 持续 600 秒，双 Gateway 各 250 个真实在线，50 并发共发送 30,000 条文本，未跳过槽或出现文本错误。30,000 条全落库，15,000,000/15,000,000 次在线端点投递完整。20 条媒体均落库且送达全部 10,000 个端点，末端 Seq、Persist 与通知流已回落。部分热群窗口序列队列明显增长，S 在线尾 P99 为 55.83 s、落库 P99 为 55.75 s，历史/已读/媒体辅助合计记录 4 次失败，未包含真实 Agent。B1、B5、B10 均有指标超出冻结阈值。整轮退出 1。此轮改变了持续吞吐和最终收敛的证据，仍不足以证明稳定低延迟和混合容量。运行数据 · 队列 · Seq 耗时 · 运行产物
+
+更新隔离 Identity 后，A1/A5/A10 和 F1/F5/F10 都以每档 1,000 次通过。文本 A10 在线尾 P99 356.24 ms，文件 F10 242.05 ms。B1/B5 到 500 个在线端的全量收敛与延迟达标。B10 的 1,000 条同样全量落库及送达，线上尾 P99 909.38 ms、落库 P99 500.80 ms，接受 P99 为 180.52 ms，单项仍超出 100 ms。这轮将当前可重现的失分收窄到 B10 接受链路，尚须量化 Identity 复核、服务端处理与客户端观察耗时。A/F · B · 退出状态
+
+HTTP 接受分段复测仍各完成 1,000/1,000 落库与全端接收。B5、B10 的端到端接受 P99 分别为 155.90 ms、182.64 ms，B10 落库 P99 为 15.83 s。在 B10 附近的八个 128 请求完成批次中，Identity 验证批次 P99 最大 5.87 ms，含 Identity 的服务端接受批次 P99 最大 114.98 ms。批次按完成时刻切分，可能跨档位，不能将其最大值当作整档 P99，也不能把客户端与服务端 P99 相减归因。下轮需细分 Identity 验证之后的 Redis 幂等、PG 读取、JetStream PubAck 和持久化等待，定位超标窗口。接受采样运行 · 服务端分段 · 构建
+
+### 同房间接受和落库分段
+
+固定前一轮的 500 人房间和 500 个合成账号，保持默认通知开启。比较从真实 PG 房间头和授权历史核对的序号开始，三个档位各试 1,000 条。B10 接受 79.05 ms、落库 1,578.43 ms、在线尾 1,105.80 ms，均为 P99。B5 接受 124.05 ms，落库 2,548.28 ms，未达标。每档全部落库并送达 500,000/500,000 次。B5 附近的 128 条批次中出现发布前 Redis P99 241.57 ms、JetStream PubAck P99 210.16 ms、PG 幂等查询 P99 127.70 ms 和权限快照 P99 8.55 ms。落库消费者开始处理时的接受后年龄 P99 达 2,531.16 ms，所在批次 PG 事务 P99 16.77 ms。该年龄包含 Seq 和消费者等待，不能用百分位相减求单一队列耗时。负载 · 接受 · 落库 · 队列
+
+领取、接管及释放改为 Redis 原子操作。真实 Redis 回归覆盖竞争领取者不会创建孤立标记，旧持有者在接管后无法删除现有记录及标记，现任持有者可同时释放。初次打包回归的两条测试在进入房间前失败，未发消息。直接探测发现 Gateway `/v1/sync` 返回 503，隔离 Identity 的命令与客户端配置入口返回 404。重新构建并启动当前 Identity 后，在原数据库、原包和原用例下同步可读取刚创建的会话，打包 Electron 的 100 次真实丢 ACK 全部恢复并持久化，同键重试和查询发送结果各 50 次，两种收发顺序亦通过。真实 Redis 回归 · 启动失败 · 打包复验
+
+Redis 原子领取之后的同房间复测三个接受 P99 为 25.70、58.23、91.14 ms。B10 落库 P99 为 2,938.65 ms，在线尾 P99 为 2,107.45 ms，仍失败。变更后的实际接受速率与基线不同，不能仅凭前后差值归因。原子领取容量
+
+将落库的消息插入和普通派生写入合为一条语句，保留先锁房间与单事务提交。用真实原生 PostgreSQL、运行时角色、上述已有容量房间执行 `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` 后回滚。计划使用房间主键和活跃成员联合索引，样本执行 3.573 ms。通知发布、会员分页、重投和毒消息真实回归 2/2。打包 Electron 在同一候选通过 100 次丢 ACK、两种收发顺序和私聊/群聊两套贴图，3/3。执行计划 · 扇出 · Windows 打包
+
+单语句候选在同房间的 B1、B5 成功。B10 全量落库和送达，接受 P99 70.97 ms，落库 P99 2,325.28 ms，在线尾 P99 2,273.05 ms，均以同一冻结阈值判定。该轮 B10 的实际接受速率是 297 条/秒，较上轮 247.49 条/秒高。Seq 排队批次 P99 最高约 1.40 秒，落库开始时距接受的批次 P99 超过 2.18 秒。当前证据仍指向累计排队，单条 SQL 的优化还不足以稳定通过 B10。负载 · Seq · Persist
+
+### 当前默认通知故障轮次
+
+同一候选默认通知开启。首次组合矩阵记录 Gateway B、Seq、Persist 各 10 轮实际重启后成功恢复，30 条连续序号均对账一致。Push 第一轮已落库，测试的观察连接却在更早的 Gateway 重启轮次已断开，导致原矩阵退出 1。修正观察连接的建立时机，并在 Push 重启后验证连接仍处于 OPEN，保留实际在线帧和持久序号断言。单独复测 Push 10/10，退出 0。NATS、Redis、PostgreSQL 以同一套候选继续执行。原组合矩阵 · Push 重跑
+
+该候选的 NATS、Redis、PostgreSQL 各完成 10/10，退出码均为 0。至此七类真实重启共覆盖 70 轮成功恢复。此处是确认改动之前的基线，新的 Seq 二进制作单独的重投与容量复测。NATS · Redis · PostgreSQL · 退出状态
+
+### Seq 普通历史消息确认
+
+真实 JetStream/Redis/PostgreSQL 测试用两个 `max_ack_pending=1` 的实验分片适配生产合同，分别制造已持久输入与已准备输入的真实 broker 重投。在真实 Seq Worker 中，前者没有重新分配序号或发布下游，后者以原序号发布两个下游，历史与临时消息处置检查通过，退出 0。重投
+
+同房间默认通知配对复测只替换 Seq 二进制，其余 Collaboration 进程恢复上一轮归档的精确哈希。三档都各落库并全端送达 1,000 条。B10 的接受、落库和在线尾 P99 分别为 58.08 ms、1,769.02 ms 和 2,031.53 ms，在线尾仍超过门槛。该轮实际接受速率 267.89 条/秒，低于上一轮的 297 条/秒。Seq 普通成功分支的本地 ACK 提交批次 P99 为 2–3 μs，此数值仅对应客户端调用耗时。Seq 排队批次最高约 0.95 秒。继续以新建热群和原持续速率进行诊断复验。同房间负载 · Seq · [Persist](seq-ack-candidate-bursts-persist.jsonl)
+
+新建热群的 600 秒诊断保持两个 Gateway 各 250 在线、50 个发送者与每秒 50 条。30,000 条文本全部接受并落库，15,000,000 次端点投递完整。21 条媒体全量收敛，121 次历史和 121 次已读请求全部成功，退出前关键流回落。文本接受、落库和在线尾 P99 分别为 17.36、61.56、25.55 ms。诊断的前置 B10 接受 P99 为 118.14 ms，且窗口缺少真实 Agent，整轮退出 1。诊断 · 队列
+
+发送计时增加独立线程选项。发送和观察仍使用同一实际服务、500 个真实 WS 连接、原负载和门槛。发送线程记录实际 HTTP 时钟，观察线程保存 WS 与 PG 原始时钟，在同一进程时间原点合并。配对使用同一个热群，共享线程 B10 接受/落库/在线尾 P99 分别为 81.29 ms/1,845.07 ms/2,824.22 ms，独立线程对应 17.64 ms/1,654.17 ms/1,775.62 ms；两轮 B10 的实际接受速率分别为 218.04 和 433.76 条/秒。独立线程在新群仍出现 B10 落库 2,422.40 ms 和在线尾 2,687.02 ms，另外 A1 在线尾 1,000.25 ms 超标。所有报价是单轮观测，结果仍有突发排队抖动。同房间共享 · 同房间独立 · 私聊复测 · 新群复测
+
+通知分页途中退出的用例以 103 名合成接收者实际创建群。第一批持久化后结束实际 Worker，移除下一页一名有效 iOS 目标，再等 Redis 租约退出并重启。验证游标代数只再增加一次、第一条意图身份一致、保留目标恰好一个新任务、被移除成员无意图或派发任务。测试使用闭口本地 JPush 配置，退出 0。真实页恢复
+
+### 路由合批与房间锁合并
+
+Push 合批读取在双 Gateway 上通过两会话、旧租约失效清理、同一设备重连取得新 ID，以及打包 Electron 的 100 次丢 ACK 和收发顺序回归。Redis 计数确认同房间大量消息使用实际合批读取。独立私聊/文件和同房间热群退出 0，新建热群 B10 的落库 P99 3,077.79 ms、在线尾 P99 2,543.25 ms，均超标。回归 · Push 计数 · 退出状态
+
+合并行锁的后续落库语句已在真实 PostgreSQL 的工作台容量房间中执行计划验证并回滚。连续执行相同输入时第二条返回没有新事件，事务内的消息、变更、Outbox 各仅一条。当前候选的通知权限检查覆盖清除、隐藏、黑名单两道当前读取，原页面与重投场景保持通过。Windows 包 4/4，包含默认通知开启时 65,536 字节输入、482,444 字节真实 v5 帧、100 次丢 ACK 及两套贴图。SQL · 通知 · 打包
+
+新版的私聊与文件、同房间三档通过。同房间 B10 接受 P99 18.32 ms、落库 1,770.96 ms、在线尾 1,577.49 ms。新群 B10 接受 P99 26.41 ms、落库 3,345.00 ms、在线尾 3,335.95 ms，仍失分。两次分别以 457.32 和 430.25 条/秒接受。新群分段采样中，Seq 排队批次 P99 最高约 0.86 秒，落库取到事件时的年龄批次 P99 逾 3.25 秒。保留两次全量收敛及门槛结论。私聊/文件 · 同房间 · 新群 · 运行二进制
+
+通知停机及流满的功能复验 10/10。之后增加单次探测的接受、在线和持久化时钟观测。定时版十轮探测中的第三轮接受耗时 100.73 ms，在线 1.71 ms、持久观测 225.40 ms。程序当轮以接受超时退出，保留原失败。后七轮把时限断言移至恢复及对账完成后，所有阈值沿用原值，七轮退出 0。此组为受控故障探测，不能代替每档 1,000 条的容量指标。功能十轮 · 定时第三轮 · 余下七轮
+
+### Seq 准备与缓存合并
+
+真实 Redis 测试确认前序号提示失效时索引与序号未改变，旧 owner 被拒绝，已存在的准备记录使重试保留原序号和缓存内容。新原生产物的同房间 B10 全量完成且通过，接受 P99 21.08 ms、落库 1,523.93 ms、在线尾 1,274.20 ms，实际接受速率 414.76 条/秒。新群在 379.61 条/秒的 B10 仍失败，落库/在线尾 P99 为 3,409.73/3,444.31 ms。对应 Seq 计数记录同房间合并写入的实际运行。Redis · 同房间 · 新群 · 阶段
+
+再次用原样二进制、同样的发送线程和同样 500 个账号测试刚完成首次突发的房间及长期复用房间，从真实 PG 已持久化序号开始，两个 B10 都失败。近期房间接受/落库/在线尾 P99 为 19.07/2,328.20/2,468.39 ms，长期房间为 23.02/4,425.54/4,597.09 ms。两轮均全量收敛，实际接受速率分别为 456.16 和 519.07 条/秒。房间创建时间不足以解释反复超标，需继续查突发期间串行阶段吞吐和积压。保留失败结果供独立复核。近期房间 · 长期房间
+
+### 通知 Outbox 批量发布与接受端开销
+
+只替换通知 Outbox 二进制，在同一房间、默认通知开启、独立发送线程和两次各 27 个一秒采样下，观察到待发布通知来源峰值由 205 条下降到 85 条，Collaboration DB 全部提交增量由 14,422 次减少到 8,915 次。两个采样窗还包含其他服务端请求，文件保留绝对计数及窗口。B10 的实际接受速率由 334.81 提高到 433.72 条/秒，接受、落库和在线尾 P99 变为 21.95/1,461.67/1,240.99 ms。批量后的 B5 接受 P99 仍达 126.54 ms。在其中 128 请求的采样批内，JetStream PubAck P99 达到 177.62 ms，同一秒量级的 Windows 全盘平均传输延迟观测为 36.73 ms。时间相关不能证明磁盘为单一原因。基线 · 基线队列 · 批量 · 批量队列 · 主机
+
+混合确认测试实际停止 Outbox 和通知 Worker，将四个合成来源持久化后再启动 Outbox。第一次 detached 测试启动没有创建实际发布进程，四个来源保持 pending。用隐藏的 PowerShell 子进程启动并核对预期 Outbox 可执行文件后重测。流容量一条时仅真实 PubAck 的一行变为 published，其余三行保留失败和重试状态。恢复原流配置后四条来源全部且各自仅入库一次，退出 0。启动失败 · 真实混合确认
+
+当前 Collaboration 构建复用 JetStream Context。首次复测在建房时收到 500，服务端反复记录缺少后来新增的数据库关系。隔离库当时仅到 14，重新构建同一工作树的 migrator 前先核对 1–14 的 SHA-384 全部相符，再在原隔离库前向应用 15–18、20–22。该轮保留原有消息、身份、队列及文件数据，随后同一二进制继续验证。迁移后 A/F 三档和新建热群 B 三档均退出 0，B10 接受、落库、在线尾 P99 为 18.44/1,306.23/1,209.19 ms。另一轮为持续负载准备时测试同样新建的热群，B5 接受 P99 102.13 ms，B10 落库和在线尾 P99 为 2,417.65/2,467.57 ms。两轮保留全部分母及失败，稳定突发门槛依然开放。迁移前 · 私聊/文件 · 热群 · 二进制
+
+当前候选又一次完成实际双 Gateway、500 在线、50 个发送者和 600 秒窗口。30,000 条文本和 20 条媒体全部落库，并分别完成 15,000,000 和 10,000 次端点投递。119 次历史和 119 次已读均成功。文本接受/落库/在线尾 P99 分别为 196.15/8,779.82/528.14 ms。落库 pending 采样峰值 378，测试后回落。前置 B 有两档超标，授权模型凭据复查仍是 401 `invalid_api_key`，所以这轮没有真实 Agent 负载，整轮退出 1。负载 · 积压 · 退出状态
+
+授权重放实测令通知 Worker 访问已关闭的本地权限端口。真实来源超时后记录脱敏死信。租约释放后，以专用数据库角色执行两次 `notifications-ops replay`，仅首次推进状态。重启指向真实权限服务的 Worker 后原消息进入 `no_target`，重放计数仅一条。退出 0。授权重放
+
+结合落库积压及验收抖动，已写完并严格校验[有序落库批次提案](../../../../../openspec/changes/im-ordered-persist-batches/proposal.md)。在隔离 broker 上先验证待确认窗口扩大后的重投顺序，分片前沿的生产机制仍待确定。
+
+### 当前候选七类重启复验
+
+2026-12-19，`4cda11caae719e9341481675174e7fb2992c66bc` 原生 Windows 隔离夹具。从 `syncwave-web/` 为七类角色分别执行 `node --test tests/chat-native-fault-matrix.e2e.mjs`，设置 `SYNCWAVE_TEST_NATIVE_FIXTURE` 指向隔离夹具、`SYNCWAVE_TEST_NOT_OFFLINE_PUSH=0`，并用 `SYNCWAVE_TEST_NATIVE_FAULT_ROLE` 每次选择一个角色。逐日志核对每类轮次 1–10 和实际新增序号，合计 70/70、各进程退出 0。结束后读取实际进程路径，Collaboration、Seq、Persist、Push、Outbox、Identity、Files 和 Gateway 的可执行文件哈希与容量候选清单一致。结束后的 Notifications Worker 哈希和归档清单不同，本组未记录每轮通知派发。恢复耗时包括测试控制脚本、依赖启动及业务可见性探测。退出码 · 容量候选的二进制清单
+
+| 注入点 | 通过 | 实测恢复窗口 |
+| --- | ---: | ---: |
+| Gateway B | 10/10 | 8.57–10.64 s |
+| Seq | 10/10 | 26.94–30.97 s |
+| Persist | 10/10 | 30.51–31.78 s |
+| Push | 10/10 | 24.31–30.93 s |
+| NATS | 10/10 | 14.81–36.41 s |
+| Redis | 10/10 | 27.98–41.33 s |
+| PostgreSQL | 10/10 | 57.35–63.06 s |
+
+本组覆盖七类进程重启和同键恢复。最终候选仍须核对其余 `CHAT-FAULT` 回归、容量、真实 Agent 并行和独立验收。
+
+### 2026-12-19 至 2026-12-20 原生续跑
+
+补跑群聊、待发和贴图时，发现 Push 进程仍在，16 个 Redis owner 键全部为空。历史查询和同键状态均能读到已提交记录。只在 Windows 381xx 隔离栈重新启动原 Push 二进制后，验明 16 个租约归属同一 worker，打包的双 Gateway 文本、群已读、撤回和权限回归通过。原 Redis 故障结果覆盖持久恢复，漏测了恢复后的在线投递。故障脚本已加上原生端点和夹具的对应检查、独立文件输出的 Windows 启动、worker 租约就绪及 Redis 重启后的新消息 WS 和 PG 对账。这个修正尚待按原 10 轮门槛复验。Push 就绪证据 · 在线恢复后的群聊复验
+
+第一次扩大待发回归时，因遗漏原生夹具变量，测试助手调用了原仓库的 WSL Docker 分支。容器恢复尝试报 17002 端口冲突。后续入口绑定 381xx 原生夹具，WSL 容器状态未验证。原生重启辅助改为独立输出启动并在实际健康后继续，已在打包版通过待发三项用例。误选分支原始日志 · 原生待发复验
+
+贴图在 PostgreSQL 和接收端均有消息，但接收端文件元信息显示格式错误。用真实成员权限取得一枚有效授予，Files 的 HTTP 200 视图缺少最终客户端要求的 `duration_ms`。隔离 Files 迁移原停在 0004。核对 1–4 的 SHA-384、以专用 migrator 执行 0005，使用当前 Files server/worker 解包测试。Windows 包通过「日常」「立体」各 12 张的真实私聊、群聊、接收、历史重读、最近和窄屏回归。Files server 受测 SHA-256 为 `BE5C2D49093F71F897E3B494631374776C119661493913B3734E81DF28539E87`。格式失败 · 当前构建 · 迁移核验 · 贴图复验
+
+### 首次 DeepSeek 混合负载及故障收敛
+
+2026-12-20，隔离 Windows，双 Gateway 各 250 个真实在线端。以 `SYNCWAVE_CAPACITY_MODE=hot`、`SYNCWAVE_CAPACITY_WITH_AGENT=1`、默认通知和独立发送线程运行 `node tests/chat-capacity-v5.mjs`。B1 接受 1,000 条时只有 126 条在观察窗内落库并全端收到。B5/B10 接受各 1,000 条，窗口内没有落库或全端收到。采样显示积压集中于 Seq 输入流，检测时 Seq、Persist 进程和 owner 检查均失败。只在隔离夹具恢复原二进制和租约。三条消息流随后回落至零；成因仍需复核原生故障启动器与 Worker 行为。本轮运行和时钟 · 隔离恢复记录 · 采样 · 运行产物
+
+600 秒混合窗口 30,000 条文本、21 条媒体全量落库并全端送达，分别为 15,000,000 和 10,500 次接收。120 次历史和 120 次已读均成功。PostgreSQL 独立对账 33,021 个房间序号连续且唯一，包括前置突发的 3,000 条。故障积压使文本落库和在线尾 P99 分别达到 139.96 和 134.75 秒。DeepSeek 的 20 个串行、21 个并行、20 个停止回合均在窗口内，来源夹具在 Worker 恢复前未落库，来源和重开子项失败。整轮退出 1，按带干预的故障收敛证据保存。汇总 · 房间自主对账 · Agent 回合量化 · 来源失败
+
+### 无干预复验
+
+12 月 20 日先复核 Seq、Persist、Push 的 16 个分片租约，再用新热群启动同一发布物和默认通知。B 各档均为 1,000/1,000 落库和全端送达。B1、B5 达标。B10 接受 P99 32.35 ms，实际接受 308.14 条/秒，落库和在线尾 P99 为 3,088.10 和 2,991.58 ms，均超过 2 秒。对应 128 条采样内，Seq 队列 P99 最大约 479 ms，Persist 开始时的接受龄 P99 升至 2,952 ms，说明在线、落库两个终点都须复核。该分段样本按完成时间采集，不能用百分位相减归因。负载 · 产物 · 队列采样
+
+600 秒窗口无进程切换，500 在线端、50 并行发送。30,000 条文本、21 条媒体全部落库并到达 15,010,500 个目标端点。121 次历史、121 次已读全成功。文本接受、落库、在线尾 P99 分别为 79.01、131.60、96.55 ms。真实来源读取和重开恢复都在窗口内完成。Agent 负载完成 20 次串行、21 次并行及 14 次流式停止，下一回合只返回推理，没有正文或可停止的增量。子测因此退出 1，整轮仍失败。完整计数 · 实际来源 · Agent 部分样本
+
+同一隔离候选的 A1/A5/A10、F1/F5/F10 均每档 1,000 条全量落库及送达，两端共 12,000 次接收。三档文本和 F1/F5 的全部冻结门槛均通过。F10 接受 P95 19.15 ms、P99 399.81 ms，超过 100 ms；落库 P99 417.50 ms、在线尾 14.46 ms。独立房间整轮退出 1。私聊与文件原始分母 · 运行日志
+
+### 门槛和热群链路复核
+
+B 档以 1/5/10 个客户端并发请求定义强度。每个客户端上条接受后立即发下一条。接受端速度越快，单房间实际注入量越大。S 档固定 50 条/秒，承担持续并发验证。阈值应该绑定目标工作负载、设备数和部署资源。逐消息末端 P99 仍能约束 500 端完整投递，生产用户体验还应记录逐终端延迟以及客户端可见的时间，分别保留持续、突发与故障恢复窗口。
+
+12 月 20 日从空消息队列起跑。双 Gateway 各 250 个真实在线，默认通知来源持续产生，以 10 条在途请求的上限按目标时钟发出每档 1,000 条，报告实际接受速率和发起晚点。所有 5,000 条均落库，2,500,000 个端点全量到达。接受 P99 各档 36.00–56.68 ms。后两档发送计划已明显排队，实测速率不等于配置目标。首轮诊断时 Notifications 消费者已退出，来源从 20 条积累到 4,995 条。此轮反映消息主链，旧冻结验收继续使用既有场景和门槛。定速诊断 · 逐秒队列
+
+| 目标条/秒 | 实际接受条/秒 | 发起晚点 P99 | 落库 P99 | 在线尾 P99 | Seq / Push / Persist 最大待取样本 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 50 | 50.04 | 14 ms | 135 ms | 121 ms | 2 / 0 / 0 |
+| 100 | 99.90 | 11 ms | 227 ms | 188 ms | 15 / 4 / 4 |
+| 200 | 189.61 | 365 ms | 1.33 s | 1.49 s | 33 / 176 / 160 |
+| 300 | 237.72 | 923 ms | 3.66 s | 3.86 s | 106 / 382 / 353 |
+| 400 | 256.88 | 1,378 ms | 3.24 s | 3.25 s | 172 / 402 / 404 |
+
+目标 300 条/秒档，逐端 P99 为 3.86 秒，和每条消息的最后一端 P99 接近，故慢端个例无法解释超标。Push 和 Persist 同时积压，独立房间 A10 的实测接受速率为 1,158 条/秒，落库及在线尾 P99 分别为 136 和 97 ms。证据把问题收窄到单房间的串行扇出与持久化容量。另有通知 Fanout 待处理数从前档积累到最高约 4,851 条，观察窗口不足以确认通知速率或持续上限。F10 的接受尾部需按文件预留、权限/幂等、JetStream 发布和客户端观测拆分，暂无法归因。
+
+恢复 Notifications Worker 后先确认通知 pending/ack pending 均为零，再用新热群复测关键档位。每档 1,000 条均落库并送达 500 个端点。目标 300 条/秒档的逐端 P99 为 3.14 秒、逐消息在线尾 P99 为 3.16 秒。1 秒采样观察到该档 Push/Persist 待取峰值分别为 385/387，通知消费者在轮末仍在运行，消息与通知待处理均回到零。说明消息主链超标在默认通知消费者运行时仍能复现。复测结果 · 消费状态与队列
+
+| 目标条/秒 | 实际接受条/秒 | 接受 P99 | 落库 P99 | 在线尾 P99 |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 99.87 | 35 ms | 143 ms | 100 ms |
+| 200 | 191.21 | 65 ms | 890 ms | 672 ms |
+| 300 | 260.70 | 30 ms | 3.21 s | 3.16 s |
+
+下一步继续用相同实际注入速率和不变的 500 端分母做配对对照。Persist 先验证有界单房间提交和严格的消息前沿。Push 分别量化权限快照、租约、节点编码与 Core 提交，再评估可摊薄的重复操作。当前撤回顺序依赖创建先进入 Push，再进入 Persist。任何调整均继续证明消息顺序、即时撤权、原输入 ACK 和故障时的持久恢复。
+
+补强后的 Redis 重启矩阵通过 10/10。各轮同键历史连续，并使用新连接和新消息核对实际在线投递及 PostgreSQL 同一消息身份；房间产生连续 1–20 共 20 个序号。Windows 脚本只操作已绑定的 381xx 夹具。新增在线断言的重启复验
+
+### 有序批量落库 500 端定速对照
+
+2026-12-20 同一原生隔离夹具。两轮各用一个新建热群，500 个真实账号分布在双 Gateway，每档 1,000 条，默认通知开启，发送目标 100/200/300 条/秒。部署文件哈希对比只观察到 Persist 可执行文件不同。候选启用 NATS 对本流队首的读取权限和 8 条待确认。更新使用现有 16 个消费者，逐个以 Consumer INFO 确认，保留原 ACK floor。Windows 原生 NATS 作为普通进程运行，变更时仅重启隔离 broker。隔离切换 · 基线产物 · 候选产物
+
+| 目标条/秒 | 基线 / 候选实际条/秒 | 基线 / 候选落库 P99 | 基线 / 候选在线尾 P99 |
+| ---: | ---: | ---: | ---: |
+| 100 | 99.81 / 100.02 | 114 / 97 ms | 76 / 47 ms |
+| 200 | 175.42 / 198.05 | 1,155 / 142 ms | 1,258 / 142 ms |
+| 300 | 171.05 / 226.17 | 1,967 / 493 ms | 2,008 / 604 ms |
+
+基线与候选各 3,000 条全部落库及送达，分别实收 1,500,000 个目标。PostgreSQL 均有连续房间序号 1–3,000，基线 `COUNT(DISTINCT xmin::text)` 为 3,000，候选为 2,056，实际事务减少 944。较高档发起晚点和实际接受速率存在差异，不能把所有延迟变化都归因给批量。候选定速诊断退出 0，正式 B/S 单独执行。基线 · 候选 · 基线队列 · 候选队列
+
+候选的事务大小 1–8 均被真实观察。8 条事务共 48 笔。两轮单秒采样的 Persist 待取峰值分别为 231 和 30，Push 待取峰值分别为 240 和 66。两轮统计绑定此诊断房间和观察窗。
+
+正式 B/S 尝试一在启动检查中误把空的定速环境值当作诊断配置，已修正空值解析。尝试二在负载前遇到隔离 Identity 退出及 Gateway B 未就绪。Identity 重启时为现有 fixture 补入独立的 Notifications caller token，随后 Gateway B 原生复启至 ready。尝试三在正式混合进程启动前发现 C 盘再次耗尽，暂停写入负载。只清理本轮已替代的临时验收包文件。上述尝试没有形成任何正式 B/S 样本。空值启动失败 · 依赖失败 · 磁盘预检
+
+### 验收门槛与架构判断
+
+**持续负载。** 500 在线、50 条文本/秒对应约 25,000 次在线接收/秒，持续十分钟即 15,000,000 次文本接收。无干预的前一候选在该负载下实测落库可见 P99 131.60 ms、在线尾 P99 96.55 ms，并发媒体、历史和已读全量完成。Agent 停止回合不足使该轮整体验收失败。这个结果支持原规模目标具备可达性，当前候选仍需复跑。S 的判定采用冻结速率、完整工作量及实际收敛，同时报告延迟分布和积压。
+
+**突发上限。** 2 秒适合作为指定 500 端热群负载下的保守回归上限。B10 目前以 10 路闭环持续发送，实测速率随接受路径和施压主机调度变化。前一候选的 B10 实达 308.14 条/秒，对应约 154,000 次端点接收/秒，落库可见和在线尾分别超过 3 秒和接近 3 秒。逐端 P99 2,983 ms，接近逐消息末端 P99 2,992 ms，长尾涉及整段队列。冻结 B 保留。下一次同机配对诊断还需锁定实际发起速率及 500 端分母，同报发起晚点、接受速率、逐端与逐消息末端延迟、队列最老事件年龄和回落时间。若后续要调整产品门槛，先根据目标部署和预期突发持续时间冻结负载包络，再独立重跑门槛。当前数据没有给出生产 SLO。
+
+**计时口径。** 落库延迟以独立 PostgreSQL 观察器首次成功读到提交行为终点，轮询间隔 45 ms，含查询和观察端调度。在线延迟从收到接受响应到真实 WS 帧，另有独立打包 UI 用例。接近门槛时需要对照 Worker 事务耗时、观察端事件循环和队列年龄。多次出现的秒级积压同时出现在独立的 PostgreSQL 和 WS 终点。真实负载 · 定速基线 · 定速候选
+
+**默认路径。** 原在线 Worker 等待每消息最多 499 条通知意图的 JetStream 确认，50 条/秒时会给分片额外引入每秒最多 24,950 条意图，即使测试账号没有有效推送令牌。这是可以去掉的业务写放大。当前由落库事务保存一个消息级通知来源，通知消费者独立检查令牌和当前权限。落库批次在 3,000 条消息上减少了 944 次 PostgreSQL 事务，保留同房顺序、事务边界和接管后幂等。在最接近等速的一档，基线与候选分别实际接受 99.81 和 100.02 条/秒，单轮实测落库可见 P99 114.23 → 96.59 ms，在线尾 P99 76.29 → 47.04 ms。较高档实际速率差距明显，仍需同速复验来量化可归因的收益。优先看 Seq、Persist、Push 的最老队列年龄和锁/租约耗时，再决定是否有证据支持下一次拓扑改造。私聊文件 F10 的接受 P99 399.81 ms 单独追踪 Files 预留、权限和 JetStream 发布，避免用热群批次解释它。[通知设计](../../../../../openspec/changes/notification-message-fanout/design.md) · [有序批次](../../../../../openspec/changes/im-ordered-persist-batches/acceptance.md) · 文件单测量
+
+12 月 20 日补齐同一落库候选的真实双 Worker 交接和 Windows 64 KiB 文本边界。旧 Worker 失权后完成已开始事务，接管者核对重投并确认，数据库留下单条消息和单条通知源。500 人群实际客户端接收最大测试帧 492,924 字节，三种历史读取各跨两页。媒体复跑仍受 MinIO 写入 HTTP 507 阻塞。双 Worker 交接 · Windows 文本和历史 · 写入探针
+
+### 正式混合验收入口复查
+
+2026-12-20 约 06:00（+08:00），基点 `4cda11caae71`。以 `default_transaction_read_only=on` 分别连接原生隔离 PostgreSQL 38132 的 Collaboration 和 Identity 库，对四张表执行 `SELECT count(*)`，两次命令退出 0。当前隔离库只满足消息表基线。其既往 500 在线跑数仍可用于链路诊断。正式验收前需要按冻结计划补足真实合成夹具，保留原有数据并记录生成过程、校验和与最终计数。[冻结数据基线](../../../im-message-pipeline-acceptance-plan.md#1-范围非目标与前置)
+
+| 表 | 冻结基线 | Windows 隔离库 |
+| --- | ---: | ---: |
+| `messages` | 80,128 | 492,302 |
+| `rooms` | 9,007 | 421 |
+| `room_members` | 68,099 | 21,875 |
+| `users` | 4,624 | 1,790 |
+
+修正混合脚本对空负载分母的判定。S 现在记录窗口内实际成功的历史、已读和媒体受理。缺任一类、媒体分母为零、Agent 子场景未实际重叠，或者热群收件分母低于每条 500 端，均不通过。Agent 按各组预期终态和实际文本增量计入重叠。所改脚本的 ESLint、含两个判定回归的 Web 单测 139/139 和 OpenSpec 严格校验通过。以上结果覆盖验收判定与当前夹具计数。正式负载仍待存储恢复与补齐数据后运行。
+
+### 原生隔离夹具补数入口
+
+新增 [`chat-capacity-seed.mjs`](../../../../../syncwave-web/tests/chat-capacity-seed.mjs)，通过真实 Identity 注册和登录、Collaboration 好友与建群接口生成合成数据。PostgreSQL 会话只读，核对每个群的活跃状态与精确成员集合。同一批次使用相同 tag、参数和专用试验密码继续，已有群通过精确成员校验后继续下一个。日志仅保存计数、批次标记和 SHA-256。
+
+2026-12-20 在 Windows 381xx 夹具执行两次 `node tests/chat-capacity-seed.mjs 52c63bf3 1 1`。第一轮新增 6 个账号、1 个群和 6 条成员关系，第二轮各新增 0，校验和一致，均退出 0。独立 PostgreSQL 只读计数得到 `messages=492302`、`rooms=422`、`room_members=21881`、`users=1796`。Node 语法检查及所改文件 ESLint 通过。此次只验证一个六人队列与同批次恢复。两轮命令结果及源码校验和
+
+存储恢复且通过隔离 MinIO 签名 PUT 后，从 `syncwave-web` 使用原生验收的 38101/38102 与 38132 只读 Collaboration 连接。以新批次 tag 和保存在本地的 `SYNCWAVE_CAPACITY_SEED_PASSWORD` 执行 `node tests/chat-capacity-seed.mjs <新批次hex标签> 472 8585`，按当前计数计划增加 2,832 个账号、8,585 个群和 51,510 条成员关系。执行前重新核对实际差额，执行后独立查询两库，保存轮次退出码、最终计数及校验和。正式 A/F/B/S 继续使用单独的容量场景，测量记录不计入该补数批次。
+
+### 当前落库候选补验丢 ACK 与已发布贴图
+
+2026-12-20 06:08 在原生 381xx 隔离夹具确认 Seq、Persist、Push 的全部 16 个分片租约就绪，核对落库二进制 `1D704B81…`。用 Windows 解包版实际运行 `node --test --test-name-pattern='packaged sender resolves 100 actual lost ACKs' tests/chat-send-status.e2e.mjs`。定向代理在真实 HTTP 200 后丢弃 100 个返回。50 次同键重试沿用原消息 ID，另外 50 次仅查询权威发送状态。接收账号看到 100 条唯一历史，序号连续 1–100，1/1、退出 0。作用域为该故障与结果恢复路径。原始日志、源码和产物哈希
+
+06:09 用同一落库候选与当前 Files 服务读取已发布的 2 套／24 个目录条目。使用 PowerShell 将 Node 探针交给 `node --input-type=module -`，依次用真实身份创建私聊和群，每个房间各发送「日常」「立体」的一张贴图。四条消息均达到真实持久终态，历史序号各为 1、2。成员通过真实 `/v1/file-grants` 和 Files 读出四份 PNG，SHA-256 均与源清单一致。非成员的四次授权请求均为空，退出 0。检查范围为已发布对象复用、消息持久化和授权读取。新对象写入和完整附件故障仍受对象存储空间限制。实测结果及服务哈希
+
+### 存储恢复后的正式夹具与 B 档首轮
+
+2026-12-20 12:53 C 盘可用约 13.46 GiB。启动隔离 Identity、Files 与 Files Worker，复核消息 Worker 的 16 个分片租约。12:57 通过真实 `POST /v1/files` 上传 5,817 字节 PNG，HTTP 201，取得真实文件 ID。原写入故障得到一次正向复验。随后打包和本机的其他磁盘活动使空间再次低于 MinIO 在此卷的约 9.53 GiB 写入余量。对有明确路径的旧验收包和隔离调试编译缓存做透明 NTFS 压缩，核对原文件哈希。调试缓存维护遇到本机有 Rust 构建时退出。真实上传 · 旧验收包维护 · 隔离调试缓存维护
+
+12:59–13:02 使用 `chat-capacity-seed.mjs a20483d624 469 8577` 增加 2,814 个合成账号、8,577 个群和 51,462 条成员关系。独立只读对账得到 492,414 条消息、9,008 个房间、73,361 条成员关系和 4,627 个用户，四项均达到冻结基线。合成账号由真实 Identity 创建，房间及成员由真实 Collaboration 写入。批次及校验和 · 只读对账
+
+13:05 用当前落库候选、默认通知、独立发送线程与两台 Gateway 各 250 个真实连接运行 B1/B5/B10，每档均 1,000 条，合计 1,500,000 次端点接收。3,000 条均由 PostgreSQL 观察器核对持久终态，消息流和通知流在观察末归零。首轮退出 1，B1 落库可见 P99 超限，B10 在线尾 P99 超限。运行结果 · 运行二进制 · 逐秒遥测
+
+| 档位 | 实际受理条/秒 | 受理 P99 | 落库可见 P99 | 在线尾 P99 |
+| --- | ---: | ---: | ---: | ---: |
+| B1 | 149.66 | 62.82 ms | 4,131.08 ms | 665.74 ms |
+| B5 | 225.06 | 17.62 ms | 281.59 ms | 1,325.30 ms |
+| B10 | 459.72 | 18.39 ms | 1,921.61 ms | 2,414.80 ms |
+
+B1 多次采样见 PostgreSQL 的 `WALWrite`，Persist 待处理峰值 414。B10 的在线终点积压，Push 待处理峰值 375。上述同时变化是定位线索。下一次在盘余量稳定、备份或编译任务结束且队列见底后做正式复验，根据多次分段实测判断是否继续改热房在线路径。
+
+### 候选 A/F/B/S 与附件回归
+
+2026-12-20 13:21 用最新普通 Windows 解包包跑 Agent 设置与键盘、Files 取消和 503 重试、贴图、双 Gateway 聊天及普通 Files UI，共 4/5。普通 Files UI 在把文本选为图片时找不到专用提示。实际 Main 将结果置为 `unsupported_media_type` 失败，专用提示原先只从 renderer 的 ready 分支显示。修正 renderer 的失败分支，使其沿用同一图片提示。修正后的类型检查、ESLint 与 Web 单测 141/141 通过，Windows 媒体 E2E 需用重打包产物复验。旧包故障与其他四项
+
+13:24–13:35 在完整夹具、当前服务二进制和本节前述 DeepSeek 解包包运行 A/F 与 B/S。两项总退出码均为 1。A1/A5 通过，A10 全量落库并送达，受理 P99 173.45 ms、在线 P99 720.09 ms，超限。F1/F5/F10 各 1,000 条全部落库并送达，受理 P99 分别为 20.15、25.49、32.64 ms。第二轮 B1/B5 通过，B10 实际受理 498.24 条/秒，落库 P99 2,134.34 ms、在线尾 P99 3,331.75 ms，1,000 条与 500,000 个目标全部收敛。附件提示源码在此轮运行期间修正，实际服务与打包产物没有更换。此轮用于实施验证与分析，独立验收前须用冻结工作树重跑。A/F · B/S · B/S 逐秒容量
+
+S 的 600 秒内保有双 Gateway 500 在线、50 发送者、50 条文本/秒，30,000 条文本与 15,000,000 个实际端点全部到达，零跳槽。受理、落库可见、在线尾 P99 分别为 102.02、215.37、128.59 ms。111 次历史和 111 次已读成功。窗口内 5 条附件全量收敛，之后媒体报 15 次失败，期间 C 盘降到约 8.79 GiB。负载程序当时只保留 `AssertionError`，后续单独的 5,817 字节 Files 写入探针实际返回 HTTP 503 `dependency_unavailable`，同卷 MinIO 的签名 PUT 返回 507 `XMinioStorageFull`，对象未写入。脚本已保留经过格式约束的 HTTP 状态和错误码，供复验直接定位。混合分母 · Files 探针 · MinIO 写入探针
+
+真实 Agent 在相同 S 窗口内完成 20 次串行、21 次并行、20 次流式停止，10 次超限受理均有界拒绝。回复、权限来源读取和重开成功，停止受理 P99 4.0 ms、终态 P99 49.7 ms。混合门槛继续以媒体、文本与模型的同窗全量达成为准。61 回合 · 来源
+
+S 窗口内的 590 个逐秒样本中，Seq、Push、Persist 和通知流待处理峰值分别为 42、7、14、39 条，通知 Outbox 待发布峰值 42 条。最后一个样本的上述队列及待确认量归零。这组数据验证当前默认消息级扇出在该轮持续文本负载下收敛。负载遥测
+
+13:24:29–13:24:59 UTC 的 Push 计数增量覆盖 B 的 2,972 个实际事件，租约解析及查找平均约 3.81 ms，现有 Redis 双 MGET 的配对路径约 3.48 ms，节点编码约 0.19 ms，Core NATS 发布与 flush 约 0.20 ms。配对计时合并了调度、协议收发和部分解析。下一次固定真实入流做对照，补 Redis 服务端命令时钟与网络字节，再决定是否精简每事件租约查询。原门槛继续用于验收。原始阶段计数
+
+在本轮真实 500 人群绑定一条已持久消息，对受理重放查询和 Persist 三键冲突查询做 `EXPLAIN (ANALYZE, BUFFERS)`。分别使用发送者幂等唯一索引，以及消息主键、同一幂等唯一索引和房间序号唯一索引。单次执行为 0.026 和 0.105 ms。此样本支持保留当前冲突查找路径，写事务的尾部仍需对照 WAL 与锁采样。当前 PostgreSQL 17.12 的 `fsync`、`synchronous_commit` 和 `full_page_writes` 打开，`wal_sync_method=open_datasync`，WAL I/O 时钟开关关闭。真实查询计划 · 持久设置
+
+### 当前候选原生重启
+
+候选 `1D704B81…` 的默认通知真实 Persist 重启 10/10，退出 0。中断期间 10 条请求均取得真实受理，恢复后同键对账，历史序号连续 1–10。每轮恢复观察 30.90–32.17 秒，包含租约到期。在同一隔离栈恢复 Gateway B 的 10 轮也通过。其余角色仍按单角色 10 轮复验。Persist · Gateway B
+
+默认通知 Seq、Push、NATS 也各通过 10/10，三项退出 0。NATS 停机时原接口请求超时，保留真实受理不确定性，复用发送键对账。Redis 首轮在收到真实 `connection.ready` 后超时等待新消息的 WebSocket 帧。Redis 于 13:53:27 恢复监听，旧 Push 到 13:53:30 才因失权退出，新 Push 于 13:54:15 重新就绪。对照实际 Worker 时间点，第一次状态检查可能观察到恢复前的旧进程及其所有权键。隔离测试的监督在等待真实在线帧时持续检查并恢复退出的 Push，沿用 Redis 轮次恢复窗口，并继续要求相同消息 ID、帧、历史与连续序号。Seq · Push · NATS · Redis 首轮失败
+
+14:07 Redis 复验 10/10、退出 0。10 次停机受理均为 HTTP 503，重新受理后核对持久，另在每轮用新真实连接接收新探针并核对 PostgreSQL 相同 ID 和序号，最终 20 条序号连续。每轮观测恢复约 31.62–42.16 秒。此时六类当前候选重启共 60 轮通过。磁盘在 Redis 复验结束时降至 3.17 GiB，执行器未启动 PostgreSQL 重启；随后的只读配置及计数查询成功，磁盘一度降至约 2.29 GiB，隔离服务仍在原端口监听。PostgreSQL、完整文件与剩余故障用例仍开放。Redis 复验 · 复验退出码
+
+14:19 以原候选运行真实 PostgreSQL 重启测试。按本机 `max_wal_size=1 GiB` 加 1 GiB 主机余量，每轮停库前在实际 `pgdata` 所在卷复核磁盘。前两轮停机均返回 HTTP 503，同键恢复后分别得到连续序号 1、2，观察窗为 58.19 和 57.10 秒。第三轮前实得约 1.27 GiB，测试在停库操作前结束，退出 1。PostgreSQL 已完成该轮前的重新启动并接受连接。两轮实测与前置终止
+
+14:46–14:56，C 盘恢复后完成一整组 10 次真实 PostgreSQL 重启，默认通知开启，候选、脚本及 PostgreSQL 二进制哈希随记录保存。每轮停机请求返回 503，恢复后复用发送键受理并核对实际持久消息和连续序号 1–10。观察恢复 56.33–61.10 秒，退出 0，每轮空间检查均通过。当前候选在七类重启上完成 70 轮，其他 `CHAT-FAULT`、容量和媒体仍沿用各自门槛。完整十轮
+
+14:29 用原生 Redis 的实际 `realtime-push` 角色执行混合 MGET，用户索引键和租约键均被允许，两条失效键按输入顺序返回空值。相同角色 `INFO commandstats` 得到权限拒绝。此探针验证命令权限与空值形状。后续负载实验按[配对读取提案](../../../../../openspec/changes/im-coalesce-push-lease-reads/design.md)记录活跃真实数据下的传输与解析，完成证据后再冻结候选。实际 ACL 结果
+
+### 真实 500 连接的 Redis 配对读取
+
+14:44 复用隔离容量的 500 个合成账户，以真实双 Gateway 各建立 250 个 v5 会话，使用实际 Push Redis 角色交替发双 MGET pipeline 与单次混合 MGET。每种 64 次，全部响应逐项同值，500 个连接与用户的权威租约逐条核对。关闭并重开一连接时，两路均读到新的索引和旧租约空值。首轮两 Gateway 曾短暂 503，复测前证实就绪，成功轮实测零握手重试。成功轮与源指纹 · 首次握手失败
+
+| 现有方式 | 请求字节 | 响应字节 | 读请求 P50/P95/P99 | 业务 JSON 解码 P50/P95/P99 |
+| --- | ---: | ---: | --- | --- |
+| 双 MGET pipeline | 52,032 | 140,512 | 2.765 / 15.990 / 21.090 ms | 0.313 / 0.554 / 0.752 ms |
+| 单 MGET | 52,017 | 140,507 | 2.836 / 15.358 / 19.586 ms | 0.294 / 0.574 / 0.660 ms |
+
+读取计时含 RESP 客户端解析和本机调度。单次查找响应减少 5 字节，合并对数据放大几乎无效，决定保留双 MGET。B10 的候选应针对租约传输量或每消息读取范围，先做验证，再冻结独立设计。此探针没有发送消息和验证端到端 B10，原门槛继续生效。
+
+### 存储恢复后的附件、A/F 与完整 S
+
+2026-12-20 14:46 之后成功重打包含附件提示修复的普通 Windows 包与授权中转验收包。完整附件用例先通过了文本选作图片的提示、实际上传和读回、撤回、预览保存、群头像修改，随后在 1280 px 的群侧栏中仍按窄屏 Sheet 查找，选择器超时。将这条测试的切号后窗口设在实际使用 Sheet 的 1200 px，保留宽屏侧栏的独立覆盖。复用同一个普通包复跑完整附件流程，真实群成员只读、对比度和窄屏无溢出断言均通过，退出 0。先前同包的 Agent UI、Files 503/取消重试、官方贴图和双 Gateway 聊天四项已通过。初轮四项与选择器失败 · 完整附件复验 · 普通包与哈希
+
+初次启动基准在通知 Worker 缺席时终止。最后一次 Redis 故障后该进程确实退出。取得明确授权后，使用仓库现有的 `chat-native-notifications.ps1 -Action worker-start` 启动隔离 Worker，日志确认 16/16 分片就绪，恢复真实默认通知链路。真实代理验收包固定用户授权中转及同一固定运行时。中转包与哈希
+
+15:23–15:35 完成 A/F 和 B/S。同轮 A1/A5/A10 与 F1/F5/F10 全量落库并送达，全部通过，A/F 退出 0。A10 受理、落库可见和在线尾 P99 分别为 19.89、446.78、42.83 ms。F10 受理 P99 为 28.83 ms。B1、B5 通过。B10 受理 345.13 条/秒，1,000 条及 500,000 次接收全量收敛。落库可见 P99 2,941.83 ms，在线尾 P99 4,640.59 ms，分别超过 2 秒。B/S 子进程退出 1。两种单消息 Redis 读取已对照，后续[紧凑租约候选](../../../../../openspec/changes/im-compact-connection-leases/design.md)先在独立 Redis 量化收益。A/F 实测 · B/S 实测
+
+S 按脚本现有判定单独为通过。持续 600 秒，双 Gateway 500 在线、50 发送者、50 条文本/秒、零跳过；30,000 条文本、15,000,000 次端点接收和 20 条媒体、10,000 次媒体接收全部落库或到达。120 次实际历史及 120 次实际已读成功，无辅助错误。文本受理、落库可见、在线尾 P99 为 91.18、325.69、310.24 ms。默认通知下四个消息/通知流的待处理峰值依次为 34、26、37、27，Outbox 峰值为 32。最后观测归零。真实模型 20 次串行、21 次并行、20 次中断均落入窗口，来源读取和重开复核也落在窗口内。停止受理／终态 P99 为 1.1／127.9 ms。消息及媒体 · 资源时钟与队列 · 模型 61 回合
+
+执行器最后以 2 退出。开始和结束间的工作树指纹由 775 个文件变为 776 个，时间窗内可见 RTC 部署、renderer RTC 模块及 RTC 音频用例发生改动。测量前后的 10 个服务二进制哈希复核一致。以上作为真实工程复验，独立验收仍要求用完整冻结工作树执行，通过的分项不抵消 B10。开始指纹 · 结束指纹 · 运行二进制
+
+### 紧凑租约的真实 Redis 复验
+
+2026-12-20 15:51–15:55，`node tests/chat-redis-paired-read-diagnostic.mjs` 使用两个实际 Gateway 共 500 个认证 v5 连接，逐项核对线上租约 ID 与实际键。只在独立 Redis 7.4.7 的专用目录和端口 39279 交替加载两种表示，统一索引、连接键、TTL 与双 MGET 指令。数组的八个字段逐项往返校验，实跑结束销毁新建测试 Redis。三轮全部退出 0。每种格式实际分别 64、256、256 次配对读取，收件端有实际连接，试验没有发聊天消息。
+
+| 轮次 | 对象 P50/P95/P99 | 紧凑 P50/P95/P99 | 每次响应字节 |
+| --- | --- | --- | --- |
+| 首轮 | 1.753 / 2.123 / 16.419 ms | 1.458 / 3.074 / 15.139 ms | 140,512 → 89,012 |
+| 扩样一 | 2.340 / 5.168 / 15.732 ms | 1.962 / 4.559 / 15.293 ms | 140,512 → 89,012 |
+| 扩样二 | 1.962 / 2.336 / 3.511 ms | 1.639 / 15.339 / 22.362 ms | 140,512 → 89,012 |
+
+读取时钟含 RESP 拆分。单独的 JSON 解析时间中位数三轮均下降，Redis 的 MGET 每命令耗时也小幅下降。尾部收益随轮次变化，保留对象形态，B10 门槛继续执行。后续针对每消息的 JetStream 拉取，优先在同一条待确认上限下验证拉取请求的开销、顺序和真实收益。首轮 · 扩样一 · 扩样二
+
+### JetStream 拉取请求大小的实机对照
+
+16:09 用同一 NATS 2.11.8 二进制，在隔离 loopback 39280 的文件 WorkQueue stream 对照。持久 consumer 展开显式 ACK，`max_ack_pending=1`。每轮先扣留第一个事件 30 ms，确认待确认恰为 1 且 ACK 前收不到第二个。两种拉取请求均顺序消费、确认 256/256，待确认和待处理最终归零，8 轮退出 0。
+
+单请求一条与八条，在零处理等待下两轮耗时分别为 17.251–18.207 与 15.040–15.622 ms。加入每事件 3 ms 处理等待模拟路由阶段时，两路吞吐都约 282–284 条/秒。探针在两组复用相同底层 NATS 订阅，证据限定为真实 broker 的请求和待确认行为。当前 B10 仍需解决业务处理与排队，未采用仅调整拉取条数的方案。探针源码 · 运行数据与证据哈希
+
+### 同二进制的实际入流与热房排队
+
+16:12 首个定速运行在 500 账号登陆过程中遇到一次真实 Identity 500，消息样本未启动。Identity 之后健康检查可用，对原批次附近 20 个账号的实际登陆探针均通过。16:16 同二进制新建房间重跑，默认通知开启，500 个实际双 Gateway 连接，每档 1,000 条、500,000 次端点接收均全部对账。150、225、300、400 槽位的实际入流分别为 97.83、224.43、253.45、176.89 条/秒，发起晚点 P99 为 2,658、832、506、3,099 ms；实际入流及发起晚点不足以支撑按设定速率作容量曲线。保持原始失败和二进制哈希。登陆失败 · 新房间完整样本 · 逐秒队列
+
+16:23 在消息流及通知流 pending 和 ack pending 均归零后复用同一真实房间。重新连接 500 端，维持默认通知、独立发送线程和二进制哈希，重复四档，每档 1,000 条、500,000 次端点接收均全量收敛。发起晚点与接受时钟单独记录。225 和 300 的受理 P99 超过 100 ms；其余判断以及高档目前很小的余量见下表。复用房间样本 · 现行队列
+
+| 设定条/秒 | 实际受理条/秒 | 发起晚点 P99 | 受理 P99 | 落库可见 P99 | 在线尾 P99 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 150 | 150.13 | 351.95 ms | 54.38 ms | 573.38 ms | 572.18 ms |
+| 225 | 223.94 | 362.58 ms | 207.56 ms | 869.70 ms | 952.83 ms |
+| 300 | 297.99 | 144.26 ms | 143.95 ms | 521.46 ms | 854.05 ms |
+| 400 | 396.91 | 87.05 ms | 78.77 ms | 1,376.30 ms | 1,995.28 ms |
+
+16:26 在同一房间跑原闭环 B1/B5/B10，各 1,000 条和 500,000 次接收全量收敛，退出 0。B10 实际仅受理 168.71 条/秒，落库可见和在线尾 P99 分别为 606.17、623.35 ms。与此前 345.13 条/秒且在线尾 4,640.59 ms 的 B10 样本并列报告。闭环并发数固定时实际入流仍变化，复用房间也改变了初始化负载。冻结闭环门槛需继续跑，成对架构试验应另锁可实现的实际入流，按队列年龄追踪 Seq、Persist 和 Push 的拐点。S 的实际 50 条/秒固定负载继续以全媒体和 Agent 同窗验证为准。闭环复跑原始分母
+
+### 同入流对照与队列采样修正
+
+2026-12-20 在相同服务二进制、默认通知、双 Gateway 各 250 个实际在线连接下，做两组 300 条/秒的配对诊断。每组新建房间后复用同一房间，四次启动前消息消费者和通知消费者均已收敛。每次 1,000 条全部落库，500,000 次端点接收全部对账。
+
+| 配对／房间 | 实际受理条/秒 | 落库可见 P99 | 在线尾 P99 | Seq／Persist／Push 待处理峰值 |
+| --- | ---: | ---: | ---: | ---: |
+| 第一组，新建 | 298.74 | 659.57 ms | 1,126.33 ms | 57／112／239 |
+| 第一组，复用 | 298.78 | 1,209.92 ms | 2,388.68 ms | 152／178／402 |
+| 第二组，新建 | 299.59 | 817.35 ms | 1,703.51 ms | 84／127／341 |
+| 第二组，复用 | 298.96 | 716.75 ms | 1,318.30 ms | 164／151／344 |
+
+复用房间对在线尾延迟的影响在两组方向相反。四次试验中 Push 的待处理峰值均高于 Seq 和 Persist。此诊断把入流约束在 299 条/秒附近，第一组复用仍超过 2 秒。独立验收继续按原 B 档执行。第一组新建 · 第一组复用 · 第二组新建 · 第二组复用 · 退出码 · 二进制哈希
+
+原采样字段 `first` 是整个 JetStream 流的保留起点。只读查询证实 Push 流里仍有 43 条记录，最老记录为 2026-12-18 22:22:13 UTC 的分片 8 消息，16 个消费者均无待处理或待确认。已从派生汇总移除误标的等待年龄，保留原始采样和待处理峰值。新的可选采样按最繁忙消费者的分片筛选，并从最近已交付的流序列后一位查询首条留存匹配。它记录查询时仍可观察到的待交付时间，不计已经投递但尚未确认的时间。若采样之间消息已处理完，该次记作找不到保留匹配。修正后的派生汇总 · 流和消费者只读对账
+
+2 秒约束对应受理成功后用户何时能收到消息、持久终态何时可见，仍有产品意义。当前 B10 只固定并发和样本量，实测入流从 168.71 到 498.24 条/秒均出现过，单次通过只能证明该入流下的结果。后续容量合同评审应同时明确可承诺的热房入流和超载语义。若隔离栈在实际承诺速率稳定超标，应先调整串行段的处理成本或入队反馈，再验证阈值。这一评审意见不变更已冻结门槛。
+
+16:43 在全部消费者和通知 Outbox 静止后，以新热房、相同运行产物和默认通知连续测 300 与 400 条/秒的计划入流。双 Gateway 合计 500 个在线端点，每档 1,000 条全部落库，500,000 次接收全部观察到。遥测退出 0，无采样错误。负载退出 1。
+
+| 计划条/秒 | 实际受理条/秒 | 受理 P99 | 落库可见 P99 | 在线尾 P99 | Seq／Persist／Push 最长采样待交付年龄 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 300 | 297.78 | 28.01 ms | 1,166.65 ms | 1,884.97 ms | 588／756／1,334 ms |
+| 400 | 381.92 | 24.29 ms | 2,002.03 ms | 3,030.18 ms | 127／1,619／2,778 ms |
+
+Push 与 Persist 的最老待交付事件均定位到本轮分片 12。各阶段采样可发生在不同秒，不能相加。组末所有消息及通知消费者的待处理和待确认归零，Push 流仍保留原有 43 条、DLQ 条目数未增加。400 档受理 P99 留有余量，积压集中在确认后的处理路径。单纯提高受理速度会提高热房瞬时入流。后续设计应优先比较 Push 在保留当前租约与权限校验下每消息的工作量，并单独看 Persist 的提交与确认耗时。负载与窗口 · 真实分片采样 · 产物与脚本哈希 · 退出码
+
+分片 12 在 400 档后段的 128 条 Worker 窗口中，落库受理龄 P99 达到 1,975.71 ms。相邻窗口单批 PostgreSQL 提交 P99 最高 21.54 ms，清理及确认 P99 最高 11.42 ms。逐秒 PostgreSQL 状态只捕获活动查询和空闲连接，不能用这些样本排除短时 WAL 或调度等待。秒级队首年龄和 Worker 的受理龄一起指向累积排队。原始 Worker 窗口
+
+### 慢端和成员失权复跑
+
+16:48–16:49 在同一套隔离二进制复跑 10 轮慢端及 10 轮成员失权。每轮 10 条最大内容文本，健康 Gateway 共收到 100 条，另一个端点恢复后从真实历史收回 100 条，序号连续。失权竞态跨 1/5/10 并发档，删除提交后的 100 次新发送全部被拒，失权端未收到删除后的探针。两用例退出 0，日志附脚本和服务 SHA-256。真实慢端及权限竞态
+
+### 冻结源工作区的正式 A/F 与 B
+
+2026-12-20 17:04–17:05，固定 `4cda11caae719e9341481675174e7fb2992c66bc` 上 856 项验收输入，使用本机 Rust 1.93.0 发布构建切换隔离服务。首次启动的 Identity 进程未收到夹具既有的 Notifications 调用令牌。重试仅给 Identity 注入已存在的隔离令牌，原生 PostgreSQL、Redis、NATS、MinIO 沿用。通知 Worker 重新启动后记录 16/16 分片。每档前后核对 856 项及 11 个服务进程的产物，两个 Gateway 使用同一二进制。输入清单 · 隔离运行产物
+
+A1/A5/A10 及 F1/F5/F10 各 1,000 条全部落库并完成预期 2,000 次接收，全部满足各档预算，退出 0。B1/B5/B10 各 1,000 条全部落库及完成 500,000 次实际双 Gateway 接收。B1、B5 均通过。B10 实际受理 357.99 条/秒，接受 P99 24.37 ms，落库可见 P99 1,416.67 ms，在线尾 P99 **2,258.23 ms**，B 整组退出 1。冻结快照及产物核对通过，证据中仍保留 B10 的真实尾延迟失败。A/F 数据 · B 数据 · B 分片遥测 · 退出码
+
+### 两条事件的租约读取窗口对照
+
+17:17 与 17:19 分别使用实际 Redis 的 Push 只读路径和两个 Gateway 共 500 个认证会话。每轮两种方式各执行 128 对读取，逐次验证两条事件各自的 500 个用户索引与对应连接租约。顺序方式等待第一对 MGET 读完再发第二对，窗口方式把两对命令放在同一连接写入。两种方式每对收发分别为 104,064／281,024 字节，两轮退出 0，均无握手重试。
+
+| 轮次 | 顺序读取 P50／P95／P99 | 两对同发 P50／P95／P99 |
+| --- | --- | --- |
+| 首轮 | 3.640／18.435／26.558 ms | 2.996／17.051／22.958 ms |
+| 复跑 | 3.619／12.771／17.473 ms | 3.239／15.209／20.467 ms |
+
+合并写入减少两轮中位数，P99 两次方向相反。当前收益不足以承担从单条确认到订阅预取窗口所需的顺序和故障恢复改造。这组读探针没有执行消息投递或更改 Worker，保留生产路径待进一步设计验证。探针 · 首轮 · 复跑
+
+### 冻结产物的通知停机与流满
+
+17:24–17:33 使用同一组冻结 Windows 服务产物完成十轮通知故障。每轮停止原生 Notifications Worker，先用默认通知选项发送一条真实群消息，核对真实 Gateway B 帧、相同消息 ID 和已持久 PostgreSQL 行。待通知流达到该轮一条上限后再发一条，核对消息仍完成在线与落库，通知来源保持 `pending/outbox_publish_failed`。恢复该轮前的流配置再启动 Worker，两条通知来源均最终且各仅一次进入 `no_target`。十轮均达原用例的 100 ms／2 s／2 s 边界，退出 0。
+
+| 故障状态 | 消息样本 | 最大受理 | 最大在线 | 最大持久可见 |
+| --- | ---: | ---: | ---: | ---: |
+| Worker 已停止 | 10 | 6.54 ms | 6.10 ms | 166.91 ms |
+| 通知流已满 | 10 | 39.60 ms | 1.62 ms | 153.39 ms |
+
+每轮结束复核同一组隔离产物，最终 Worker 重新取得 16/16 分片。测试账户未登记设备令牌，覆盖默认消息来源、失败重试与真实队列恢复。十轮时间、退出码、日志与输入哈希索引 · 最后一轮原始记录
+
+### Redis 端投影的代价
+
+17:34 和 17:37 各从双 Gateway 共 500 个真实 v5 会话读取用户索引和租约，随后在独立 Redis 7.4.7 交替跑现行双 MGET 和只读 `EVAL_RO` 投影。每轮每种方式 128 次，逐次核对 500 个节点、用户、连接、会话和设备标识。投影先核对当前用户索引和租约身份，真实向试验 Redis 写入索引失效和用户不一致两种状态，原型均要求回到现行解析路径。两轮退出 0，无握手重试。
+
+| 轮次 | 双 MGET 读取 P50／P95／P99 | 服务端投影读取 P50／P95／P99 |
+| --- | --- | --- |
+| 首轮 | 1.562／14.630／16.299 ms | 3.135／3.558／4.216 ms |
+| 带服务端计时复跑 | 1.432／14.975／21.956 ms | 3.103／3.551／3.635 ms |
+
+投影稳定减少响应字节，从 140,512 到 52,511，客户端解码中位数从约 0.24 到 0.07 ms。第二轮 Redis 命令累计计时显示，一次实际双 MGET 的服务端执行成本约 251–265 µs，投影约 2,592–2,632 µs。按 358 条/秒外推，单热房投影会消耗约 0.93 秒 Redis 命令执行时间/秒，实际 Redis 还承担 Identity、Collaboration、租约与 Worker 操作。该原型在孤立主线的尾延迟收益不足以抵消共享依赖的成本，保留现行 Redis 路径。首轮及探针哈希 · 带服务端计时的复跑
+
+17:43，冻结 Push 产物的 Cargo 指纹中 Redis 0.32.7 未启用 `tcp_nodelay`。使用同版 Redis Rust 客户端、实际隔离 Push 角色及每轮 500 条真实 v5 在线租约，比较默认 TCP 和在独立客户端连接开启 `TCP_NODELAY`。每轮每种设置 256 次完整双 MGET，无握手重试，每次逐值匹配活跃索引及租约。两轮退出 0。默认／候选的读取 P99 分别为 15.249／15.200 和 15.539／14.974 ms，差异不足以支持把这一设置作为 B10 修复，保持当前线上客户端设置。构建 · 首轮 · 复跑
+
+17:41 在冻结产物原生栈重跑默认通知与资格，开启已授权的隔离 broker 重投。私聊和群聊各产生唯一通知来源，重复来源没有增加副本，坏序号来源进入真实死信并 ACK。清除、隐藏及拉黑等当前资格负向检查通过，2/2，退出 0。原始输出与输入哈希
+
+以同一冻结源码构建通知集成测试。从真实通知分页中断点重启时，已提交游标保留，后续页重新复核成员，两个合规任务留存，被移除接收者无新任务。该 Rust 用例输出 1/1，外层 PowerShell 的输出句柄因后续启动的持久 Worker 未及时关闭，终止该外层记录器，确认已恢复的 Worker 仍运行。后两条改为等待明确的控制器进程，退出均为 0。一次授权重放在真实资格查询超时后重新查权，终态为 `no_target`。本机关闭的 JPush 端口触发 `provider_unavailable` 与 `retry_wait`，同一真实房间的三条消息均受理、持久并送达，序号连续 1–3。复核恢复后的 Seq、Persist、Push 和 Notifications 运行。JPush 端点为隔离本机，未向外部推送。构建日志 · 分页重启 · 重放与供应商故障结果
+
+### 同热房的默认通知成本对照
+
+17:49–17:51，在冻结服务、同一已收敛热房、双 Gateway 各 250 个真实连接下，以 350 条/秒的计划槽位顺序运行默认、关闭离线通知、关闭离线通知、默认。每轮前确认各消费者和通知 Outbox 待处理归零。关闭组使用最终消息选项 `not_offline_push=true`，Workers 始终在线。每轮 1,000 条均完整落库和送达，合计 2,000,000 次实际端点接收。四轮遥测均无采样错误。
+
+| 顺序／通知 | 实际受理条/秒 | 持久可见 P99 | 在线尾 P99 | Push 待交付峰值／最大采样年龄 |
+| --- | ---: | ---: | ---: | ---: |
+| 1 默认 | 348.12 | 641.52 ms | 2,181.93 ms | 369／1,825 ms |
+| 2 显式关闭 | 347.51 | 881.79 ms | 2,651.96 ms | 494／2,451 ms |
+| 3 显式关闭 | 346.19 | 1,350.03 ms | 2,400.98 ms | 514／2,224 ms |
+| 4 默认 | 348.60 | 1,411.58 ms | 2,379.39 ms | 456／1,901 ms |
+
+默认组的通知流最大采样待交付年龄分别为 64 和 27 ms，关闭组两轮未观察到通知待交付。四轮都超过 2 秒在线目标，显式关闭通知没有解除热房 Push 积压。这次隔离夹具使用无供应商的默认配置，结果限定于当前默认通知来源的成本。业务受理和持久状态正确，后续应比较同一负载下 Push 的串行路由与发布环节。该固定速率诊断与冻结闭环 B10 各自保留。四轮分母与时钟 · 默认末轮分片遥测 · 关闭第二轮分片遥测
+
+### 原生二进制租约对照
+
+17:55–17:56 连续三轮以双 Gateway 的 500 个真实 v5 连接为输入。每轮把当次真实索引、完整租约复制到单独的 Redis 7.4.7，每种形态实测 256 次现行双 MGET，交替加载、沿用同样键和 TTL、使用同一原生 Rust 封装计时。每次解码并逐字段对账 500 个对象，检查截断和无效后台标志共 1,000 个负例/轮。三轮退出 0，零握手重试。
+
+| 轮次 | JSON 对象读取及解码 P50／P95／P99 | 二进制读取及解码 P50／P95／P99 | 双 MGET 响应字节 |
+| --- | --- | --- | --- |
+| 1 | 2.570／3.754／8.847 ms | 1.274／2.030／2.240 ms | 140,512 → 51,012 |
+| 2 | 1.583／2.297／4.833 ms | 1.162／1.369／1.445 ms | 140,512 → 51,012 |
+| 3 | 1.198／14.601／16.414 ms | 0.844／1.089／1.308 ms | 140,512 → 51,012 |
+
+响应减少 63.7%。在租约写入时编码，Redis 端继续执行普通 MGET，避免前一 Lua 原型的每事件投影成本。这组证据支持设计实际隔离候选。可采纳性仍以真实路由、收件端分母、权限故障和端到端 B10 为准。原生构建 · 首轮 · 第二轮 · 第三轮
+
+### 冻结 Windows 回归及落库字节边界
+
+18:09 预检查发现共享 Rust 输出目录中 Collaboration API、Seq、Persist、Outbox 的磁盘文件与已冻结产物哈希不符。四个冻结副本的现有哈希一致。只切换 381xx 隔离实例的四个进程到专用目录，从实际 Redis 核对 Seq 和 Persist 取得全部 16 个分片。固定产物和 PID
+
+18:22–18:24 在同一冻结源和 Windows 解包运行六组回归。500 人群、500 个合法提及与 65,536 字节正文在实际 v5 端收到 492,924 字节，持久历史、按序号恢复、按变更恢复各 2 页。100 个真实丢 ACK 全量恢复，发送者两种时序、真实四源排列合并、两套官方贴图私聊和群聊、Files 取消和 503 重试均通过。失权竞态 10 轮，撤销后的 100 次发送全部拒绝。慢端组第 9 轮等待持久终态超时，健康端已按序收到本轮消息，随后只读查询确认房间已有连续序号 1–90。原始失败保留。六组用例输入和退出码 · 慢端失败
+
+Persist 在该轮记录 `message_persist_receive_failed`，之后记录 `message_persist_head_not_ready`。独立 JetStream 实测五条可单独进入 512 KiB 流的 64 KiB 全转义文本，每条事件大于 768 KiB 拉取预算的一半。旧 Worker 在五条已派发时只确认序号 1，序号 2–5 留在待确认，超过 5 秒观察窗。修正后保留收到的合法前缀，对出现接收错误的前缀重新核对当前 broker 队首，再按既有权限/事务和逐条确认推进。越过字节限制或身份元数据非法的输入沿用失败路径。新用例 0.34 秒内观察到五条全部落库、确认前沿到 5，两个 pending 均归零。真实队首接管以及缺口、幂等和 SQL 回滚组合均通过。失败复现 · 边界修复 · 有序及回滚
+
+18:40 后从冻结的 Rust 源码快照导出 468 项，覆盖并记录本次 `message_persist.rs` 修复，使用独立目标目录生成 release Worker。381xx 隔离栈只更换 Persist，确认 16/16 分片。相同 Windows 包的最大帧与重开、100 次丢 ACK、顺序合并、两套贴图均复验通过。10 轮慢端共 100 条在健康端按序可见，慢端重连后按持久历史恢复全部 100 条。失权竞态再跑 10 轮，撤销后 100 次新发送拒绝。Files 首轮在正确显示消息时被会话摘要和正文两个节点同时命中，整页 locator 严格断言失败。测试限定消息列表后，在原包和同一套依赖上取消、503 与重试完整通过。新产物 · 运行 Worker · 真实慢端及失权 · Windows 回归输入与分组结果 · Files 修正复跑
+
+18:57–18:58 在相同产物复跑冻结 A/F、B。11 个运行角色、原测试源清单及修复产物的 468 项构建输入在各阶段前后核对无变化。A/F 退出 0，六档各 1,000 条完整落库及送达。B 各档各 1,000 条完整落库及实际收到 500,000 次端点帧。B1 通过，B5 和 B10 超时钟门槛，B 整轮退出 1。
+
+| 档位 | 实际受理条/秒 | 受理 P99 | 持久可见 P99 | 在线尾 P99 |
+| --- | ---: | ---: | ---: | ---: |
+| B1 | 50.44 | 34.34 ms | 165.78 ms | 129.00 ms |
+| B5 | 138.52 | 61.29 ms | 2,243.06 ms | 3,173.91 ms |
+| B10 | 227.60 | 143.46 ms | 6,677.93 ms | 7,310.61 ms |
+
+B10 的队首待交付年龄峰值在 Seq 输入（5,741 ms），Push 为 1,534 ms，Persist 为 1,117 ms。Seq 自身 128 条计时窗口的受理后排队 P99 最高 5,989 ms。该轮是闭环负载，实际受理速率与此前不同。结果显示此轮两个终点共同等待 Seq，仍需在匹配入流下核对 Seq 的 Redis 准备与两路发布成本；二进制租约候选的证据限定于 Push 的读取路径。A/F 数据 · B 数据 · 队首采样 · Worker 计时 · 退出码
+
+### 同一消息发布顺序与跨消息等待
+
+2026-12-20 19:12，在本机 39284 单独启动同一 NATS 2.11.8 二进制，用锁定的 Rust async-nats 0.45.0 对照两个 WorkQueue 文件流。每档四轮，每轮 1,000 个约 1.4 KB 合成事件。串行档为现行顺序，逐条等待 Push 再等待 Persist。重叠档在第 i 条 Push 已确认后，同时等待第 i 条 Persist 和第 i+1 条 Push。两档逐条检查两个流的实际 PubAck 序号、没有重复，并在 broker 上核对存有各 1,000 条。八轮及两个容量故障均成功执行，退出 0。
+
+| 调度 | 吞吐范围 | 每步 P99 范围 |
+| --- | ---: | ---: |
+| 串行双 PubAck | 3,703–5,047 条/秒 | 0.403–0.626 ms |
+| 跨消息重叠 | 5,281–9,787 条/秒 | 0.203–0.424 ms |
+
+同一消息先确认 Push 是撤回与创建排序的既有前提。测试让真实 Push 流只容纳一条，第二条 Push 被拒，第二条 Persist 未提交。测试另让 Persist 流只容纳一条，第二条 Persist 被拒时第三条 Push 已成功，证实跨消息重叠会扩大恢复时需核对的已推送前缀。以上只测两路发布，未执行 Redis、Seq、Gateway 或业务事务。空载 broker 上串行发布已经远高于 B 的实际数量，不能以此重叠收益解释相同机器、全服务负载下的秒级 Seq 排队。当前未改变发布顺序和确认窗口。探针 · 构建 · 八轮与故障输出
+
+### 匹配实际入流的热房分片诊断
+
+在相同冻结产物上选两个已持久、成员完全相同的 500 人群，分别属于分片 3、13。每轮双 Gateway 各 250 个真实连接，10 个发送者保持并发上限 10，每条仍扇出给 500 个端点，默认通知开启。顺序为分片 3 单房、双房交替两轮、分片 13 单房。四轮前核对积压收敛，轮后核对运行进程身份、二进制哈希与原始分母。
+
+初始 stdin 参数 `--input-type=module` 被 Node Worker 继承，发送线程未发出 HTTP，四轮无受理。去掉该参数后，主线程节流的 350 计划档下，双房实际 266.30–276.55 条/秒，单房实际 339.46–343.59 条/秒。再试 275 计划档仍有类似差距，说明原调度无法作为匹配对照。将发起时刻移至独立发送线程，记录实际 250 ms 到达分桶，并保持每发送者每时仅一条请求在途。启动失败与分母 · 确认 Worker 后的 350 档 · 275 档 · 调度源
+
+19:37–19:38 的独立调度样本中，四组都实际受理约 349 条/秒。每组 1,000/1,000 落库，500,000/500,000 端点接收，四组队首读取无断点。
+
+| 调度 | 实际受理条/秒 | 持久可见 P99 | 在线尾 P99 | Seq／Push／Persist 待交付年龄峰值 |
+| --- | ---: | ---: | ---: | ---: |
+| 分片 3 单房 | 349.19 | 1,089 ms | 1,544 ms | 467／1,220／619 ms |
+| 双分片轮一 | 348.87 | 2,290 ms | 1,157 ms | 108／275／868 ms |
+| 双分片轮二 | 348.36 | 2,096 ms | 956 ms | 192／578／1,024 ms |
+| 分片 13 单房 | 349.05 | 2,965 ms | 4,178 ms | 1,103／3,029／1,218 ms |
+
+在这四轮上，分散到两条分片改善了 Seq 与 Push 的排队及在线尾延迟，持久可见仍有两轮超过 2 秒。独立发送时钟锁定了全窗入流，250 ms 分桶和观察端事件循环仍有波动。两轮双分片的观察循环 P99 为 168–260 ms，Persist 处理窗口的 PG 提交 P99 最高分别约 9 和 26 ms。Worker 窗口每 128 条采样，未覆盖逐消息提交时刻，持久可见尾部还需对照服务端提交、Redis 清理确认和客户端观察延迟。双房诊断不改动单热房验收范围，也不能代替 B10。匹配入流四轮分母 · 实际 Worker 窗口 · 观察与分桶源码
+
+### PostgreSQL 提交记录、独立观察与主线程回调
+
+2026-12-20 19:47–20:10，PostgreSQL 原生隔离实例 38132 的 `synchronous_commit=on`、`track_commit_timestamp=off`。同窗保留双 Gateway 500 在线、10 个发送者、默认通知和约 349 条/秒实际受理。每条消息记录 HTTP 受理之后的本机时钟、独立 PostgreSQL 观察线程首次读到该行的时钟，以及主线程真实接收该条 IPC 的时钟。只读查 1,000 个消息行的 `xmin`，从实测范围内的 PostgreSQL 17.12 WAL 提取对应事务的 COMMIT 记录时钟。所有列用逐条匹配样本计算分位数。数据库和 Node 时钟用实际往返包围，保留两端区间。WAL 记录时钟早于或等于同步刷盘后可见，不能单独当成客户端可读时刻。
+
+| 样本 | 1,000 条对应事务 | 受理到 WAL P99 | WAL 到独立观察 P99 | 观察到主线程 P99 | 受理到主线程 P99 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 单房 A 补跑 | 127 | 589 ms | 58 ms | 29 ms | 656 ms |
+| 单房 B | 129 | 695 ms | 58 ms | 18 ms | 741 ms |
+| 双房轮二 | 812 | 902 ms | 60 ms | 1,108 ms | 1,951 ms |
+| 双房轮一补跑 | 833 | 1,594 ms | 60 ms | 1,112 ms | 2,714 ms |
+
+初次汇总时首个 WAL 段已自然轮换，保留读取错误，补跑单房 A 后立即执行匹配。双房轮一补跑出现 WebSocket 1013 关闭，1,000 条仍全量落库，但在线只观察到 465,979／500,000 次端点接收，保留失败。该故障的 1,000 条落库时间均可用保留 WAL 与消息身份核对。既有 Gateway 有多条路径使用 1013，当前未确定此轮精确关闭原因。
+
+双房的主线程回调形成了可重复的观测延迟，且两轮实际的落库事务数都显著增加。当前有序 Persist 实现遇到全局流序号间隔即结束批次并重读过滤队首；跨分片交错会触发这一规则。以上诊断有助于安排下一步分开测试接收端及验证分片前沿，正式 B10 使用原样观察时钟和判定。原始四轮 · WAL 初始读取错误 · 保留段的两轮结果 · 单房 A · 双房故障的 WAL · 在线失败分母 · WAL 核对脚本
+
+### 真实 broker 核对分片内连续前缀
+
+20:16 使用同一 NATS 2.11.8 二进制和独立文件 WorkQueue 流，分片消费窗口为 8。两个 subject 实际交错发布，目标 consumer 收到全局流序号 1、3、5、7、9、11、13、15，对应房间序号连续 1–8。每次以目标 subject 和上一流序号后的起点查询原始记录，均与手头收到的下一输入相符，八条实际确认后前沿到 15。
+
+另一个真实流中，目标 subject 的序号 3 仍处于待确认，工作组仅有序号 1 和更晚的 5 时，查出的分片前沿仍指向 3，只能推进 1。等待实际重投后确认 3，再核对及确认 5，待处理和待确认归零。该探针验证分片读证可以区分其他分片间隔及当前分片缺货，退出 0。实际 Worker 事务、owner 交接、字节与吞吐收益需继续验证，候选为已有前沿校验的可能扩展。探针源码 · 真实流及重投
+
+### 两个测试接收线程的对照
+
+同一套隔离产物及 500 个合成账号，按两台实际 Gateway 分到两个独立 Node 接收线程，每个线程持有 250 条真实 v5 连接。保留每端消息序号、身份、去重及真实帧到达时钟，主线程仅接收每消息每 Gateway 的聚合数组。关门时核对两 Gateway 实际连接数和错误；如果有损失，完成等待窗后仍追加按端点记录的真实部分结果。发送与 PostgreSQL 观察使用各自已验证的独立线程。
+
+| 诊断档 | 实际受理条/秒 | 受理到 WAL P99 | 持久可见 P99 | 在线尾 P99 | 1,000 条对应事务 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 单房 A | 348.93 | 620 ms | 659 ms | 1,288 ms | 126 |
+| 双分片轮一 | 348.56 | 1,163 ms | 1,198 ms | 419 ms | 774 |
+| 双分片轮二 | 348.68 | 1,348 ms | 1,386 ms | 456 ms | 819 |
+| 单房 B | 349.01 | 1,274 ms | 1,307 ms | 2,091 ms | 127 |
+
+四轮均落库 1,000／1,000、端点接收 500,000／500,000，无顺序或身份错误，结束快照两台各有 250 个真实连接。本组未复现 1013。四轮数据库观察线程至主线程的 P99 为 0.86–1.98 ms。单热房依然有在线尾超限，双分片的实际数据库事务放大仍可重复。原单线程诊断的 1013 关闭原因尚无直接证据。正式单房 B10 继续使用冻结负载和验收时钟。四组真实分母 · 接收端源码 · 单房 B 的 WAL
+
+### 当前隔离产物的原运行器 B 与十分钟 IM 窗口
+
+2026-12-20 20:33–20:44，原冻结运行器、原 500 个合成账号、默认通知及已修复的大消息 Persist 产物。B1、B5、B10 各 1,000 条全量落库并完成 500,000 个端点接收，各自满足 B 门槛。B10 实际受理 385.59 条/秒，受理／落库可见／在线尾 P99 为 23.96／1,111.14／1,863.50 ms。该通过样本与此前同产物的 B5/B10 失败同样保留。
+
+其后 600 秒内 39 次快照均为 500 在线，50 发送者、计划 50 条文本/秒、零跳槽。30,000 条文本和 20 条媒体均落库且收敛到 15,000,000／10,000 次实际端点接收；历史 120 次、已读 120 次均成功。文本受理／落库可见／在线尾 P99 为 15.68／74.16／33.26 ms。593 个 S 队列样本中 Seq／Push／Persist／通知待交付峰值分别为 11／0／2／22，结束时各自的待交付和待确认归零。11 个隔离服务进程身份、产物 SHA 及测试源哈希在前后均已复核。
+
+20:37:36–20:44:05 收到 77 份后半段原生进程资源样本，期间 Gateway A/B 工作集峰值约 50.65／49.92 MiB，Push 14.52 MiB，Persist 10.00 MiB，Node 观测器在 S 快照中的 RSS 峰值约 511.15 MiB。本次范围为 IM 诊断，Agent 并执未启动，混合 S 合同未满足，原运行器退出 1，遥测退出 0。原始 B/S 结果 · 产物与测试清单 · 队列 · 资源
+
+### 当前 Persist 修复产物的十次进程重启
+
+20:54 起采用冻结故障用例，控制器仅指向当前专有的实际 Seq 和 Persist 产物路径，且在运行前后复核可执行文件哈希。默认通知开启，10 轮均真实停止 Persist。每轮停机期间 HTTP 受理成功且查询尚无持久终态，重启后用同一发送键取得相同消息 ID，权威状态转为持久化，并通过对端受权历史验证唯一正文、ID 和连续序号 1–10。恢复观察 30.84–31.62 秒，包含原有分片租约等待。退出 0。整个隔离栈 11 个运行角色的产物 SHA 再核对，Persist 已恢复全部 16 个分片。十轮原始日志与哈希 · 当前运行清单
+
+### 独立结论与容量预算复核
+
+独立验收结论为 `failed`。冻结 A/F 通过，B5/B10 同产物复跑出现失败，混合 S 缺当前同窗 Agent。普通 Windows 包的后续复验另附运行清单，原独立结论按其观察时点保留。独立验收 · Windows 输入及进程清单
+
+冻结 B 使用每条消息最后一个真实接收端计算在线尾，2 秒预算约束整条群消息可见性。相同服务二进制在 500 人群固定 50 条/秒持续运行时在线尾 P99 为 33.26 ms，且在 B10 复跑达到 1,863.50 ms。首次 B10 低至 227.60 条/秒仍用了 7,310.61 ms。B 使用固定并发闭环，受理速率随响应时间变化，而且平均受理速率无法描述短时到达峰值和实际房间分片。此时放宽 2 秒会掩盖已观测的排队，单看闭环并发也无法判断该部署的突发服务边界。保持冻结判定，同时用固定单热房、固定到达曲线、相同起始队列和连续重复窗口诊断。固定速率的持续 S 和 B 的突发结果分别报告。[冻结预算](../../../im-message-pipeline-acceptance-plan.md#5-性能并发与验收预算) · 两轮 B 和 S
+
+失败轮 16 个 Seq 计时窗口的排队 P99 最高为 5,989 ms，同一批窗口中准备／发 Push／发 Persist 的 P99 最高分别为 29.51／46.75／13.50 ms。Persist 的入队年龄 P99 最高为 6,547 ms，PG 提交 P99 最高为 45.56 ms。这些是不同窗口的峰值，不能相加或用作单条消息占比。两端共同超时先排查单热房的 Seq 消费速率和入流形状，在线端独有的超时再对照 Push 的逐事件租约读取和 Gateway 交付。通知开关对照仍出现在线尾超限，现有证据不足以把通知扇出定为瓶颈。定长租约只优化 Push 读取成本，多房落库批次仅在能保住同分片完整前缀且真实负载有收益时继续。房间顺序、权限复核与持久确认仍是业务不变量。失败时钟 · 通知开关对照 · 分片诊断
+
+### 当前包补验
+
+- 960／1280／1440 和 390 px 布局、对比度、焦点、目标尺寸与减少动态效果用例通过。三种历史锚点、跳最近、中文组字和 Enter／Shift+Enter 通过。两端按 ACK、created、历史、同步的 24 种顺序各显示一条权威消息，待发归零，历史核对 49 行。真实拉黑用例通过。布局 · 历史 · 四源矩阵 · 拉黑
+- 待发脚本首轮缺本机夹具环境变量，执行前退出。补设隔离夹具后两项通过，验证延迟 ACK 不清除新草稿，IndexedDB 失败阻止发送并保留草稿。双 Gateway 实测禁言拒绝在发送端显示失败、接收端无该消息，解除后正常发送和退群回收权限。启动期错误 · 待发复跑 · 禁言与退群
+- 两套官方贴图的接收端整个 Electron 进程关闭后，用同一测试账号重登，从私聊和群聊历史读回原消息 ID 和各一张真实贴图。首轮测试漏掉重登步骤，修正后通过。真实目录撤下用例验证拒绝新发送、同键原 ACK、已授权历史图片的 SHA、陌生人／清除会话者／退群者收回授权，结束时重新发布。首轮测试错误 · 重启复跑 · 目录撤下及授权
+- 默认通知开启的 500 人群完成 65,536 字节、500 个提及和边界 metadata 消息的实际收发，v5 帧 492,923 字节。正文和 metadata 各超一字节的请求被拒绝，后续六条合法消息序号逐一紧接。三种历史或同步查询均两页，单页低于 2 MiB。Windows 重读历史通过。消息流 DLQ 和背压仍单独验收。真实边界结果
+
+所有复跑在开始及结束核对包和测试输入哈希、隔离服务 PID 与运行产物。测试侧新增最大长度后序号断言，以及贴图接收端进程重启回读。窗口清单 · 待发和目录清单 · 贴图重启清单 · 最大事件清单
+
+另在独立 JetStream 39229、真实 PostgreSQL 与 Redis 的专用分片 16 上验证大消息死信背压。测试程序用现行 Persist 实现，只追加测试代码。两条 64 KiB 转义正文的非法版本事件使受限 DLQ 满载。第二条重投时确认前沿仍为 1，其后的合法事件尚未落库。用具备 ACK 权限的隔离测试账号读取并确认第一条死信后，第二条死信持久化，逐条比对重建的原始字节，随后合法事件恰好落库一次，输入确认前沿到 3，待处理和待确认归零。耗时 5.19 秒，退出 0。首轮用 setup 账号确认 DLQ 遇到 ACL 拒绝，使用原有隔离 fixture 账号复跑通过。首轮 ACL 结果 · 编译与测试哈希 · 正式试验
+
+### 同产物七类重启复验
+
+2026-12-20，当前冻结产物，默认通知开启。七类故障共 70 次 IM 恢复满足同键接受、持久唯一和授权历史序号等原断言。观测时间包含控制器、租约到期和恢复检查。各测试对照本机监听和固定二进制 SHA，Redis 后通知 Worker 例外见下文。六类试验输入 · 已完成角色和产物 · PostgreSQL 完成清单
+
+| 角色 | IM 恢复 | 观察时间 |
+| --- | ---: | ---: |
+| Gateway B | 10/10 | 7.80–9.53 s |
+| Seq | 10/10 | 28.43–31.51 s |
+| Persist | 10/10 | 30.84–31.62 s |
+| Push | 10/10 | 25.68–31.49 s |
+| NATS | 10/10 | 12.70–34.90 s |
+| Redis | 10/10 | 12.07–41.59 s |
+| PostgreSQL | 10/10 | 56.59–57.21 s |
+
+Redis 故障中通知 Worker 因 `notifications_redis_unavailable` 退出，IM 恢复子测试通过，外层进程清单检查失败。隔离 Windows 启动器没有持续监督该进程。Redis 复验结束后使用原有入口重启原 Worker，核对新 PID、SHA 和当次就绪记录，16 个分片全部恢复且供应商列表为空。启动包装器的输出句柄等待了长驻子进程，因此就绪由单独的只读会话复核并读取统计。随后运行 PostgreSQL 复验，结束时全部 11 个服务角色及四个依赖的路径与哈希仍匹配。Redis 后进程退出 · 通知 Worker 就绪和统计 · PostgreSQL 结束产物
+
+### 当前产物的通知停机与满流复验
+
+22:08–22:20 使用冻结的 Fanout 用例，保持默认通知选项、外部供应商关闭。Worker 停机与真实通知 WorkQueue 满载各 10/10。20 条合成 IM 均被实际 Gateway 送达并由 PostgreSQL 验证持久。满流消息的通知来源因真实 PubAck 失败保持在 Outbox，恢复原流限制并启动 Worker 后，两个通知来源都达到 `no_target`。10 轮测试退出均为 0，前后核对运行产物 SHA。十轮原始时间与进程清单
+
+| 状态 | 受理最大 | 在线最大 | 持久可见最大 |
+| --- | ---: | ---: | ---: |
+| Worker 停机 | 6.05 ms | 37.42 ms | 166.13 ms |
+| 通知流满载 | 6.22 ms | 1.55 ms | 157.42 ms |
+
+此前启动脚本给只读 SQL 观察器设了错误的 PostgreSQL 角色，10 轮均在对账处退出。各轮的清理继续运行。用实际隔离夹具角色分别预检两库的只读事务后复跑通过。结束检查首探 Gateway B 的 Redis 健康连接返回 503，之后三次均为 200，同一 Gateway 进程已在 20 个探针中实际送达。本次结束再读五个本机 readiness 入口均为 200，通知 Worker PID 19948，16 个分片全部就绪，通知 JetStream 恢复 128 MiB 原限制且无待处理记录，Collaboration 通知 Outbox 待处理为 0。错误观察器结果 · 修正预检 · 最终运行和积压
+
+### 同一热房定速往返复测
+
+22:35–22:38，在同一现行产物、同一 500 人房间和同一组 10 个轮转发送者，按 220、300、350、425 档上升再反向复跑。每档重新建立 500 个实际 v5 连接，两 Gateway 各 250；每档开跑前核对 Seq、Push、Persist 和通知的待交付与待确认均为 0，通知 Outbox 待处理为 0。独立的发送线程、双 Gateway 接收线程和 PostgreSQL 观察线程沿用已验证脚本。保持默认通知。8,000 条全部接受、唯一持久化且按序收到，共 4,000,000 次实际端点投递。两端测试输入与运行产物哈希一致，末尾四条队列及通知 Outbox 再次归零。起始状态和输入 · 各档结果
+
+| 档位 | 实际受理条/秒 | 持久可见 P99 | 在线尾 P99 | Seq／Push／Persist 采样队首年龄峰值 |
+| --- | ---: | ---: | ---: | ---: |
+| 220 首轮 | 219.64 | 162 ms | 501 ms | 8／479／59 ms |
+| 300 首轮 | 297.66 | 1,017 ms | 2,068 ms | 409／1,910／854 ms |
+| 350 首轮 | 349.14 | 1,173 ms | 1,986 ms | 349／1,770／884 ms |
+| 425 首轮 | 423.19 | 1,692 ms | 2,472 ms | 800／1,351／836 ms |
+| 425 复跑 | 422.83 | 1,951 ms | 2,809 ms | 953／1,845／912 ms |
+| 350 复跑 | 349.10 | 954 ms | 1,749 ms | 174／1,450／737 ms |
+| 300 复跑 | 291.15 | 1,941 ms | 2,907 ms | 1,062／1,744／783 ms |
+| 220 复跑 | 219.55 | 587 ms | 913 ms | 295／865／434 ms |
+
+在线超标的四轮都观察到约 1.35–1.91 秒的 Push 待取队首年龄，单秒采样的队首年龄不能与其他阶段相加。四轮的通知队首观测最高 290 ms，结束时均收敛。300 复跑的完整 250 ms 接受分桶为 33–167 条，首轮为 70–87 条。首轮同样超时，说明单独解释发起线程的晚点还不够。350 两轮通过，较慢一轮距门槛约 14 ms。当前不足以按平均速率给出稳定突发容量，下一轮成对验证优先看 Push 按事件读取租约和实际节点投递的成本，同时保留 Seq 的单热房队首年龄。此诊断保留每档原退出码，正式 B10 仍按冻结合同验收。分档队列摘要 · 219 次队列采样
+
+同进程首轮尝试的接收观察器在首档快照后停止记账，首档以后在线结果无效。正式诊断改为每档独立启动未改源码的观察器，逐档重新测量。首轮尝试
+
+### 现行 Push 的租约读取和节点发布开销
+
+2026-12-20 23:10–23:14，以同一热房按 220／425／425／220 复测。现行进程和持久依赖保持同一 PID、路径与哈希，默认通知开启。每档重新建立 500 个实际 v5 连接且起始、结束队列归零，用 Push 自带的 30 秒累加计数在每档前后取差值。每档的差值恰为 1,000 条处理、1,000 次双 MGET 管道读取、1,000 次节点编码、1,000 次发布时钟、2,000 次节点发布和 500,000 个目标连接；客户端实际收到 500,000 次，顺序及身份无误。队列观察器取得 249 个样本，退出 0。运行输入 · 累加计数、退出和实际分母 · 逐秒队列
+
+| 次序 | 实际受理条/秒 | 租约查找均值 | 节点编码均值 | 发布与 flush 均值 | 在线尾 P99 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 220 首轮 | 219.72 | 2.975 ms | 0.181 ms | 0.168 ms | 277 ms |
+| 425 首轮 | 423.89 | 3.688 ms | 0.167 ms | 0.223 ms | 2,084 ms |
+| 425 复跑 | 423.98 | 3.243 ms | 0.168 ms | 0.161 ms | 1,564 ms |
+| 220 复跑 | 219.77 | 3.382 ms | 0.179 ms | 0.198 ms | 303 ms |
+
+双 MGET 管道均值为 2.626–3.358 ms，包含 Redis 往返、响应转换、用户索引解码。租约查找约占三个已计时段合计的 89.5%–90.8%。在 425 两轮，平均到达间隔约 2.36 ms，小于现行单分片每事件租约查找均值。该分片 consumer 只允许一条待确认输入，因此缩短同一事件的租约读取应优先于改节点发布。425 首轮 Seq／Push／Persist 的队首采样峰值为 993／1,041／637 ms，复跑为 234／1,137／682 ms，Seq 等待仍需独立控制。各段均值、队首采样和端到端 P99 分开报告。按冻结设计实施二进制租约后，宜用相同进程计数和同热房入流测实际差值，随后仍按原合同复跑 B10 与故障。分段计算 · [候选设计](../../../../../openspec/changes/im-packed-realtime-leases/design.md)
+
+### 当前持久化 SQL、房间锁与同窗连接
+
+2026-12-20 23:22 使用 PostgreSQL 17.12 的隔离 Collaboration runtime 角色。测试从绑定当前构建的源码抽取六条 SQL，真实执行 `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`，各 100 次。数据集含 689,124 条消息、689,160 条房间事件和 689,145 个搜索任务。500 人热房有 38,500 条消息，按房间序号均匀取 100 个输入。夹具的用户级删除表为空，本轮历史页执行计划覆盖该数据分布。写链路按真实默认通知路径执行，测量的是事务内语句。每次回滚，最终房间序号、变更序号、消息、房间事件、搜索任务及通知 Outbox 均核对无探针副作用。没有观察到基础表顺序扫描。完整计划及样本 · 运行日志和哈希 · 探针
+
+| SQL | P50 | P95 | P99 |
+| --- | ---: | ---: | ---: |
+| 发送幂等回查 | 0.012 ms | 0.020 ms | 0.024 ms |
+| 持久化三键冲突回查 | 0.028 ms | 0.037 ms | 0.061 ms |
+| 正序历史页 | 0.068 ms | 0.410 ms | 0.613 ms |
+| 倒序历史页 | 0.041 ms | 0.048 ms | 0.050 ms |
+| 变更页 | 0.034 ms | 0.239 ms | 0.349 ms |
+| 持久化写 CTE | 0.444 ms | 0.574 ms | 0.649 ms |
+
+真实房间行锁对照 10/10 在 `pg_stat_activity` 捕获 `Lock/transactionid`，`pg_blocking_pids` 明确指向持锁连接。观察到等待后保持约 150 ms，再释放锁。对应写语句执行 P50 为 155.03 ms，最大 169.30 ms；无竞争 100 次测量中最大 4.295 ms。对照覆盖锁等待可见性与事务回滚。
+
+23:25 用原有二进制和默认通知补跑两个真实双 Gateway 热房档，各重连 500 个 v5 端点，实际 349.19／423.55 条每秒，端点投递各 500,000 次全部对账，队列最终排空。自然负载的 146 个同窗 SQL 快照中，Collaboration runtime 连接峰值均为 8，未观察到锁阻塞。425 档观察到一次 WAL 写等待，已捕获的 Persist 在途查询年龄最大 1.01 ms，快照间隔最大 65.28 ms。该档持久可见 P99 为 884.74 ms，在线尾 P99 为 2,172.18 ms，按原预算失败。现有采样支持优先拆分接受后队列和 Push，亚采样间隔的短等待仍可能存在。连接数为 PostgreSQL 服务端观测，客户端池等待另属端到端路径。当前负载和产物 · 级别、锁和连接摘要 · 原始活动快照
+
+### HTTP／WS 同键并发和自然过期后的权威回查
+
+2026-12-20 23:36–23:41，在同一冻结运行产物上，用两个合成账号创建真实私聊和群聊。发送 WS 在 Gateway A，接收在 Gateway B。按 1／5／10 个在途发送键分别测试 30／30／40 组，每组 HTTP 和 WS 同时提交同一个键和相同原文。200 次提交返回 154 个接受和 46 个 `message_in_progress`，每组至少一个真实接受，两个接受时均指向同一个消息 ID。100 个键最终各只有一个持久身份和一帧创建事件，私聊和群聊分别为连续序号 1–50。输入和产物 · 探针
+
+持久化后，HTTP／WS 各 100 次同键回放返回原消息 ID，接受标记已清理，100 个 Redis 幂等键仍有 294.97–298.08 秒剩余 TTL。用隔离账号只读轮询待键自然过期，实际等候 299.61 秒。两 Gateway 重连后，再执行 HTTP／WS 各 100 次原键回放，均经 PostgreSQL 回到原消息 ID，Redis 幂等键仍为零。逐键更换正文、合法 metadata、有效通知选项，两入口各 300 次合计 600 次全部返回 `message_conflict`，WS 错误明确不可重试。再次对账仍为原 100 条历史和连续序号，接收端无额外创建帧。退出 0，服务进程、监听和测试输入哈希前后相同。结果分母 · 结束清单 · 原始日志
+
+### 消息入口流满载拒绝与同键恢复
+
+2026-12-20 23:59 至 2026-12-21 00:04，在当前 Windows 隔离产物、默认通知配置下进行 10 轮。每轮停止固定的 Seq 进程，临时将实际 JetStream `SYNCWAVE_MESSAGE_TO_REDIS` WorkQueue 上限设为一条，保留 `Discard New`。先经 HTTP 受理一条真实消息，核对 broker 已满。满时经 HTTP／WS 分别发起另一个新键，共 10 条 HTTP 都得到 503，10 条 WS 都得到可重试的 `message_queue_unavailable`。拒绝后 broker 仍恰好一条，拒绝键权威状态为 `not_found`，没有消息 ID；房间序号、PostgreSQL 消息和通知 Outbox 数均未增加，观察端没有收到拒绝键的创建事件。
+
+每轮恢复原流限额并重启相同 Seq 产物，待 16 个分片重获归属后用原键重试。共 30 条消息各持久化一次，序号连续 1–30，Gateway B 实收 30 个唯一创建帧，PostgreSQL 中有 30 条通知来源。退出 0，消息输入深度 0，原 `max_msgs=-1` 已恢复，入口健康检查全部返回 200，通知流和通知 Outbox 待处理为零。本轮后 Seq PID 为 23672，二进制哈希保持一致。其余运行角色 PID 和哈希相同。实现前后产物 · 10 轮结果 · 当前运行清单 · 恢复后核对 · 隔离探针
+
+### 旧格式租约自然退场与同产物恢复
+
+2026-12-21 00:18–00:22，使用现行 JSON 租约格式验证二进制候选的回切前提。源码核对 Gateway 是租约写方，Gateway 内 Presence 和 Realtime Push 是当前夹具读方。源码还包含 Router 读路径，当前夹具未运行独立 Router 进程。实际进程和监听在演练前核对。使用当前 Redis 的 `realtime-push` 角色对具名合成连接与索引读 `GET`、`PTTL` 和 `SMEMBERS`，其间无人工键删除。冻结读写角色与输入
+
+| 强制退出节点 | 连接租约消失 | 独占用户索引消失 | 节点索引消失 |
+| --- | ---: | ---: | ---: |
+| Gateway B | 58.99 s | 119.45 s | 119.47 s |
+| Gateway A | 59.02 s | 118.43 s | 118.45 s |
+
+时间从强制退出完成起测。两轮新建连接分别读到接近 60 秒的租约和 120 秒的索引 TTL，随后核对键自然返回不存在。另一 Gateway 每轮回复 7 次真实 v5 心跳，且自身租约继续有效。每台旧格式 Gateway 重启后使用同一账户获得新的连接 ID，跨节点发送实收并落库，正常断开清除该账号的租约和用户索引。两轮退出 0。结束时五个 HTTP 入口就绪，只有两 Gateway PID 变化，所有产物哈希一致。结果为独占索引的现行行为。未来整套切换须按实际配置和 Redis 键消失确认退场，索引等待约为连接租约的两倍。原始时钟 · 当前运行产物 · 隔离探针
+
+### 合法 v5 临时帧的桌面连接修复
+
+2026-12-21，现行双 Gateway 对 HTTP／WS 的 Typing 和仅在线文本四组各成功受理、投递 100 条。首次探针在共享解析器侧收不到第一批 Typing，逐帧读取真实 WS 确认服务端发送了 400 个 `message.ephemeral`，受测共享解析器拒绝了全部 400 个。使用原 Windows 包，在已连接的私聊中发送合法 Typing，实际 Electron Main 报 `protocol_mismatch` 和关闭码 1008。该故障影响后续普通消息的连接可用性。初始失败 · 原始 v5 四组 · 原 Windows 包复现
+
+共享解析器落地独立 `message.ephemeral` 分支，继续严格校验允许字段、ID、UTF-8 大小、类型 token、服务端 metadata 和非持久选项。临时帧携带 `room_seq`、`message_version` 或 `change_cursor` 仍拒绝。Electron 可以在原连接上接收该合法帧，聊天 renderer 的持久历史合并分支不消费临时帧。本工作台未扩展 Typing 或仅在线的 UI 入口。协议单测 11/11，TypeScript 检查成功，保留本机 Node v24.21.0 与工作树 package.json 的 v24.24.0 版本提示。
+
+修正解析器在同一实际后端复跑四组，再接受全部 400 个帧。400 个权威发送状态均为 `accepted`，消息、房间事件、搜索任务和通知 Outbox 各为零，房间序号、变更及成员进度未增加。两房的前后普通消息序号均为 1、2，离线组成员重连后无临时帧回放。探针的首轮新源码命令在独立打包目录执行 Git 查询失败，保留该次功能结果。重新从实际冻结检出绑定 revision 后复跑并获得相同结果。修正后的 400 帧 · 复跑运行清单
+
+对照 161 项打包输入，Windows 候选只替换冻结源码的 `protocol.ts`，重新构建 Electron Main、renderer 和 Windows 解包版并暂存相同固定 Agent 运行时。新包真实接收 Typing 和仅在线文本后保持原连接 ID，随后普通消息实收并在 UI 显示，临时文本未进入历史。四源 24 排列、四档布局、Files 取消／503／重试和两套贴图整进程重启回读均通过。打包输入差异 · 候选构建和产物哈希 · 同连接和四源复验 · 工作台回归
+
+### 持久扩展内容及已定义流式帧的连接兼容
+
+2026-12-21 进一步用真实私聊验证扩展内容。已修复临时帧的上一个候选收到合法 `markdown` 的 `message.created` 后仍以 1008 关闭原连接。接收解析器原来用 composer 的内容类型集合校验服务端投递。修复后，接收侧保留 v5 token、消息身份和正文，未支持的类型由现有 renderer 安全显示占位。发送和待发仍按工作台的四种内容类型校验。已知媒体 token 的文件引用保持规范 JSON 校验，畸形类型及未知帧仍拒绝。同一后端的旧包复现
+
+接收解析器补齐冻结协议的 `stream.chunk`、`stream.completed` 和 `presence.background.updated`。单测 14/14，通过分块项数、UTF-8 字节、结束标志、终态游标、时间、完成正文结构和背景回执字段等边界。重新打包 Windows，161 项冻结输入对照仅共享协议解析器变化，TypeScript 检查通过。真实 Windows 连续接收 Markdown、流式初始消息、实际在线流块及普通消息时保持原连接 ID。前两条以同一消息身份显示安全占位，后续普通消息实收并以序号 3 显示。重新载入历史仍显示两条占位与普通消息。候选同时通过临时帧、四源时序、四档布局、附件故障和两套贴图重开，合计 6/6。流终态及背景回执在本轮为协议单测覆盖，流式终态同窗和完整流式界面仍分别按其开放任务验收。源码差异 · 构建及哈希 · 实际 Windows 通过日志
+
+同一新包再次在默认通知开启的 500 人群收发 65,536 字节和 500 个提及，实际接收帧为 492,923 字节。历史、按序号和变更恢复均以两页读取，单页未达到 2 MiB，越界拒绝后消息序号保持连续，重开历史通过，退出 0。同一新包的真实边界结果
+
+### 当前 Windows 包的断线恢复与账号边界
+
+2026-12-21 02:07–02:09，同一 Windows 候选通过六个真实工作台用例。同步控制游标过期后重建目录并保留房间内容，漏掉的在线尾消息通过房间 reset 校准恢复，历史响应被延迟期间收到的 WS 正文按缓冲合并，两房 `after_change` 遵守请求与页预算。另测账号 A→B→A 和 Gateway B 实际停启，新消息及目录恢复成功。Gateway B 换为 PID 25268，服务二进制与其余进程继续匹配冻结清单。六项用例与运行清单 · 真实停启
+
+取消用例沿用共享隔离 PostgreSQL 夹具，获取带专用 `application_name` 的真实 `user_control_events` 排他锁。以 `pg_blocking_pids` 确认实际同步查询被该连接阻塞，再在 Windows 退出登录。Main IPC 返回 `cancelled`，持锁进程正常结束，数据库不再有该持锁会话。退出 0。复跑同步重置、房间校准和双房后，三个原共享夹具调用方均通过。取消和释放日志 · 共享夹具回归
+
+扩展切号用例持有从真实 Collaboration 返回的 A 私有群历史，等 B 登录且 WebSocket 就绪后释放。随后给 A 群发送新消息，按相同 Gateway 的合法成员实际收帧及 PostgreSQL 回查核对发送完成。B 的目录、界面和接收帧中均无 A 的两条消息；切回 A 后，两条实际历史可见。退出 0，使用同一个包哈希。延迟历史及实时切号复跑
+
+### 十分钟 IM 持续窗的通知全量对账
+
+2026-12-21 对此前同产物的 500 在线、50 发送者、600 秒 IM 窗逐条核对 PostgreSQL。依据真实负载报告的房间序号与前置三个 B 档，持续阶段为序号 3,001–33,020。用各服务自己的 runtime 账号分别只读取得 Collaboration 消息及 Outbox、Notifications 接收记录，在探针内按消息 ID、原源事件 ID 与序号对齐。30,000 条文本和 20 条媒体全部各有唯一的已发布通知 Outbox 及完全匹配的 Notifications 记录。30,020 条通知均为 `no_target`，分页代数为 0、续页游标为空、离线载荷为空，交付目标、通知意图和设备任务均为 0。输出仅保留分母和摘要哈希，退出 0。结构化结果 · 绑定哈希和退出码 · 探针
+
+当前隔离 Worker 显式配置空供应商列表。该配置在记录通知来源时直接完成为 `no_target`，不安排授权分页。因此该持续窗证明默认通知来源的事务、发布、持久接收和排空；有已注册离线设备时的分页计算、意图与每设备任务写入以及发送仍需对应条件下的容量证据。此前本机供应商故障及分页恢复是功能故障覆盖，各自分母保留。同一持续窗原始负载 · 既有分页恢复与本机供应商故障
+
+### 500 人群与 120 个离线设备的实际通知展开
+
+2026-12-21 03:04–03:07，在同一 Windows 隔离栈创建独立的 500 人合成测试群。一个网页接收设备连真实 Gateway B，其余成员没有打开 WebSocket。向分散在成员排序中的 120 个真实 Identity iOS 会话种入仅供夹具使用的通知令牌。短时仅为隔离 Worker 启用 JPush 适配器，目标固定为本机关闭端口。使用同一固定 Worker 二进制，试验 sweep 250 ms，任务调度 100 ms。Collaboration、Seq、Persist、Push、Outbox 和两台 Gateway 沿用现行运行态。构建并锁定试验源码 · 隔离 Worker 和逐轮原始结果
+
+10 条默认发送均收到实际接受、在线帧和唯一持久消息。每条通知按五页完成资格扫描，恰好生成 120 个通知意图和 120 条设备任务，目标与试验设备所有者逐条相符。在这 10 轮，受理为 2.61–11.01 ms，受理后在线为 26.49–40.26 ms，持久可见为 28.20–41.52 ms，分页与任务完全展开为 1,472.77–1,759.80 ms。工作台阈值与正式 500 在线、50 发送者混合验收仍独立。该组有一端实际在线接收和 120 个离线令牌，测量顺序发送期间的实际展开时间。逐轮分母
+
+本机故障提供方未产生成功发送。恢复原默认配置后，实际 Worker PID 31764，16 个分片全部就绪，HTTP 就绪入口全为 200，通知流与 Outbox 待处理归零。该轮 1,200 条合成任务均已记录为 `skipped`。任务终态 · 默认配置恢复
+
+### 50 个发送者同时写入时的通知积压
+
+2026-12-21，在独立 500 人测试群、120 个离线 iOS 令牌和一个在线 Gateway B 接收端下，50 个不同真实账号同时发起一条 HTTP 消息。默认分页 sweep 周期为 1 秒，任务调度周期为 500 ms。借用同一固定 Notifications 二进制，测试提供方仍为本机关闭端口。50 条全部受理、实际接收、落库，序号连续。以全批开始为共同基准，全部受理为 32.36 ms，在线全量可见为 121.56 ms，持久全量可见为 152.57 ms。当 IM 已落库时，完全展开的通知来源为 0 条；全部 50 条在 8.30 秒内走完五页并写入 6,000 条意图和 6,000 条设备任务，每条来源的目标数量和实际目标身份通过核对。这是同一轮批次的完成时钟，正式 500 在线或阶段 P99 按各自验收分母报告。试验构建 · 复跑结果和退出码
+
+首轮探针观察 SQL 误带一个 `+`，导致 IM 检查后的通知断言未执行，退出 101。该轮恢复默认 Worker 后 50 条来源全部收敛为 `no_target`。修正 SQL 后新建独立夹具群复跑，试验与恢复均退出 0。恢复默认 Worker PID 11104，16 分片就绪。复跑的 6,000 条任务已全部进入 `skipped`，提供方成功次数为 0，通知流和 Outbox 均排空，五个 HTTP 入口全为 200。首轮失败 · 复跑任务终态 · 稳定运行态
+
+### 双 Gateway 500 在线兼有 120 个离线设备的突发实测
+
+2026-12-21，在新建的 500 人合成群，把 500 个真实 Web 会话均分到 Gateway A/B。逐连接用 v5 ready 帧核对账号和唯一连接 ID。120 个群成员同时持有另一个离线 iOS 会话，通知令牌只归该会话。50 个无 iOS 令牌的群成员同时用真实 HTTP 各发送一条默认文本。隔离 Worker 用原固定产物、默认 1 秒分页周期及本机关闭的提供方端口。五十条消息均被受理且唯一落库，房间序号连续 1–50。对 500 个在线端逐条核对消息 ID 集合与接收数，实收 25,000／25,000。试验构建 · 逐端核对及退出码
+
+以全批请求启动为共同基准，全部受理为 26.33 ms，在线全量观察到为 308.34 ms，持久全量可见为 311.30 ms。此时完成通知展开的来源为 0 条，全部 50 条通知在 8.14 秒内各完成五页，共持久化 6,000 个用户意图和 6,000 个离线设备任务。每条来源只有试验指定的 120 个 iOS 目标。该结果涵盖短突发的实际在线与离线并存拓扑。10 分钟持续混合及逐阶段 P99 仍按冻结分母验收。结构化结果
+
+默认 Worker 已恢复为 PID 27488，16 个分片就绪，五个 HTTP 就绪入口全部返回 200。6,000 个测试设备任务全部达到 `skipped`，提供方发送成功为零，通知流和 Outbox 均无待处理记录。任务收敛记录 · 恢复后运行态
+
+### 当前正式验收候选的共用运行清单
+
+2026-12-21，使用包含 v5 传输修复、Agent 登录就绪与已授权来源隔离的普通 Windows 候选，绑定 EXE、ASAR、固定 App Server、活动测试输入及 15 个隔离服务/依赖进程。四档布局、历史锚点、附件取消／503／重试、两套贴图重启回读、默认通知开启的 500 人群消息边界、带延迟历史的切号、Agent 本地设置与来源键盘入口七组全部退出 0。整个观察窗前后输入和全部服务二进制及 PID 一致。当前同包结果与实际运行清单
+
+该窗口为当前候选提供界面、协议边界和账号隔离复验，容量与独立验收继续使用原护栏。冻结 A/F 已通过，B5/B10 留有同产物超限。十分钟 S 的 IM 已在同一后端全量对账，当前候选的真实 Agent 并执仍待。离线设备与在线并存的 500/50 短突发单独留档，正式 S 沿用冻结的默认通知、媒体和真实 Agent 分母。故障矩阵的原始退出、失败和后续恢复记录按被测产物保留。历史独立结论为 `failed`，此处为当前候选自测。容量原始样本 · 十分钟 IM · 原独立结论
+### 2026-12-21 二进制租约候选
+
+编解码已接入 Gateway、Presence、Router 与 Push。Windows release 三个产物构建完成，Realtime 92/92 单测通过。首轮六个 Push 用例使用了退役事件版本，更新测试到当前事件合同及元数据拒绝规则后全部通过。真实 v5 单独复跑确认 60 秒租约、续租、后台状态保持、关闭删除和门禁。当前默认 Windows 包对多设备索引和残留索引清理、双 Gateway 收发及退群、两套各 12 张的官方贴图和本地 Agent UI 复跑 4/4。并行 v5 试跑共享了整个节点索引快照，收尾断言失败，独占复跑退出 0。版本及产物 · 独占 v5 探针 · 默认 Windows 回归
+
+使用同一个热房、同样的 500 在线双 Gateway 布局和默认通知。每档 1,000 条均落库，500,000 次端点投递和成员顺序完整对账。旧版 425 档在线尾超标，候选在线尾仅有 41 ms 余量。JSON 原始数据 · 二进制原始数据
+
+| 计划条/秒 | JSON 实际条/秒 | 二进制实际条/秒 | 落库可见 P99（JSON／二进制） | 在线尾 P99（JSON／二进制） |
+| --- | ---: | ---: | ---: | ---: |
+| 350 | 349.60 | 348.88 | 1,305.17／862.27 ms | 1,956.55／1,434.73 ms |
+| 425 | 421.53 | 423.06 | 1,946.61／1,148.70 ms | 2,863.68／1,959.00 ms |
+
+正式 A/F 六档均通过。正式 B 四轮包含 12 个各 1,000 条的窗口，每窗 500,000 次投递全部到达且落库完成。B10 共两轮通过、两轮失败，失败分别触及在线尾和受理的独立门槛。A/F · B 首轮 · B 复跑 · B 受理超限 · B 有效遥测
+
+| 正式 B10 | 实际条/秒 | 受理 P99 | 落库可见 P99 | 在线尾 P99 | 结果 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 首轮 | 257.79 | 54.52 ms | 117.06 ms | 64.43 ms | passed |
+| 复跑 | 250.50 | 68.51 ms | 1,643.76 ms | 2,158.54 ms | failed |
+| 遥测首轮 | 167.04 | 162.01 ms | 357.42 ms | 986.48 ms | failed |
+| 遥测复跑 | 255.66 | 60.33 ms | 112.95 ms | 53.06 ms | passed |
+
+2 秒约束反映群内最慢端的可见性。接近的闭环平均入流分别出现 53 ms 和 2.16 秒在线尾，单次达标和平均到达率都不足以定义可承诺容量。两轮超限触及不同阶段。下一轮应给正式闭环的每条消息关联受理、Seq、Push、落库可见、最慢接收时钟，固定热房和起始队列再比对。有效遥测窗口 28/28 次采样没有失败，消息和通知四条消费者队列结束为零。首轮遥测使用的角色被 NATS 拒绝，无法归因当轮受理超限。持久终态、在线终态、默认通知及混合 S 继续按冻结门槛判定。
+
+隔离栈完成成套切换及回切。两向各保留 2 个活动连接等待实际 TTL。随后实测租约在 58–59 秒消失，用户与节点索引约 117–118 秒消失。每次等待配置的完整 120 秒后启动目标版本，校验两个 Gateway 就绪及 Push 16 个分片所有权。实际用户重新连接并获得两个新连接 ID，从接收者的历史读取切换前的消息，切换后跨节点再次收发，确认序号延续。最终恢复原有 JSON 租约进程，隔离栈五个入口均为 200，默认通知 Worker 继续运行。首次执行中，Redis 的 fixture 角色拒绝 SCAN，随后沿用原 ACL 做已知节点、用户和连接键的实际到期核对。早期烟测使用了发送者状态端点或错误的历史字段，修正为接收者的真实历史入口。正向 smoke 已输出完整成功记录，外层记录管道在该记录后未退出，单独执行回切并再次获取历史对账记录。成套切换 · 回切
+
+回切后，同一热房以独立发送线程跑诊断闭环，新增按消息记录受理、首次可见与两个 Gateway 最后接收的可选时钟。B10 实际受理 115.42 条/秒，1,000 条持久和 500,000 次投递完整对账，在线尾 P99 为 2,077.12 ms，104 条超过 2 秒。两 Gateway 的每条末端观测时差 P99 为 16.89 ms，两台各自在线尾 P99 均约 2,077 ms。最后在线接收晚于首次落库观察的逐条差值 P99 为 1,441.52 ms。该窗口同时延迟，优先查两台 Gateway 的共享投递路径与共同观测调度，再追到具体分片阶段。本轮使用独立发送线程，作为诊断单列，正式 B 冻结判定沿用原入口。时钟与分母 · 差值计算
+
+### 2026-12-21 真实模型同窗 CHAT-S
+
+13:27 在回切后的 Windows 隔离栈、原 JSON 租约、默认通知和同一固定 Agent 中转包执行冻结混合入口。600 秒以固定 50 条文本/秒运行，双 Gateway 各 250 在线、50 个发送者，30,000 条文本和 20 条媒体全量落库，合计 15,010,000 次端点接收。无跳过槽位和顺序错误，历史与已读各 120 次成功。文本受理、落库可见和在线尾 P99 分别为 49.11、97.09、42.01 ms。真实 Agent 20 次串行、21 次并行、20 次中途停止以及真实授权来源读取和重开都落入窗口。独立读取的 48 个遥测窗口均成功，通知 Outbox 峰值 24，通知消费者待处理峰值 15，测后消费者待处理与待确认积压和通知 Outbox 均为零。DLQ 历史保留的 3,304 条在采样期间不变。混合原始数据 · 队列与资源
+
+`CHAT-S` 达标。前置 B10 仍以 101.85 ms 的受理 P99 触发硬门槛，落库可见和在线尾分别为 150.40、83.10 ms。三档 B 各 1,000 条都全量落库并完成 500,000 次端点接收，本次混合命令总体退出 1。247 个冻结测试输入和 11 个服务进程产物前后匹配。结果及输入摘要
+
+本轮独立验收结论为 `failed`，保留单项 `CHAT-S` 通过和 B10 硬失败。故障矩阵仍需补齐 Redis 恢复后默认通知 Worker 自动恢复和部分故障分母。Redis 所有权无法确认时停止消费是权限和幂等约束，恢复目标应覆盖隔离服务的有界接管、实际就绪和积压清理。独立验收
+
+### 同一默认 Windows 包补齐四源与贴图
+
+在已记录的同一默认 Windows 包和 JSON 租约栈上，四源 24 种到达顺序全部通过，实际历史 49 行。新草稿、IndexedDB 写失败、两套官方贴图的私聊/群聊发送和接收端进程重开、撤下后禁止新发送并保留已授权历史各通过。四组退出 0，11 个服务进程和测试输入哈希前后匹配，撤下夹具结束后还原目录。包与输入 · 退出与运行态 · 四源 · 草稿 · 贴图重开 · 撤下
+
+### Redis 重启与默认通知 Worker 接管
+
+Windows 隔离故障夹具复用现有 Worker 管理命令。Redis 恢复后持续核对实际进程持有的 16 个分片、PostgreSQL 历史、真实 v5 投递和默认通知来源终态。首轮暴露了旧进程在退出前仍能与 Redis 恢复的旧 owner 值匹配的竞态，附加单次等待超时。事后查到两条消息的 Outbox 均已发布，通知 Worker 接管后两条均达到 `no_target`。当前夹具在原 Redis 恢复窗口内持续检验就绪与应用终态。首次复跑
+
+复跑 10/10，退出 0。故障期间十次发送均返回 503。同键恢复与随后新发的 20 条消息序号连续，实际历史与 v5 接收对账。20 条默认通知来源在真实 PostgreSQL 中达到 `no_target`，每轮结束时通知 Worker 均持有 16 个分片。观察从注入到终态为 65.28–83.29 秒。回切运行态的二进制哈希前后匹配，双 Gateway 的 Redis 健康检查经过实际重连后回到 200。该证据覆盖具名隔离夹具中由测试控制的进程接管。复跑摘要 · 复跑日志 · 输入 · 结束状态
+
+### B10 HTTP 响应边界诊断
+
+复用现行 JSON 租约、默认通知和原始闭环发送方式，两轮正式 B1/B5/B10 各档 1,000 条均落库，500,000 次接收均全量对账。仅追加每条请求的 HTTP 响应头可观察时钟和 JSON ACK 完成时钟。两轮 B10 受理 P99 为 102.71 和 176.63 ms，均超限。两轮从发起至客户端观察到响应头的 P99 为 102.60 和 176.55 ms，响应头至 ACK 解码 P99 为 1.03 和 0.75 ms。这组样本把主要等待定位在观察到响应头之前，下一层须关联请求侧调度、Identity 验证、Redis 幂等、PostgreSQL 权限与 JetStream PubAck 的同条时钟。边界统计 · 首轮 · 第二轮 · 不变产物与退出状态
+
+从实际 Collaboration 进程日志提取两轮 B10 的完成批次。每轮各有 8 个 128 条 HTTP 批次与 8 个内部阶段批次。服务端受理批次 P99 峰值为 15.48／44.31 ms，Identity 为 1.88／3.53 ms，JetStream PubAck 为 6.08／37.91 ms。按批次完成时钟切窗时，第一批可能包含上一档尾部。客户端与服务端尚未逐条关联，分位数之间的差值不能作阶段归因。两轮均支持继续检查发送驱动调度、请求进入服务端前的等待及 PubAck，优先在固定入流下把发送与 500 端接收的观测时钟分开再配对。服务端批次原始窗口 · 批次摘要
+
+### 同热房等速与集中入流对照
+
+保持同一个 500 人热房、双 Gateway 各 250 端点、默认通知及真实 PostgreSQL/Redis/JetStream。各以 140 条/秒计划完成 A-B-B-A 四轮。A 在接收端进程中发送，B 将 HTTP 发送放入独立 Node Worker。第一组逐条排期，第二组按每 16 条分一批排期，维持同一平均目标及最多 10 条在途。记录真实请求创建、发出请求头、解析到响应头、`fetch` 返回及 ACK 解码的同请求时钟。两组 8,000 条均持久化，4,000,000 次接收完整，8,000 条传输时钟完整，队列和通知 Outbox 回落。受测端口、Worker 路径、进程和输入 SHA 前后匹配。逐轮结果及 50ms 分桶 · 逐条组 · 集中组
+
+| 到达安排 | 实际发送条/秒 | 50ms 发送数 P99 | 本线程受理 P99 | 独立发送受理 P99 | 本线程请求派发 P99 | 独立发送请求派发 P99 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 逐条 | 139.84–140.53 | 8 | 36.67–53.26 ms | 30.23–36.78 ms | 5.39–11.08 ms | 0.24–0.74 ms |
+| 每 16 条集中排期 | 140.80–141.56 | 16 | 56.63–68.82 ms | 43.63–56.04 ms | 10.25–14.70 ms | 6.58–7.09 ms |
+
+同均值下的集中入流增加了受理尾延迟。独立线程改善请求派发，收包后的 `fetch` 调度和 ACK 解码均低于 0.25 ms。在线尾仍随轮次变化，同速对照的在线尾范围为 277.46–1,145.59 ms，独立发送本身无法保证在线尾收敛。这里的请求派发包含客户端调度与派发队列。正式闭环 B10 与模型混合 S 各自保留原条件和结论。更早一组等速数据的旧清单包含另一套调试 Collaboration 进程，外层退出 2。该记录保留，以上对照使用按实际监听端口和固定 Worker 路径复跑的结果。旧轮结束清单 · 逐条组结束清单 · 集中组结束清单
+
+### 独立发送闭环与在线扇出瓶颈
+
+用相同冻结源、实际端口与 Worker 哈希、同一 500 人夹具和默认通知，各在新热房执行闭环 B1/B5/B10。每档 1,000 条均落库且完成 500,000 次端点接收，两种发送方式 B10 各退出 1。两轮 B10 路由到分片 5／11，因此保留两条完整闸门结果，因果比较仍以同热房等速实验为准。本线程闭环 · 独立发送闭环
+
+| B10 发送方式 | 实际受理条/秒 | 受理 P99 | 落库 P99 | 在线尾 P99 |
+| --- | ---: | ---: | ---: | ---: |
+| 本线程 | 359.24 | 55.40 ms | 2,046.67 ms | 3,330.62 ms |
+| 独立发送线程 | 451.78 | 14.11 ms | 1,189.20 ms | 2,419.78 ms |
+
+在涵盖两个完整闭环的 Push 计数窗口内，增量恰为 6,000 个事件、3,000,000 个目标，租约查找、节点编码、在线发布三个有时钟的阶段平均每事件 3.431、0.180、0.198 ms，无租约查找或节点发布失败。租约查找约占这三个阶段耗时的 90%。Push 消费者当前按分片串行处理且 `max_ack_pending=1`。独立发送 B10 的平均到达间隔约 2.21 ms，短于三个已测阶段每事件约 3.81 ms 的均值。这个对照使用两个闭环所有档位的累计时钟，不能作为单一 B10 的服务率估计。Seq 队首批次 P99 峰值约 1.10／0.37 秒，Persist 提交批次 P99 峰值约 15.43／9.36 ms，也需保留分片积压和逐条顺序作为后续复验条件。下一次架构变更应优先降低逐事件租约的读取和解码成本，按等速同热房测量，保留 per-event 权限核对、分片顺序和原在线门槛。分段时钟 · Push 与批次摘要
+
+### 独立发送线程的 425/s 二进制租约配对
+
+使用同一实际 500 人热房、双 Gateway、默认通知和独立发送线程测量 JSON → 二进制 → JSON。每档 1,000 条实际受理、持久化且完成 500,000 次接收，保持跨端顺序。按原硬门槛记录每档结果。资源与队列旁路记录包含 JetStream 队首年龄与在途数、通知 Outbox、各具名进程 CPU、RSS 和退出数据。全部档位与板载时钟
+
+| 425 目标档 | 实际受理条/秒 | 实际请求头发送条/秒 | 受理 P99 | 落库可见 P99 | 在线尾 P99 | Push 队首年龄采样峰值 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 回切后 JSON 同速复跑 | 422.55 | 429.34 | 23.55 ms | 1,677.24 ms | 2,271.69 ms | 1,986 ms |
+| 二进制租约 | 422.59 | 429.67 | 20.58 ms | 903.46 ms | 1,357.45 ms | 999 ms |
+
+最近的同速对照实际受理相差 0.04 条/秒，在线尾降低 40.24%。首次切换前相近的 JSON 实际受理为 421.97 条/秒，在线尾为 2,965.24 ms。补跑另一轮 JSON 实际受理为 408.77 条/秒，在线尾为 3,316.96 ms。425 排期中另有实际受理 213.35／372.41 条/秒的 JSON 样本，均留在原始报告。450 排期的二进制实际受理为 432.06 条/秒，两次 JSON 轮分别为 204.50 和 447.77 条/秒，实际入流漂移明显，仅作为独立记录。425 同速结果连同此前 Redis 响应字节对照说明该候选可减少高入流下的在线压力。正式闭环 B10、500／50 真实模型混合 S 和独立验收仍需绑定到达到完整门槛的产物。补跑 JSON · 二进制原始数据 · 回切后原始数据 · [Redis 响应字节对照](#原生二进制租约对照)
+
+初次切换控制器实际退出 0，旧外层同步调用等待日志管道 EOF 超时。确认回切后的 JSON 端口正常，收尾滞留观察器后，改用单独日志文件和真实进程退出事件。复跑两向均退出 0，实际双端重新建立新连接、收发、恢复既有历史并继续连续序号。最终隔离端口恢复 JSON；输入与产物范围固定到本轮清单。当前工作区的核心租约、Presence 和 Redis 解码源码与冻结构建输入逐文件相符，当前工作区 Cargo.lock 有后续改动，本轮仍按已记录的候选 SHA 判定。早期超时 · 改进后的退出探针 · 成套切换 · 回切 · 清单
+
+Files 预约故障用例已编写，绑定 Windows 具名隔离栈和 38105 端口，覆盖 HTTP/WS 预约失败、普通文本独立发送与恢复后跨入口同键。已运行语法、Lint 和原服务进程的只读状态校验。本轮集成命令的进程启动被自动审批以 `blocked by policy` 拒绝，未触发 Files 停机，10 轮故障仍待实际执行。[用例](../../../../../syncwave-web/tests/chat-files-reserve-fault.e2e.mjs)
+
+### 二进制候选正式闭环复跑
+
+在锁定二进制候选、默认通知及原正式闭环入口上建立新热房，禁用逐请求客户端附加时钟。双 Gateway 各承载 250 个真实端点，B1/B5/B10 每档 1,000 条全部受理、持久化及按序送达，各 500,000 次投递对账。B1 达标。B5 三个 P99 分别为受理 228.27、落库可见 3,582.12、在线尾 4,142.19 ms，均超限。B10 实际受理 212.55 条/秒，受理 P99 130.65 ms 超限，落库可见与在线尾 P99 为 451.52、573.28 ms。首轮退出 1，按冻结规则回切，未进入预留的复跑和后续 A/F。正式全量结果 · 退出和产物 · 回切与测试顺序
+
+B5 窗口内采到 Seq 输入队首年龄 3,044 ms、Push 1,239 ms、Persist 502 ms、通知 152 ms。与独立的 Seq 批次计时方向一致，Seq 队列批次 P99 峰值 3,166.50 ms，准备/缓存 P99 峰值 24.08 ms。B5 的受理批次中，服务端受理 P99 峰值 102.76 ms，发布前 Redis 60.74 ms，JetStream PubAck 19.13 ms。批次按完成时钟划窗，与端到端数据未逐条关联。该轮二进制候选仍暴露 Seq 输入积压与受理尾延迟，425/s 同速对照不能代替正式门槛。队首年龄 · 阶段计时 · 逐秒遥测
+
+### 同房间独立发送与多设备租约复核
+
+成套试运行同一二进制产物，双 Gateway 的两个实际设备合并到同一用户索引；一个设备关闭后，剩余设备继续接收，实际 Push 清除退役连接索引；重连产生新租约，最后设备关闭后索引为空。此用例退出 0。多设备与回收
+
+保持正式复跑的同一热房成员并从真实序号 3,000 续接。以独立发送线程执行闭环诊断，三档各 1,000 条全部按序持久化并完成 500,000 次投递，默认通知持续开启。诊断退出 1。B5 在线尾 P99 为 2,146.73 ms。B10 实际受理 218.67 条/秒，受理 P99 为 52.35 ms，落库可见和在线尾 P99 为 2,433.79／3,803.95 ms；Push 队首年龄峰值为 2,976 ms，Seq 输入与 Persist 分别为 1,133／1,387 ms。独立发送观察到低于 100 ms 的受理，与正式复跑仍属于不同观察窗。两个窗口都证明单项改善无法稳定覆盖全部端到端门槛。回切后是 JSON 栈，五个实际端口均恢复 200。同房间原始数据 · 队首与分母 · 回切
+
+回切后的同房间 JSON 栈从序号 6,000 继续独立发送闭环，三档真实持久化、顺序和 500,000 次/档投递完整。该诊断退出 0，B10 实际受理 174.43 条/秒，受理、落库可见、在线尾 P99 为 39.17、870.16、1,575.93 ms。此实际入流较二进制诊断轮的 218.67 条/秒低，当前数据单列。使用 Windows 原生 `typeperf` 每秒抽样，得到 74 个可解析样本，B10 窗口内的 6 个样本中整机 CPU 峰值 43.83%、处理器队列峰值 7、C 盘每次传输的秒级均值峰值 0.239 ms、磁盘队列峰值 1。B10 的 Push 队首年龄仍曾达到 1,441 ms。整机采样只覆盖该 JSON 观察窗，不能推导失败窗口的主机状态或单分片资源上限。后续触达同一入流时，可持续使用原生主机采样和现有分片计时，确认瓶颈发生位置后再冻结对应优化。输出及宿主窗口 · 原始采样 · 原始容量数据
+
+### 同一热房的分片投递与确认进度
+
+使用隔离 JSON 栈、默认通知、双 Gateway 500 实际端点，在上轮热房继续独立发送。从实际 Redis/PG 房间序号边界开始，闭环 B 各档 1,000 条全部按序持久化并完成 500,000 次/档接收。B1/B5 达标；B10 实际受理 520.50 条/秒，受理 P99 为 30.31 ms，落库可见和在线尾 P99 为 2,372.96／3,589.55 ms，诊断退出 1。负载原始数据 · 退出状态
+
+只读观察该热房实际分片 10 的 Seq、Push、Persist 三个 durable consumer。B10 观察到 21 组有效快照，查询窗 P99 为 11 ms。Push 的 21 组均有积压和 1 条在途，Seq 有积压的 13 组均有 1 条在途。观测窗内没有连续两次采样同时显示有积压且投递、确认计数都不推进。这个采样无法排除短于采样间隔的停顿。在相邻两次采样均见积压的片段中，Seq、Push、Persist 的 ACK floor 每秒分别约推进 272.64、179.37、233.31；这组速率用于说明本次实际负载下的消化速度。两 Gateway 末端接收时间差 P99 为 5.38 ms。分片快照 · 计数核对
+
+B10 同分片的 8 个阶段计时批次中，Seq 排队 P99 峰值 1,646.64 ms，Redis 准备/缓存 8.29 ms、toPush 8.83 ms、toPersist 5.50 ms、输入 ACK 写出 0.003 ms。Persist 开始处理时的受理年龄 P99 峰值 2,276.72 ms，PG 提交峰值 36.21 ms。各值是按完成时间划窗的批次分位数，保留逐行来源。当前高负载窗口更支持降低每事件服务开销的方向。调整 pull 批长前应另验证其确有空等；任何跨消息发布重叠必须单独冻结 Push 先确认、输入合法确认前缀及故障后恢复条件。阶段数据 · 批次摘要
+
+### 500 个在线租约的 Redis 读取诊断
+
+从两个实际 Gateway 的 500 个 v5 在线会话提取测试租约，在独立 Redis 7.4.7 上轮换 JSON 与二进制。每种格式 256 次逐字段核对，另执行 1,000 条畸形断言。响应分别为 140,512 和 51,012 字节，平均单次总耗时 3.813 和 2.786 ms。二进制总时间中，Redis 查询（含请求打包及响应转换）平均 2.223 ms，占约 80%。组键、索引解析和解码校验排序分别为 0.166、0.107 和 0.199 ms。分段数据 · 退出状态
+
+二进制再按每事件独立双 MGET 测量读取重叠。预热后每组 256 次，轮换每窗一个在途事件与两个在途事件，各测四组。一个在途达到 647–775 组双 MGET/秒，单事件 P99 为 1.86–2.48 ms。两个在途达到 851–1,119 组双 MGET/秒，单事件 P99 为 2.63–4.05 ms。两档都逐字节核对每次结果，读取结果没有跨事件复用。早期未预热数据的波动较大，保留为诊断记录。预热对照 · 退出状态 · 早期采样
+
+同一事件内，在同一复用连接上对比整组 500 与两组各 250 并行双 MGET。事件之间保持串行，每组预热后测 256 个事件，两档各四组，每事件都核对 500 个连接的全部字段。整组的平均值在 0.795–0.926 ms，P99 在 0.984–1.603 ms。拆组的平均值在 0.809–0.999 ms，P99 在 1.079–1.722 ms。四组配对的 P99 各有两次改善和两次变慢，单事件拆组没有显示稳定收益，保留整组读取。拆组对照 · 退出状态
+
+三个探针只量化 Redis 读取，正式热群容量仍由同产物的受理、在线尾、落库和故障矩阵判定。探针结束后 39282 无监听，Windows 隔离栈五个入口仍返回 200。跨事件读取重叠会改变消费在途窗口，需要先冻结租约有效性、权限撤销、分片发布顺序、可确认前缀和恢复条件，再验证全链收益。
+
+### B10 门槛与路径复核
+
+受理 100 ms 衡量发送者等待已受理状态的时间。在线尾 2 秒衡量每条消息抵达最慢在线端点的时间。落库 2 秒约束历史恢复的等待。保留三项独立判定。已通过的持续混合 S 在 50 条/秒下，三项 P99 为 49.11、42.01、97.09 ms。这个结果为持续场景提供余量证据。B10 的 10 个闭环发送者会随受理时钟改变后续入流，因此另用同热群固定速率对照判断架构变化的收益。[混合 S](#2026-12-21-真实模型同窗-chat-s) · [固定速率对照](#独立发送线程的-425s-二进制租约配对)
+
+二进制候选四次正式 B10 有三次实际受理在 250.50–257.79 条/秒，在线尾仍覆盖 53.06–2,158.54 ms。第四次实际受理更低，为 167.04 条/秒，受理本身达到 162.01 ms。另一轮 JSON 的独立发送把实际受理提高到 520.50 条/秒，受理仅 30.31 ms，但分片 Push 有积压时每秒约确认 179 条，落库与在线尾分别超过 2 秒。下一次试验需同时关联逐条受理时钟、热房分片排队和同窗资源，并保留每档 1,000 条及默认通知。接入路径的受理尾和单分片扇出的排队已有各自的超限样本，不能用单次低入流通过来关闭任一项。正式 B 四轮 · 复跑 · 受理超限 · 有效遥测 · 单分片进度
+
+### 真实模型同窗补采与正式 B 复跑
+
+2026-12-21 19:07–19:18 在当前 JSON 租约栈、默认通知开启和固定 Windows 中转包上复跑。254 个冻结测试输入和 11 个后端进程前后一致。三档 B 每档 1,000 条全部落库，各完成 500,000 次端点接收。原始负载 · 结果与运行指纹
+
+| 路径 | 实际受理/秒 | 受理 P99 | 落库可见 P99 | 在线尾 P99 |
+| --- | ---: | ---: | ---: | ---: |
+| B1 | 47.17 | 60.97 ms | 110.34 ms | 78.17 ms |
+| B5 | 74.15 | 210.13 ms | 1,319.26 ms | 3,887.47 ms |
+| B10 | 48.32 | 1,219.95 ms | 3,923.42 ms | 4,338.41 ms |
+
+命令因 B5/B10 退出 1。B10 同一秒级快照的 Seq、Push、Persist 待处理分别为 152、190、90。按完成时间取 B10 内各 8 个 128 条阶段样本，Seq 队列时钟的批次 P99 最高为 3,522.54 ms，Persist 处理前的受理年龄最高为 3,821.73 ms，PG 提交最高为 402.63 ms。压测观察器的事件循环 P99 也到 390.07 ms。本窗同时存在后端排队和驱动侧调度波动，各段 P99 不作相加或单条归因。后续闭环测量需区分独立发送驱动时钟与服务时钟，同时核对热房分片和宿主窗口。阶段窗口 · 队列和 PostgreSQL 观察
+
+600 秒持续 S 维持 500 在线、50 个发送者和每秒 50 条文本，39 个快照都看到 500 个端点。30,000 文本和 20 媒体全量落库，共 15,010,000 次端点接收。跳槽、错误和顺序异常均为零。窗内历史和已读各 119 次成功。文本的受理、落库可见、在线尾 P99 分别为 79.03、110.87、62.34 ms。Agent 20 次串行、60 次三会话并行、20 次停止、授权读取及重开都实际落入 S。50 个同窗遥测样本中通知 Outbox 峰值 25，通知消费者待处理峰值 14。采样进程退出 0，最后一次采样的 Outbox 和五条流的待处理、待确认、重投均为零。DLQ 维持原有 3,304 条。混合摘要 · [Agent 专项证据](../../desktop-agent-workbench/20261219-local-desktop/REPORT.md#2026-12-21-真实中转可见计时和同窗资源)
+
+### 同一正式热群的发送线程与连接等待对照
+
+复用混合窗实际房间 `651495616781769762`、同一组 500 账号、两 Gateway 各 250 个实际 v5 端点和默认通知。四轮以共享、独立、独立、共享顺序发起，每轮各计划 200 和 325 条/秒。每档 1,000 条均落库并按序完成 500,000 次投递，全部取得逐条请求头、响应头、ACK、PG 与双 Gateway 尾收观测。四轮 11 个实际进程和 262 个输入指纹一致，开跑前和收尾的四条队列与通知 Outbox 全部归零。全量对照 · 固定输入
+
+| 计划 200 的样本 | 实际发出请求/秒 | 受理 P99 | 响应头至落库可见 P99 | 响应头至在线尾 P99 | Seq / Push 待处理峰值 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 共享 1 | 199.72 | 90.61 ms | 2,693.83 ms | 4,516.62 ms | 394 / 428 |
+| 独立 1 | 202.94 | 107.27 ms | 2,848.53 ms | 4,625.57 ms | 396 / 273 |
+| 独立 2 | 201.55 | 25.53 ms | 389.63 ms | 636.15 ms | 15 / 93 |
+| 共享 2 | 199.63 | 64.65 ms | 272.29 ms | 379.04 ms | 30 / 40 |
+
+前两轮两台 Gateway 的尾收时间差 P99 分别为 12.98／27.25 ms，响应头到在线尾仍超过 4.5 秒，同时 Seq 和 Push 出现积压。两种发送方式都复现了慢窗与快窗。325 档实际为 140.65–324.61 条/秒，四轮仅作为原始诊断记录。各个 Worker 的阶段日志以完成时间划窗，128 条的桶可横跨窗口边界。逐条时钟与队列 · 分片 7 阶段样本
+
+另在同房复开 500 个连接，全部使用独立发送线程，按立即、等待 20 秒、等待 20 秒、立即执行四轮。每档 1,000 条及 500,000 次接收均完整，实际发出请求为 200.77–201.08 条/秒。立即两轮的在线尾 P99 为 324.32／2,003.21 ms，等待两轮为 538.79／69.23 ms。每种时机仅两组，房间与产物相同的两轮立即仍有明显离散。逐秒宿主采样在四段负载各得到 5–7 个有效点，最慢一轮观测到整机 CPU 60.08%、处理器等待队列峰值 3、C 盘平均单次传输的秒级峰值约 0.84 ms，分片 7 的 Seq 排队批次 P99 峰值 467.02 ms。秒级采样不能排除更短的停顿。正式门槛及负载入口保持原计划，下一步追踪 Seq 共享路径在稳定入流下的完成时钟和队列推进。连接等待对照 · 宿主样本 · 分片阶段时钟
+
+### 真实 Persist 毒输入与满死信流十轮
+
+用与现行 Persist 源文件 SHA 一致的 release 集成测试，在专用分片 16 上接入真实 PostgreSQL、Redis 和每轮全新 JetStream 存储。每轮向正式 Persist 代码送入两个未知 schema 的 64 KiB 转义正文事件，随后送入一个合法事件。DLQ 满时，第二条毒输入重投且确认前沿留在 1，后续合法消息在 PostgreSQL 的行数为 0。释放第一条已持久死信的容量后，两条死信原件逐字节核对，输入 ACK 前沿到 3，合法消息恰好落库一次且序号为 1。10/10 轮、20 条毒输入、10 条合法消息均符合断言。专用端口 39229 已释放，主夹具 broker 继续运行。运行清单 · 十轮退出与断言 · 代表性测试
+
+前两次未进入测试，专用 broker 分别因缺少配置变量和以数字开头的密码字面量解析失败。给专用 broker 子进程提供合法的字符串值后，正式十轮退出 0。该试验覆盖毒输入、死信写入背压及后续合法消息恢复。受控重放原业务事件、接受阶段真实 PubAck 丢失、临时分支和 Files 预约／复核仍需要各自的正式证据。
+
+### Persist 死信受控重放十轮
+
+2026-12-21 19:53，在同一冻结 Windows Persist 运行源码上追加真实集成测试，使用 PostgreSQL、Redis 和每轮全新的专用 JetStream 存储。从实际 DLQ 读回未知 schema 死信，逐字节核对其原件，并用注入前保存的合成事件确认修复结果。十轮中原件均保持到 PostgreSQL 和源流确认完成。产物、源码与依赖 · [复现入口](../../../im-operations-runbook.md#61-persist-死信检查与隔离重放演练)
+
+每轮使用同一稳定传输 ID 发布两次，确认 broker 只新增一条输入。再让同一逻辑事件实际投递到 Persist 一次，验证 PostgreSQL 只有一条原消息，原消息身份、客户端幂等键、正文和房间序号保持一致，房间变更、搜索任务和通知来源各一条。10/10 轮均退出 0，源流确认前沿到 3，最后才确认死信。专用端口已释放，五个隔离服务入口继续返回 200。十轮原始记录 · 代表性输出 · 收尾状态
+
+首轮 Windows GNU 链接因包含中文用户名的临时路径失败，使用构建进程专用 ASCII 临时目录后构建通过。共享构建目录里的旧测试 EXE 已被本次构建替换，旧证据保留当时的哈希和日志，新 EXE 单独固定在本轮构建目录。未给集成套件配置 Redis 的首跑有两项夹具错误，使用同一隔离 Redis 复跑获得 75 通过、5 个显式隔离用例不随普通套件执行。十轮重放由独立命令执行并逐轮保存。接受阶段真实 PubAck 丢失、临时消息故障恢复与 Files 预约／复核仍开放。成功构建 · 夹具未配置首跑 · 真实 Redis 复跑
+
+### 接受阶段真实 PubAck 丢失复验
+
+2026-12-21 21:17，从 `syncwave-web` 运行 `node --test tests/chat-native-puback-loss.e2e.mjs`。使用现有 Windows 隔离夹具的 Collaboration 配置，将同一 release 二进制作为专用子进程启动于 `127.0.0.1:39293`。`SYNCWAVE_TEST_PUBACK_COLLAB_EXE` 绑定该二进制，`SYNCWAVE_TEST_PUBACK_SERVER_LOG` 指向本轮日志；Identity、原 Collaboration、双 Gateway 和 Files 使用清单中的隔离端口。回环代理只扣留本轮测试键对应的真实 JetStream 成功 PubAck，确认保留了 broker 流名、序号与发出的消息 ID 后才丢弃响应。前一轮的功能断言通过，但 Worker 路径过滤未统一 Windows 路径分隔符，未留下有效 Worker 指纹。本轮使用解析后的绝对路径重新采集进程。输入、命令和产物 · 专用 Collaboration
+
+七批按 `1/5/10/10/10/5/1` 并发执行，共扣留 42 个不同的成功 PubAck。42 次初次请求全部返回 `503 message_queue_unavailable`，发送状态查询确认原消息落库，42 次原键同内容重试取回同一消息，42 次同键异内容返回 409。加上收尾标记共调用发送入口 127 次，取得 43 个 `persisted` 终态。两台 Gateway 对 42 条故障样本合计交付 84 次，逐键零重复，接收端历史连续到第 43 条。命令退出 0，运行前后 9 个夹具监听进程、6 个 Worker 的 PID、路径和文件哈希一致，专用端口已释放。该证据覆盖接受阶段的 HTTP PubAck 丢失。临时消息 Worker 恢复和 Files 预约／复核仍需单独验收。测试日志 · 收尾状态
+
+### 默认通知下的闭环 B1 B5 B10 复验
+
+2026-12-21 21:20，以 `SYNCWAVE_CAPACITY_MODE=bursts`、`SYNCWAVE_CAPACITY_SEPARATE_SENDER=1` 和 `SYNCWAVE_CAPACITY_TRACE_ENDPOINTS=1` 运行原入口 `node tests/chat-capacity-v5.mjs`。默认通知开启。复用隔离测试账号，新建 500 人热群 `651509051607243810`，初始房间序号为 0。双 Gateway 各接入 250 个真实端点，三档各发 1,000 条文本。3,000 条全部受理、落库和逐端交付，合计 1,500,000 次接收全部对账，顺序异常为零。命令退出 0，运行前后 14 个进程和测试输入指纹一致。原始数据 · 测试日志 · 运行清单 · 收尾状态
+
+| 档位 | 受理条数/秒 | 受理 P99 | 落库可见 P99 | 在线尾 P99 |
+| --- | ---: | ---: | ---: | ---: |
+| B1 | 79.16 | 14.07 ms | 72.00 ms | 41.19 ms |
+| B5 | 156.29 | 20.91 ms | 147.01 ms | 229.76 ms |
+| B10 | 189.49 | 18.20 ms | 330.81 ms | 253.78 ms |
+
+三档均达冻结门槛。本轮采用前台运行，自动审批以 `blocked by policy` 拒绝了带后台队列和进程资源采样的启动命令，因此仅取得端到端数据。近期同等入流的慢窗与正式失败记录继续适用，尚无证据解释波动或确认相同配置可稳定过线。[同房间对照](#同一正式热群的发送线程与连接等待对照) · 历史独立验收
+
+### Files 预约连接中断十轮
+
+2026-12-21 21:29，从 `syncwave-web` 执行 `node --test tests/chat-files-reserve-fault.e2e.mjs`。使用现行 release 二进制在 `39294` 和 `39295` 启动专用 Collaboration、Gateway。测试自有回环转发器平时直通现有 Files，故障窗口只中断专用进程发出的 `/internal/v1/files/references/reserve` 连接。Files 上传仍经过真实 API、PostgreSQL 和 MinIO。原 Files 进程继续服务，存量 Worker 保持同一身份。Collaboration 和 Gateway 启动所需配置由隔离夹具在进程环境注入，配置及凭据值未写入证据。输入与产物 · [用例](../../../../../syncwave-web/tests/chat-files-reserve-fault.e2e.mjs)
+
+十轮按 `1/5/10` 档交替 HTTP 和 WS 故障入口，53 次真实预约连接中断均返回 `dependency_unavailable`。每轮中断时一条普通文本仍正常交付、持久化，增量历史只出现该文本。恢复后用另一入口、原键和原内容重试，53 条图片全部落库并收到一次，共 106 次图片发送和 11 次文本发送。收尾序号为 64，无空洞、重复或失败请求产生的额外记录。命令退出 0，专用监听端口已释放，原夹具进程和输入指纹一致。文件复核故障另行验证。测试日志 · 收尾状态
+
+21:33 同条件复验再通过十轮，消除了测试自身并行监听器的警告。该轮持久消息作为后续复核的有效样本。最终预约日志 · 最终输入 · 最终收尾
+
+### Files 复核连接中断与恢复
+
+2026-12-21 21:34，运行 `reference_lifecycle_integration` 的显式隔离用例 `reconcile_keeps_references_until_real_verify_recovers --exact --ignored --nocapture`。使用隔离 PostgreSQL 上新建的 `syncwave_files_verify_*` 数据库，迁移角色按原顺序执行 Files 五份版本化迁移，测试通过独立 Files runtime 角色读写。只从原 Files 库读取本轮测试所有者的十份对象元数据，真实 MinIO 对象沿用原上传。测试在专用库调用正式 `reserve` 与 Files Worker 的 `reconcile_cycle`，真实 Collaboration 的 `/internal/v1/file-references/verify` 负责恢复判定。共享服务与原业务库保留原权限。首次授权准备连接使用了不存在的登录角色，认证失败且没有建库。复核角色后改用夹具的 `syncwave_fixture_admin`，仅对新库建立所有者与连接授权。构建 · 建库和迁移 · 输入、产物和权威服务
+
+十个样本组共 53 对引用，每对包括原实测落库图片的有效引用和不存在消息的孤儿引用。Worker 的 53 次真实 TCP 连接中断期间，每对的两条未确认预约都保留。恢复后的 53 次请求使用真实 Collaboration 判定，有效引用逐一确认，孤儿逐一释放。共 106 次复核尝试，十个样本组全部对账，进程退出 0。测试运行前后 Collaboration 的 PID 和文件指纹一致。该组按 Worker 实际单轮复核语义顺序执行，分组大小对应前一轮入口的 1/5/10 档。测试日志 · 收尾状态
+
+### 临时消息 Seq 和 Push 进程重启
+
+2026-12-21 21:43，使用正式 release 映像在 `39296` 启动专用 Collaboration，并在实时夹具的空闲分片 31 建立三个只匹配该分片的 JetStream consumer。Redis 只给试验分片使用 3 秒所有权租约，每次实际退出旧 Worker 后，先读证 Redis 所有权键自然失效，再启动同一映像的新进程。两台夹具 Gateway 各保留一条真实接收会话。原业务分片 0–15、持久流配置与原运行进程保持不变。输入和原进程指纹 · [测试入口](../../../../../syncwave-web/tests/chat-native-ephemeral-restart.e2e.mjs)
+
+Seq 和 Push 分别通过十轮进程故障与接管，按 `1/5/10` 档交错发送 Typing 和仅在线文本。注入点为旧进程退出后至新进程接管前，先验证该阶段的真实积压，再检查两 Gateway 的原消息身份。106 条临时消息全部受理，212 次端点交付零重复，帧不带房间序号，Persist 消费前沿在每轮临时消息后均未推进。另发 20 条持久标记，共 126 次发送，PostgreSQL 和公共历史只包含这 20 条消息，房间序号连续 `1–20`。用例退出 0，三个专用 consumer 排空后释放，临时端口已释放，原夹具进程及输入指纹一致。二十轮输出 · 收尾状态
+
+首轮在分片 30 上错把进程退出等同于 Redis 所有权释放，新 Seq 以 `message_owner_conflict` 拒绝接管。首轮失败经终端中止后，单独以相同 release Worker 恢复分片 30。原已受理临时输入在 Seq、Push 各确认一次，Persist 没有收到输入。三组队列归零后移除本轮创建的 consumer。首轮接收端已退出，该恢复只用于清队列，线上接收分母来自复跑的双 Gateway。首轮拒绝 · 旧分片恢复前后
+
+### 同窗采样的默认通知闭环 B 复验
+
+2026-12-21 21:47，以原冻结入口执行 `SYNCWAVE_CAPACITY_MODE=bursts`、`SYNCWAVE_CAPACITY_SEPARATE_SENDER=1` 和 `SYNCWAVE_CAPACITY_TRACE_ENDPOINTS=1`，默认通知持续开启。新建 500 人房间 `651511790991072290`，两台 Gateway 各 250 个真实在线端。每档 1,000 条，3,000 条全量落库，150 万次交付全量对账，无顺序错误。两个有界前台观测进程分别记录每秒 JetStream 和 PostgreSQL、以及 15 个指纹固定进程的 CPU 和内存，并随测试退出。采集到 58 组有效队列和 SQL 样本、50 组进程样本。压测退出 1，两个采集均完成，服务进程和输入哈希前后相同。结束时五组队列和通知 Outbox 已归零。产物和输入 · 正式数据 · 聚合计数 · 压测及收尾状态
+
+| 档位 | 受理条数/秒 | 受理 P99 | 落库可见 P99 | 在线尾 P99 | Seq / Push / Persist 队首实测峰值 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| B1 | 124.96 | 18.57 ms | 99.16 ms | 21.41 ms | 采样未见待取积压 |
+| B5 | 253.42 | 24.94 ms | 478.24 ms | 856.84 ms | 302 / 844 / 200 ms |
+| B10 | 493.93 | 14.07 ms | 1,436.04 ms | **2,197.22 ms** | 214 / 1,818 / 865 ms |
+
+B10 在分片 5 采到 Seq、Push、Persist 的待取峰值分别为 99、355、245。最后一组仍有积压的快照中 Seq、Persist 已无待处理或在途，Push 仍有 106 条待取和 1 条在途，下一快照归零。PostgreSQL 峰值采到 10 个连接，包含观测会话，采样中未见锁等待。B10 的三个进程样本中，双 Gateway 的跨样本间隔 CPU 峰值约 3.42、3.47 个逻辑核，Redis 约 0.94 个，Push Worker 约 0.44 个。结合队列与收端 P99，当前失败窗口优先拆分 Push 的租约读取、节点发布和源确认。每秒采样不能排除短暂停顿，已测的通过轮 B10 实际受理 189.49 条/秒，与本轮入流不同，容量稳定性仍待同房匹配入流验证。队列和 SQL 样本 · 进程样本 · 低入流通过轮
+
+### 同房同速 Push 分段复现
+
+2026-12-21 21:55，与上一轮正式 B 使用同一 500 人热房、原 JSON 租约产物、双 Gateway 和默认通知。固定计划入流 425 条/秒，两个窗口从房间序号 3,000 和 4,000 各发 1,000 条。两轮实际受理 422.66 和 417.23 条/秒，相差约 1.3%。合计 2,000 条全量落库，100 万次端点接收全量对账。压测前后输入和 15 个进程指纹一致。配对计算 · 运行清单
+
+| 轮次 | 受理 P99 | 落库可见 P99 | 在线尾 P99 | 双 Gateway 尾收差 P99 | Push 待取峰值 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A | 22.57 ms | 1,889.47 ms | **2,920.02 ms** | 4.24 ms | 445 |
+| B | 36.29 ms | 1,802.97 ms | **3,040.77 ms** | 6.23 ms | 456 |
+
+每条从受理 HTTP 响应头到较慢 Gateway 端点的 P99 分别为 2,920.33 和 3,040.81 ms。Push 原生计数在两轮各新增恰好 1,000 条事件及 500,000 个目标。租约解析与读取均耗时最大，按每事件分别为 4.343 和 4.470 ms，其中双 MGET 的管道请求及响应、索引解码约为 3.937 和 4.081 ms。编码约 0.204 和 0.199 ms，节点发布与 flush 约 0.315 和 0.314 ms。租约约占三段已计时开销的 89%–90%。同一 Worker 的上一轮正式 B 原生计数中，跨 B5/B10 的 2,063 条事件对应 3.660 ms 租约、0.192 ms 编码、0.216 ms 发布，趋势相同。A 原始计时 · B 原始计时 · 正式轮计数
+
+两轮各 21 组同分片快照。相邻两组都存在积压时，Push 的 ACK floor 每秒推进约 185.97 和 188.14，Seq 为 300.42 和 303.70，Persist 为 234.57 和 246.01。Push 在途最大为一条，检查区间未观察到连续两组积压且投递、确认均停滞，也没有新增 ACK 或取件失败。采样窗口约 250 ms，确认耗时未做逐事件拆分。结果支持优先优化逐事件租约读取，保留完整授权复核、节点投递边界和消费顺序。A 分片快照 · B 分片快照
+
+### 专用 Redis 对照的首轮入流偏差
+
+2026-12-21 22:00，用专用 Collaboration、双 Gateway、短命 Redis 和空闲分片 21 对照 JSON 与已冻结的二进制租约映像。与前两轮复现使用同一热房和 500 个真实账号。两组各使用新 Redis 进程，原 Redis、原 Gateway、原 Push 和原分片继续运行。两组各 1,000 条全部落库、500,000 次在线投递全量对账。专用端口和 consumer 收尾释放，15 个原进程和输入指纹前后相同。试验程序 · 原始结果 · 原进程及收尾
+
+两组均计划 425 条/秒，JSON 实际仅 177.03 条/秒，二进制仅 220.07 条/秒，发起晚点 P99 分别为 3,219.04 和 2,040.83 ms。单轮在线尾 P99 为 1,097.25 和 2,158.74 ms，租约均耗时约 4.30 和 4.15 ms。本轮仅用于诊断入流偏差，实际入流差异不能作为两种租约格式的性能结论。JSON · 二进制
+
+原发送线程负责 HTTP，1,000 个定速槽位仍由持续处理 WebSocket 接收的主线程逐个排程。定速诊断的独立发送路径现改为一次性交给发送线程，同一线程用单调时钟调度槽位，并保持每个发送 lane 最多一个在途请求。主线程提前登记全部消息身份，仍按真实 ACK、PostgreSQL 及逐端接收对账。原正式闭环和 S 的入口、并发、判定逻辑沿用已冻结设置。节点测试覆盖计时边界、同槽并发上限和合并验收分母，共四项通过。[发送线程](../../../../../syncwave-web/tests/chat-capacity-sender.mjs) · [定速试验入口](../../../../../syncwave-web/tests/chat-capacity-v5.mjs)
+
+### 发送线程定速后的专用 Redis 等速对照
+
+2026-12-21 22:04，同一热房、双 Gateway 各 250 在线、默认通知，复用上述专用分片与 Redis 启动参数。JSON 和二进制各以 10 个发送 lane 执行相同 425 条/秒计划。实际受理 424.42 和 424.23 条/秒，晚点 P99 降至 15.13 和 23.68 ms。两轮各有 1,000 条真实消息全量落库、500,000 次端点投递全量接收，没有顺序异常。两个观测轮都满足该诊断的延迟阈值，专用端口及 consumer 已释放，原 15 个进程和输入指纹一致。对照及分母 · 清理状态
+
+| 租约 | 受理 P99 | 落库可见 P99 | 在线尾 P99 | 单条 Push 租约均值 | 双 MGET 均值 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| JSON | 20.41 ms | 726.19 ms | 1,651.90 ms | 3.240 ms | 2.848 ms |
+| 二进制 | 33.03 ms | 1,127.09 ms | 1,620.36 ms | 3.055 ms | 2.768 ms |
+
+这是一次先 JSON 后二进制的专用 Redis 等速对照。两种格式的在线尾相差约 32 ms，尚不足以判断格式能否稳定改善正式 B。原共享 Redis 的 417–423 条/秒两个窗口仍接近 3 秒。专用 Redis 的运行环境、固定速率排程和诊断分片与历史窗口都有差异，下一项保留相同定速驱动及 JSON 映像，专项核对 Redis 放置对租约耗时的影响。正式容量结论继续按冻结闭环判据。JSON 原生阶段计时 · 二进制原生阶段计时
+
+### JSON 租约的 Redis 放置等速对照
+
+2026-12-21 22:06，同一 500 人热房、相同 JSON 映像和发送线程定速驱动。两组都用专用分片 21、相同的双 Gateway 接入端口、默认通知和 425 条/秒计划。共享组让诊断 Gateway 和 Push 连接现有隔离夹具 Redis，专用组让同两角色连接新建的短命 Redis。Collaboration、Seq、Persist、JetStream 和 PostgreSQL 在两组继续使用同一实际运行配置。实际受理 423.70 和 424.30 条/秒。两组均全量持久化 1,000 条，500,000 次端点投递逐条对账。每组 Push 消费确认推进恰好 1,000 条，末次三条诊断队列归零。专用端口收尾释放，原 15 个进程和所有输入指纹一致，共享 Redis 上两个专用 Gateway 的连接索引事后均为空。成对样本 · 运行清单 · 原进程收尾 · 租约索引清理
+
+| Redis | 受理 P99 | 落库可见 P99 | 在线尾 P99 | 单条 Push 租约均值 | 双 MGET 均值 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 共享夹具 Redis | 46.36 ms | 2,691.55 ms | 3,856.80 ms | 4.929 ms | 4.323 ms |
+| 专用 Redis | 34.61 ms | 1,139.51 ms | 2,191.63 ms | 3.635 ms | 3.222 ms |
+
+单轮专用 Redis 下在线尾缩短 1.665 秒，仍超过 2 秒门槛。Seq 待取峰值从 455 降至 236，Push 待取峰值从 507 升至 581，符合上游更快交付到 Push 时堆积位置变化。共享 Redis 启用 AOF 且承担其他真实夹具业务，专用 Redis 关闭 AOF、只承载诊断实时角色。这轮同时体现共享负载和持久化配置差异。下一轮用相同 AOF 配置、调换运行顺序复核，再判断是否值得把分离实时 Redis 写入最终拓扑设计。共享队列 · 专用队列
+
+### 相同 AOF 配置下交换 Redis 放置顺序
+
+2026-12-21 22:18，同一 500 人热房、相同 JSON 映像、双 Gateway 各 250 在线、默认通知、相同发送线程 425 条/秒定速驱动。两次专用 Redis 的 `redis.conf` 与现有夹具启动所用配置文件逐字节一致，启动仅覆盖回环端口、专用数据目录和原 ACL 路径。专用进程分别记录了新建 AOF 文件及就绪。四组按专用、共享、共享、专用执行。每组 1,000 条全量落库，500,000 次端点投递完整，Push 确认前沿均推进 1,000。全部诊断 consumer 与端口清退，原有进程及输入指纹前后一致。运行清单 · 分档实测 · 专用 Redis AOF 启动日志 · 收尾
+
+| 顺序 | Redis | 实际受理条／秒 | 受理 P99 | 落库可见 P99 | 在线尾 P99 | 单条 Push 租约均值 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 专用 | 424.22 | 56.84 ms | 2,488.32 ms | 4,853.01 ms | 5.898 ms |
+| 2 | 共享 | 422.93 | 37.47 ms | 2,107.46 ms | 3,057.15 ms | 4.393 ms |
+| 3 | 共享 | 423.30 | 49.52 ms | 2,941.06 ms | 4,301.44 ms | 5.436 ms |
+| 4 | 专用 | 416.61 | 64.37 ms | 1,402.55 ms | 2,986.86 ms | 4.297 ms |
+
+相邻两组实际受理差约 0.3% 和 1.6%，在线尾排名随组序反转。相同 AOF 启动配置下，四组均超过 2 秒门槛，专用实例的稳定收益未得到复现。当前仅支持继续试验「实时租约专用、关闭 AOF」与二进制租约的组合，并按原 B1/B5/B10 闭环、房间序号和端点分母复跑。仓库及实际运行拓扑的选定结论仍待。原始驱动输出
+
+第一次复验发现原生 Windows Redis 将带反斜杠的绝对配置路径拼在工作目录下，未进入负载。将无凭据的配置复制到专用目录并用相对文件名启动后，第二次产生两组完整样本，之后紧邻的第二个共享组仍遇到上一进程的 Redis 所有权租约。四组复跑在每次启动 Push 前以原角色真实读取该分片的所有权键，等待自然过期后再接管。两个失败运行均保留记录并验明临时端口及原运行态恢复。路径失败 · 所有权冲突 · 早期两组样本及退出
+
+### 二进制租约与无 AOF 专用 Redis 两轮闭环候选
+
+2026-12-21 22:22，使用已冻结的二进制 Gateway 和 Push 映像，在专用 Redis 上运行原 B1/B5/B10 闭环。专用 Redis 只服务诊断 Gateway 与 Push，关闭 AOF；现有 Collaboration、Seq、Persist 的消息 Redis、PostgreSQL、JetStream 及默认通知维持原配置。每个窗口复用同一 500 人真实热房及双 Gateway 各 250 端点，从已确保持久的序号续接。采用原正式闭环入口的 1/5/10 并发、每档 1,000 条和独立发送线程，定速诊断参数在本轮未启用。候选和输入指纹 · 程序及试验边界
+
+| 轮次 | B10 实际受理条／秒 | B10 受理 P99 | B10 落库可见 P99 | B10 在线尾 P99 |
+| --- | ---: | ---: | ---: | ---: |
+| A | 248.21 | 34.48 ms | 435.89 ms | 578.14 ms |
+| B | 279.16 | 38.35 ms | 378.06 ms | 348.63 ms |
+
+两轮共六档达到冻结 B 门槛，6,000 条全部持久化，300 万次端点投递全量对账。Push 每轮确认前沿恰好推进 3,000，三条诊断队列收尾归零。队列样本分别为 229 和 114，SQL 活动样本为 58 和 29，进程资源样本为 31 和 23。PostgreSQL 采样连接峰值均为 13，含观察会话，采样未见锁等待；两轮 Push 待取计数峰值为 65 和 60。两个负载及两个资源采样命令退出 0，原运行进程、输入指纹与端口收尾均通过。首次启动前的资源采样脚本语法校验拦截未启动的命令，修复后才进入上述运行。六档真实结果 · 观察摘要 · 原运行态对账
+
+以上是耗时达标的隔离候选自测。两次 B10 实际入流低于已记录的约 494 条／秒正式失败窗。专用 Redis 和二进制的同箱固定速率对照曾接近 424 条／秒且达单轮门槛，仍需用当前源码 release、同一最终验证拓扑和受影响故障共同闭环。候选验证需补齐真实 A／F、再复验 B 与 600 秒 Agent 同窗 S，并验证无 AOF 的实时 Redis 重启后连接重建、失权、历史和已受理消息。对照继续遵循现有变更对成套读写、恢复及回切的要求。[相同入流历史对照](#发送线程定速后的专用-redis-等速对照) · [租约隔离验证要求](../../../../../openspec/changes/im-packed-realtime-leases/design.md#验收)
+
+### 当前源码 release 和专用 Redis 的 A F B 复验
+
+2026-12-21 22:26 起以当前工作树输入和锁定 Rust 工具链构建 `realtime-gateway`、`realtime-push`、`realtime-router` 三个 Windows release，离线锁定构建和 92 项 Realtime release 单测均通过，输入无漂移。22:30 在真实隔离栈以新 Gateway 和 Push 复跑 A/F/B。专用 Redis 仅承担该 Gateway 和 Push 的租约及 owner，关闭 AOF；Identity、Collaboration、Seq、Persist、Files、MinIO、JetStream、PostgreSQL 及默认通知继续运行实际链路。诊断角色使用总计 32 分片中的 16–31，原分片及服务进程保持原配置。A/F 从真实注册、好友和单聊建立 10 个落在该诊断范围内的独立房间。B 复用同一 500 人热房和已确认历史序号，双 Gateway 各 250 个账号。两组均用原闭环驱动、1/5/10 并发与每档 1,000 条。构建指纹 · 92 项单测 · 容量运行清单 · 独立房间样本
+
+| 档位 | 实际受理条／秒 | 受理 P99 | 落库可见 P99 | 在线尾 P99 |
+| --- | ---: | ---: | ---: | ---: |
+| A10 | 1,417.41 | 10.72 ms | 215.85 ms | 32.54 ms |
+| F10 | 936.24 | 25.09 ms | 149.76 ms | 19.61 ms |
+| B10 | 265.29 | 33.53 ms | 1,085.54 ms | 1,592.67 ms |
+
+A/F 六档、B 三档均达冻结预算，合计 9,000 条全部落库，1,512,000 次端点投递全部对账。Push 确认前沿分别推进 6,000 和 3,000，两个窗口的队列及在途计数收尾均归零。A/F、B 分别记录 115、114 次三阶段队列采样，各 29 组 SQL 活动样本，并记录 13、23 个进程快照。PostgreSQL 连接峰值为 18、19，含观察连接，采样未见锁等待。两个命令退出 0，新端口及诊断消费者清退，原运行进程与输入指纹保持一致。当前 B10 的入流仍低于早先 494 条／秒的失分窗。同一候选的 600 秒真实 Agent 同窗和完整故障／界面回归继续验证。九档原始数据 · A/F 原始观察 · B 原始观察 · 观察摘要 · 原运行态收尾
+
+### 当前源码候选的无 AOF 实时 Redis 重启十轮
+
+2026-12-21 22:33，用同一当前源码 release Gateway、Push 及真实隔离分片执行十次无 AOF、无定时 RDB 的实时 Redis 进程退出和重新启动。两个 Gateway 进程保持，故障测试的 Gateway 心跳设为 1 秒以观测租约更新失败后的实际断开，租约记录及应用路由合同保持现行配置。每轮先确认两个真实 WS 连接与其 Redis 租约以及正常发送；停 Redis 后待 Push 放弃所有权和两条旧连接实际收到 `1013`，再向同一房间按 1/5/10 档发送，使用实际发送状态和隔离 Push 消费者核对持久化及排队。恢复 Redis 为新进程，看不到旧连接租约，新用户会话经真实 v5 握手取得不同连接 ID 后才启动新 Push。运行和产物 · 执行入口
+
+十轮均通过。共 116 次真实发送，其中 53 条在实时 Redis 停止期间已持久化，旧连接在不可用期间未收到这些消息。每轮新 Push 取得归属后，两台 Gateway 向新连接各送达积压消息和恢复后新发消息一次，共 212 次重连后交付，全程无重复。各阶段队列收尾为零，每次 Redis PID 均变化，原 15 个运行进程与输入指纹匹配，试验端口释放。用实际有权限的第二个账号通过原 Collaboration 历史入口分三页核对序号 26,001–26,116，116 条正文及 ID 逐条相符，无缺口，覆盖停机前、停机中与恢复后三段。真实租约故障的本轮恢复结果需与剩余失权和最终包回归合并验收。十轮原始数据 · 授权历史核对 · 收尾状态
+
+### 当前源码候选的 425 与 490 条定速诊断
+
+2026-12-21 22:37，使用与当前源码 A/F/B 相同的 Gateway、Push、分片范围、双节点 500 在线、只存租约和 owner 的无 AOF Redis，保持默认通知。发送线程定速计划为 425 和 490 条／秒，实际受理分别为 422.80 和 442.86 条／秒。每档 1,000 条均全量落库，500,000 次端点接收完整，顺序异常为零。两个负载分别触及落库和在线尾门槛并退出 1；整体诊断程序收尾退出 0，实际进程、端口、产物及输入按清单核对。分档主数据 · 运行清单 · 收尾
+
+| 计划入流 | 实际受理条／秒 | 受理 P99 | 落库可见 P99 | 在线尾 P99 | Seq／Push 待取峰值 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 425 | 422.80 | 58.65 ms | 5,181.80 ms | 6,173.85 ms | 700／416 |
+| 490 | 442.86 | 66.09 ms | 4,352.28 ms | 5,190.34 ms | 766／412 |
+
+最后一个 HTTP 请求头分别在窗口时钟约 2.352、2.253 秒发出，首次采样看到 Seq 全部确认分别为 5.966、4.615 秒，Persist 为 7.011、5.402 秒，Push 为 8.585、7.258 秒。Seq 排队批次 P99 峰值为 3.495、3.556 秒。该 Seq 的 `to_push` 计时还包含所有权核对，批次 P99 峰值为 21.405、24.389 ms，`to_persist` 峰值为 13.082、8.206 ms，写出输入 ACK 峰值为 0.007、0.013 ms。两档 PG 活动采样未见锁等待，批次和队列采样均有时间分辨率限制。阶段和回包时钟 · Worker 批次
+
+收端观察器事件循环 P99 分别为 150.08、193.46 ms，发送线程晚点 P99 为 270.16、576.51 ms。两个 Gateway 的逐消息尾差 P99 约 32.92、47.33 ms。将在线尾改从同条请求收到服务端响应头计时，两档 P99 仍约 6.174、5.190 秒。实际 Seq 和 Push 的队列确认推进均滞后于最后发出请求，因此收端观测抖动只能解释部分差值。当前高入流首先需将 Seq 的 owner Redis 校验与两个下游 PubAck 独立量化，保留先确认 Push、再确认 Persist、最后确认输入的正式顺序。两档作为高入流诊断失败保留，与已经通过的原闭环九档分别记录。425 原始轨迹 · 490 原始轨迹
+
+本轮已在原 Seq 128 条观测批次上增加发布前 owner 核对、Push PubAck、Persist PubAck 三列。每条完成的输入分别累计对应尝试的实际调用耗时，原有 `to_push`、`to_persist` 和输入 ACK 的边界仍可与历史对照。22:42 已启动 Windows release 构建及 Collaboration 单测，以上高入流诊断仍来自原运行产物。[采样位置](../../../../../syncwave-rust/services/collaboration/src/message_transfer.rs)
+
+### Seq 独立计时产物的高入流复验
+
+2026-12-21 22:47，在同一热房、500 个双 Gateway 端点及无 AOF 专用实时 Redis 上，使用新增独立计时的 `collaboration-msgtransfer` release。该产物离线锁定构建与 73 项 Collaboration release 单测通过，源码输入无漂移。425、490 计划档实际受理 424.51、488.39 条／秒。两档各 1,000 条全部落库和全端送达，合计 100 万次真实端点交付，无顺序异常。两档均因在线尾迟延退出 1，诊断程序收尾退出 0，原 15 个进程和输入指纹维持一致，额外端口已释放。构建指纹及单测 · 诊断运行清单 · 阶段并表
+
+| 实际受理条／秒 | 接受 P99 | 落库 P99 | 在线尾 P99 | Seq／Push 待取峰值 |
+| --- | ---: | ---: | ---: | ---: |
+| 424.51 | 43.82 ms | 3,470.77 ms | 3,450.60 ms | 522／416 |
+| 488.39 | 47.79 ms | 1,537.73 ms | 2,212.34 ms | 360／494 |
+
+按 128 条批次的完成时钟分窗，两个速率各有 7、8 个 Seq 批次。发布前 Redis owner 核对的批次 P99 峰值分别为 10.664、10.945 ms，Push PubAck 为 11.969、10.138 ms，Persist PubAck 为 8.336、9.081 ms，写出输入 ACK 为 0.005、0.004 ms。各阶段峰值不可相加。488.39 档在约 2.042 秒已发出最后一个 HTTP 请求头，首次采到 Seq、Persist、Push 确认完分别为 2.632、3.410、4.191 秒。即使从响应头计时，在线尾仍为约 2.212 秒。两档共同采样未见 PG 锁等待。结果同时指向发布前 Redis 往返和两个下游 PubAck 的短时波动；更高一档后段积压主要在 Push。继续按当前所有权、排序和双 PubAck 合同寻找改进，并完整保留压力失分。425 原始数据 · 490 原始数据 · 原生 Seq 计时 · 收尾
+
+### 当前候选可沿用的证据范围
+
+2026-12-21 22:56，以当前源码 A/F/B 的二进制租约 Gateway、Push 和专用实时 Redis 为候选，复算已存清单中的产物与输入。上轮独立报告仍作为未关闭项的依据。本次核对确认了以下证据边界。角色指纹核对 · 历史独立报告
+
+| 证据 | 已核对的沿用范围 | 候选尚需验证 |
+| --- | --- | --- |
+| 无 AOF 实时 Redis 重启 | 和 A/F/B 为相同 Gateway、Push 映像、相同隔离配置。十轮断开、重连及授权历史已实证。 | 单独覆盖失权、慢端，以及其他被最终运行组合影响的重启和故障。 |
+| Broker PubAck 丢失、临时消息重启 | Collaboration、Seq、Persist 的运行二进制指纹一致，上述后端链路和历史恢复证据保留。原 Gateway、Push 仍属于 JSON 版本。 | 用二进制 Gateway 和 Push 复跑双端唯一投递、临时消息恢复及无持久污染。 |
+| Files 预约、Worker 复核 | Files 与 Collaboration 指纹一致。Worker 复核输入无漂移，53 对引用的保留、确认和回收证据可核对。 | 用二进制 Gateway 核对 WS 预约失败、跨入口同键恢复、历史授权和打包 UI 的取消与重试。 |
+| Persist 毒事件和受控回放 | 回放源文件 SHA 与当前一致。毒事件归档源文件 SHA 与其清单一致，两份源文件在集成测试模块之前逐字相同。此两组验证使用实际 Persist 实现、PG、Redis 和 JetStream。 | 继续核对最终 Persist 运行映像和整套对外链路。 |
+| 普通包和中转包 | 已复算实际 ASAR 的 23 个相关文件。renderer `dist`、资源、preload 与包描述一致，固定 Codex App Server SHA 一致。`dist-electron/main.cjs` 有差异，单纯替换中转地址仍无法得到相同文件。 | 用同一最终包和二进制后端对账 IPC、待发草稿、四源顺序、权限与贴图重启、撤下和错误回归。 |
+
+包文件核对覆盖 `dist`、`dist-electron`、`assets` 及 `package.json`，保留实际 ASAR、主进程和固定 Codex 可执行文件的 SHA。已有截图和渲染层断言可按相同字节核对；主进程和真实后端交互验收继续绑定特定包及运行组合。桌面包字节对照
+
+按原 SQL 探针相同的提取规则重算当前语句。读取旧源时先核对归档 SHA，六条 SQL（原键查找、Persist 有序事务、冲突查找、双向历史、变更分页）和 Outbox 相关两个常量均与当时实测版本相同。原 689,124 条代表性消息、六条语句各 100 次 EXPLAIN 和锁样本可用于这些未变语句；当前两组 A/F/B 的实际同窗连接和等待另按候选记录。SQL 血缘核对 · 既有 EXPLAIN 与样本 · 当前运行时样本
+
+### 二进制候选的临时消息重启复跑
+
+2026-12-21 23:07，以当前 A/F/B 相同的 release Gateway、Push 和无 AOF 专用实时 Redis 复跑原临时消息场景。使用实际两条授权 v5 会话及评测分片 26，Seq 和 Push 分别按 1/5/10 并发执行十次真实进程退出和所有权到期后重启。总发送 126 条，106 条仅在线／Typing 消息共 212 次双端交付，零重复，各阶段实际处理并收尾。每轮临时消息后的持久消费者前沿不变，真实 PostgreSQL 和历史接口均只含 20 条持久标记，序号连续 1–20。测试和外层清理退出 0，额外端口释放，原夹具及输入指纹匹配。运行清单 · 二十轮原始输出 · 收尾状态
+
+本地 S 输入窗口关闭前未取得本轮中转凭据，未启动预检与混合负载。候选故障复跑在实际输入进程退出后才启动。复跑首轮预检发现另有一个调试 Outbox，与目标夹具运行映像路径不同。随后依照 A/F/B 清单按绝对映像路径绑定目标夹具角色，并将旁路进程列入观察，未对其进行操作。此实际边界已同步到待运行的混合 S 夹具。其余候选故障和最终验收继续按原范围执行。故障复跑入口和隔离配置
+
+### 二进制候选的 PubAck 丢失复跑
+
+2026-12-21 23:14，以与 A/F/B 相同的二进制 Gateway、Push 和无 AOF 专用实时 Redis，复跑接受阶段实际 broker PubAck 丢失。专用 Collaboration 发往实际 JetStream，受控代理仅扣留 42 个成功 PubAck，接受端返回依赖不可用。发送者查询持久终态并使用原键重试，异内容原键被拒绝。以两个真实用户在额外分片的房间验证 1/5/10 并发，共 127 次 HTTP 发送、43 个持久终态（含边界标记）和 84 次故障样本双端交付。没有重复投递，授权历史连续到 43。测试命令、整体收尾均退出 0，原运行进程与输入指纹一致，额外端口释放。候选与原运行指纹 · 复跑原始数据 · 收尾状态
+
+前两次复跑启动进程前分别发现候选驱动的子进程环境和角色配置变量未绑定，未进入案例。两次均验证原运行态不变，额外消费者和端口已清退。修正驱动后取得上述真实双端证据。首次准备失败 · 第二次准备失败
+
+### 二进制候选的 WS 文件预约故障复跑
+
+2026-12-21 23:18，以当前二进制 Gateway、Push 和专用实时 Redis 复跑 Files 预约故障。真实图片通过 Files/MinIO 上传，专用 Collaboration 到 Files 的预约路由在十个窗口内定向中断。每轮按 1/5/10 档在 HTTP 或 WS 制造失败，检查没有对应的历史落库，同窗普通文本仍成功；恢复后从另一入口用同键和原内容重试。53 条图片全部恢复，106 次图片发送、106 次双节点交付，无重复，授权历史和持久化发送状态连续到序号 64。首次试验清单漏列实际测试脚本和图片输入。23:24 在同条件下补齐脚本、协议辅助文件和图片 SHA 后复跑取得相同分母和结论，两次的原运行态和已登记输入均稳定，额外端口释放。首次试验 · 完整输入清单 · 十轮实收 · 收尾
+
+23:25 同样补齐当前候选 PubAck 脚本及协议辅助文件指纹，复跑 42 次真实中断、127 次 HTTP 发送、84 次双端交付，重复为零，原运行态和文件指纹一致。该轮补齐上次清单缺少实际测试脚本哈希的证据缺口。完整输入清单 · 复跑日志
+
+### 同一 Windows 中转包的四源消息合并
+
+2026-12-21 23:23，固定计划用于真实 Agent 混合验收的 Electron EXE、ASAR 和 Codex App Server，使用同套当前二进制 Gateway／Push、专用实时 Redis 与实际独立分片，覆盖所有 24 种 ACK、WS `message.created`、历史、变更同步的到达排列。HTTP 与 WS 代理只控制已从后端收到的实际消息和回复的放行时序。真实双端的每个目标只保留一条正式记录，待发归零，最终授权历史有 49 条且序号连续。记录发送端及接收端实际窗口画面，测试脚本、代理源码、包及运行指纹都绑定到本轮。准备首轮漏绑定输入路径，未启动负载，修正后测试及隔离收尾均退出 0。运行和包指纹 · 24 种原始输出 · 发送端 · 接收端 · 收尾
+
+23:30 使用同一 Windows 包和候选复跑 `chat-pending.e2e.mjs` 的延迟发送与 IndexedDB 打开故障两项。第一项延迟实际已受理的 HTTP ACK，输入框仍可编辑，旧 ACK 保留新草稿，两条消息在真实历史和重载后各出现一次。第二项在打包 renderer 注入 IndexedDB 打开错误，未发出发送请求，草稿保留。首次运行第一项通过，第二项因多个真实分片试验房间的名称前缀相同而未进入业务断言。改按实际 `room.id` 定位后两项均通过，测试输入、实际包、原运行态及端口收尾均核对。Collaboration 进程停机后的待发恢复用例另属同包故障复跑。首次结果 · 两项复跑 · 输入和包 · 收尾
+
+### 二进制候选的慢端与成员失权复跑
+
+2026-12-21 23:34，以当前源码二进制 Gateway、Push、无 AOF 专用 Redis 和本机真实 Collaboration、PostgreSQL、JetStream，复跑原 `chat-slow-receiver.e2e.mjs` 的两项验收。两案例使用各自真实鉴权房间及双 Gateway，房间均由试验分片 16–31 中相应消费者处理。保持原慢端轮次、64 KiB 正文、发送及写超时和挂起 TCP 接收的方式。十轮慢端均在运行中被 Gateway 断开，健康端按序收到 100 条；慢端取得新票据重连后，由实际授权历史逐页找回全部 100 条，序号连续。十轮成员移除／重入包含 49 次在 1/5/10 并发档提交的竞态发送，其间 33 次接受、16 次因失权拒绝。移除返回后的 100 次新键发送全部拒绝；该成员不能读历史、未收到任何移除后探针，仍有权限的一端按真实在线和持久记录通过检查。两项共 20 轮通过，原运行进程、测试输入均无漂移，额外端口和消费者清退。此权限用例覆盖房间成员移除。输入和产物 · 20 轮原始输出 · 收尾
+
+### 同包布局、历史、附件、切号、边界与贴图复跑
+
+2026-12-21 23:38 起，以四源顺序和计划混合 S 使用的同一 Windows 中转包、当前二进制 Gateway／Push、专用实时 Redis 和实际持久链路运行八个 Electron 用例。实际切号、附件取消和 503 后重试、三种长历史阅读锚点、最大消息边界、两套官方贴图共七项首轮通过。边界用 500 个实际群成员、500 个提及和 65,536 字节合法内容，WS 帧 492,923 字节，历史、按序号和按变更恢复均两页，响应小于 2 MiB。两套贴图均以真实私聊和群聊发送、接收、重开进程后从授权历史读回。八项原始执行 · 运行产物与输入
+
+首轮布局前三档截图已取得，到 390px 列表断言时仍用未附候选分片标记的群名，超时。按实际 `room.id` 与服务端返回的现行群名定位，23:43 独立复跑完整布局用例通过，覆盖 960／1280／1440／390 视口、目标尺寸、对比度、减弱动态效果和 390px 往返路径。两次的同包、服务进程、已登记输入和收尾端口均可核对；保留首轮失败和各项实际分母。当前按原用例断言累计覆盖八项。布局复跑 · 视口实测 · 390px 列表 · 390px 聊天 · 本轮收尾
+
+另复算 HTTP 目录撤下用例的测试源与实际参与的 Identity、Collaboration、Seq、Persist、Files 五个映像，均和候选对应角色指纹一致。该用例已实证撤下后拒绝新发送、同键回查、受权历史图片字节、清除与退出后的授权撤回，并在结束时还原目录。保留此 HTTP 验收证据及当前同包发送、接收、重启的 UI 证据。目录撤下角色对照 · 撤下原始用例
+
+### 同包 Collaboration 停机与待发原键恢复
+
+2026-12-21 23:45，同一 Windows 包及二进制候选运行 `chat-pending.e2e.mjs` 的实际 Collaboration 停机用例。测试只控制自己持有的 `39296` 进程，先验证来源服务及正常历史，再退出由测试持有的进程，观察待确认项。重新加载打包客户端后，以同一映像启动新 Collaboration 进程。比较重载前后实际待发的 `client_msg_id`，通过界面显式重试，并通过实际历史核对同一键只对应一条记录。两个 Collaboration PID 分别为 25884、12220，均由测试释放。用例和整体收尾退出 0，原夹具运行态与实际输入指纹保持一致。真实进程及同键验证 · 输入和包 · 原运行状态
+
+### 490 条计划入流下的消息 Redis 放置
+
+2026-12-21 23:56，以当前二进制 Gateway、Push、无 AOF 专用实时 Redis 和 Seq 独立计时版，在两个按相同 500 个真实账号建立的新群上配对。先使用原隔离消息 Redis，再让候选 Collaboration、Seq、Persist 使用独立的 `39880` 消息 Redis。两个消息 Redis 均使用同样的 AOF 启动配置，新实例的配置文件 SHA 与现有夹具相同且现场创建了 AOF。两组实际受理约 488.64、489.21 条／秒，Seq 使用候选 16–31 范围，实际群 ID 映射到分片 30、16。每组 1,000 条均落库、500,000 次端点接收完整，Seq、Persist、Push 的确认前沿各推进 1,000，原夹具和额外进程收尾稳定。准备阶段先修正重复导入和 PowerShell 启动文本；Seq 清单里有三个单独的 RTC 集成测试输入已变化，该轮固定旧 Seq 可执行文件并复算其余输入，角色和源码范围在清单中逐项保留。双组输入及运行边界 · 独立 AOF 日志 · 确认前沿与计时
+
+| 消息 Redis | 实际受理条／秒 | 落库可见 P99 | 在线尾 P99 | 首次采到 Seq／Persist／Push 全量确认（相对窗口） |
+| --- | ---: | ---: | ---: | --- |
+| 原隔离共享实例 | 488.64 | 4,378.02 ms | 4,157.64 ms | 3.389／4.169／5.208 s |
+| 专用实例 | 489.21 | 3,291.81 ms | 4,006.38 ms | 3.957／4.743／5.798 s |
+
+两组均未达到 2 秒门槛。专用组的在线尾约缩短 151 ms，三个原生确认前沿完成采样反而更晚。Seq owner 核对批次 P99 峰值为 7.876、14.265 ms，观察器循环 P99 为 343.15、142.61 ms，发送排程晚点 P99 为 96.82、384.27 ms。当前单对照的房间分片、观察器负载和排程分布分别不同，现有结果不足以采用消息 Redis 进一步拆分。当前原工作台验收拓扑保留，下一项以同一热房比对观察器帧解析路径。原始分档 · 原运行态收尾
+
+### 二进制候选的设备会话撤销
+
+2026-12-21 23:59，以当前 A/F/B 使用的二进制 Gateway、Push 和无 AOF 专用 Redis，构造十个实际群成员。每个成员有两个真实登录会话，分别连接两台 Gateway，确认被撤销连接实际持有 Redis 二进制租约。每个成员保留其中一个会话，通过 Identity 真实 logout 撤销另一会话。默认 20 秒会话检查下，10 条被撤销连接均以 `4401` 关闭，最慢约 19.958 秒，符合冻结的最长 30 秒发现窗口，原 Redis 连接租约全部移除。旧会话的 100 次新票据申请均为 401。用有效账号在 Gateway B 建立新的真实连接后，同一条后续持久标记交付给 11 个仍获准连接，旧连接实收为零。测试及原运行态和额外端口收尾均通过。原始测试 · 候选运行清单 · 收尾状态
+
+上述两项原运行清单记录的旧观察器脚本在窗口结束前未漂移。之后为新的对照加入逐字相同帧的解析复用，已从现行文件反向提取改动前的脚本快照，并核对 SHA 与上述两个清单逐字相符，文件级绑定仍可复核。原观察器脚本
+
+### 定速 490 档的收端解析开销对照
+
+2026-12-22 00:01 与 00:04，固定同一真实热房、候选 Gateway／Push、Seq 独立计时版、原消息 Redis 和专用实时 Redis，保持 500 个真实 WS 和独立发送线程。比较原观察器逐帧解析与仅对完全相同的小 `message.created` JSON 文本复用解析结果。复用限 32 个、单帧不超过 4 KiB，各连接仍独立收帧、验证身份和序号、记录实际回调时间、检查重复。两对顺序相反，实际入流相差不足 1%。四轮合计 4,000 条落库、200 万次实际端点交付完整，所有例程均保留对应失败读数和产物／输入指纹。每个复用窗口复用 499,000 次、实际解析 1,502 次。四轮对照 · [观察器代码](../../../../../syncwave-web/tests/chat-capacity-v5.mjs)
+
+| 顺序 | 观察器 | 实际受理条／秒 | 事件循环 P99 | 落库可见 P99 | 在线尾 P99 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 正向第一轮 | 逐帧解析 | 489.22 | 396.89 ms | 3,933.92 ms | 3,471.54 ms |
+| 正向第二轮 | 完全相同帧复用 | 488.05 | 39.29 ms | 1,507.48 ms | 2,325.60 ms |
+| 反向第一轮 | 完全相同帧复用 | 489.04 | 43.16 ms | 2,160.20 ms | 2,951.42 ms |
+| 反向第二轮 | 逐帧解析 | 487.12 | 374.34 ms | 4,032.00 ms | 3,800.62 ms |
+
+复用两轮的观察器拥堵下降约九成，在线尾 P99 分别缩短约 1.146、0.849 秒，均仍超过 2 秒。对应原生 Push 消费者首次采到全量确认的窗口时间分别为 4.384 对 4.246 秒、5.155 对 4.860 秒，复用组并未提前清空，说明收端观察及服务端排队均有贡献。从同条 HTTP 响应头计时的在线尾结论相同。缓存只在明确开启的定速诊断生效，冻结 A/F/B 与 S 仍按原门槛、实际分母和默认观测路径验收。下一对照须继续区分观察压力与原生队列的尾部耗时。正向数据 · 反向数据 · 原生队列样本
+
+### Push 请求键复用候选的正反对照
+
+2026-12-22 00:12 构建单独的 Push 实验映像。最近房间仅保留有界 Redis 请求键和对应标识，原始用户序列及连接序列相同时用已格式化的键。逐事件实际读取并校验索引、租约和权限。索引更换时回查，新单测覆盖租约失效、旧键仍可读取时的连接替换和 Redis 读错。release 构建及 93 项单测通过。两组正反对照固定同一 Gateway、Collaboration、Seq、Persist、热房、500 个真实在线端点及观察器解析方法，只更换 Push 映像。实际受理量 487.30–488.96 条／秒，四轮各 1,000 条全部落库，合计 200 万次实际端点投递完整。编译及测试 · 候选改动 · 对照数据
+
+| 顺序 | Push | 在线尾 P99 | 单条租约处理均值 | 已计时 Redis 读取均值 | 扣除读取后均值 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 正向第一轮 | 基线 | 3,102.29 ms | 3.907 ms | 3.521 ms | 0.386 ms |
+| 正向第二轮 | 键复用 | 2,227.91 ms | 3.114 ms | 2.901 ms | 0.213 ms |
+| 反向第一轮 | 键复用 | 2,603.69 ms | 3.341 ms | 3.134 ms | 0.206 ms |
+| 反向第二轮 | 基线 | 2,600.16 ms | 3.375 ms | 2.998 ms | 0.377 ms |
+
+两对均测得已计时 Redis 读取以外的处理耗时约减少 0.171–0.173 ms／条，反向在线尾差仅约 3.5 ms，四档仍超过 2 秒。当前压力下主要耗时仍是实际 Redis 读取及后段排队。已将两处源码按原 SHA 精确恢复到通过 A/F/B 验证的基线，保留试验补丁、可执行文件和高入流失败证据。正式验收继续沿用记录的负载、范围和硬门槛。正向输出 · 反向输出 · 恢复校验
+
+### 正式 B5 与 B10 的半秒受理峰值和在线等待
+
+2026-12-22 用 PowerShell 在原始记录上复算正式闭环的 B5 和 B10，每档 1,000 条全部受理、落库，双 Gateway 各 250 个账号，500,000 次接收逐条对账。按每条受理回执时间计算任意连续 500 ms 的最高受理数。将已受理且仍有目标未收到的消息计为在线等待，双方实际收到最后一帧的时刻从逐消息记录取较晚值。JetStream 一列为同窗采样的待取加在途峰值，空值表示该轮未采样。复算入口 · 二十二档结果和原始输入 SHA
+
+| 正式闭环 B10 | 平均受理条／秒 | 半秒最多受理 | 在线等待峰值 | Seq／Push／Persist 未完成峰值 | 在线尾 P99 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| JSON 低入流通过轮 | 189.49 | 110 | 39 | — | 253.78 ms |
+| JSON 同窗超限轮 | 493.93 | 280 | 514 | 100／356／248 | 2,197.22 ms |
+| 二进制专用 Redis 第一轮 | 248.21 | 189 | 134 | 49／66／35 | 578.14 ms |
+| 二进制专用 Redis 第二轮 | 279.16 | 225 | 96 | 51／61／34 | 348.63 ms |
+| 当前源码二进制候选 | 265.29 | 250 | 382 | 252／255／142 | 1,592.67 ms |
+
+当前 B10 的平均受理速率低于上一通过轮的 279.16 条／秒，但半秒峰值多受理 25 条，Seq 与 Push 的采样峰值均约为上一轮的四倍以上。该轮两台 Gateway 末端接收的时间差 P99 为 8.05 ms，收端观察器事件循环 P99 为 42.93 ms。JSON 超限轮对应为 2.74 ms 和 25.21 ms。两个接收节点均随上游积压变慢，压力同时落在 Seq 和 Push。五轮 B5 的在线尾 P99 为 179–857 ms，较慢样本也伴随较高在线等待数。此分析量化了采样窗口内的积压和受理形态，尚未确定两段排空速率波动的单一原因；历史 B5/B10 超限与后续定速诊断继续保留。
+
+### 当前二进制候选连续三轮正式闭环 B
+
+2026-12-22 00:26–00:30，复用当前 A/F/B 的相同热房、实际 500 个账号、默认通知、Gateway／Push release、专用无 AOF Redis 和其余真实依赖。每轮重开双 Gateway、Redis 和载荷进程，Seq／Persist 在三个闭环窗口持续运行。入口继续使用默认逐帧解析及 1/5/10 并发。九档各受理并落库 1,000 条，每档 500,000 次实际端点接收，合计 9,000 条和 450 万次接收，无顺序错误。各档均达冻结门槛。三轮容量入口和外层均退出 0，额外监听端口及专用 consumers 清退，原 15 个运行角色与输入指纹一致。运行清单 · 九档输出 · 收尾状态
+
+| B10 | 实际受理条／秒 | 半秒最多受理 | 受理／落库可见／在线尾 P99 | Seq／Push／Persist 未完成峰值 |
+| --- | ---: | ---: | ---: | ---: |
+| 第一轮 | 196.74 | 120 | 22.41／215.08／153.09 ms | 10／8／8 |
+| 第二轮 | 189.80 | 140 | 45.07／384.20／583.11 ms | 49／63／20 |
+| 第三轮 | 182.82 | 166 | 43.73／796.89／1,009.73 ms | 111／151／68 |
+
+三轮 B10 从首轮到第三轮平均受理速率下降，半秒最高受理量和 Seq／Push 积压上升。最后一轮在线等待峰值为 194 条，首轮为 32 条。Push 整轮每条租约解析均值为 3.00／3.58／3.71 ms，包含 Redis 读取。每轮记录 226–227 条队列样本、57 条 PostgreSQL 活动样本和 32–33 条进程样本。每轮 Seq、Push、Persist 各确认 3,000 条，各队列末尾待取及在途均为零。PG 连接峰值 14，包含观察连接，活动采样未捕捉到锁等待。单进程工作集峰值为 Gateway 51.07 MiB、Push 16.25 MiB、Redis 24.59 MiB、NATS 83.07 MiB。真实 Agent 同窗需在相同候选单独完成。约 489 条／秒定速诊断超限的记录继续适用。第三轮队列 · 第三轮进程数据 · 第三轮 SQL 活动
+
+### 同一中转包的通讯录与双 Gateway 权限回归
+
+2026-12-22 00:31–00:32，以与四源顺序和混合 S 计划一致的 Windows EXE、ASAR、固定 Codex App Server 和当前二进制后端运行 `node --test --test-concurrency=1 tests/chat-two-node.e2e.mjs tests/chat-contacts.e2e.mjs`。锁定分片的权限案例用公共接口建立真实群组，两端仍通过打包 Electron 验证实际禁言失败、另一端没有收到被禁言消息、解除后跨 Gateway 发送、退群后成员移除和已读／撤回。通讯录案例由真实好友申请开始，验证备注、解除好友及历史只读、拉黑与对端隐私。实际计算样式确认搜索框的背景透明，联系人资料保留「发消息」，四项操作均在「⋯」中。两项测试与外层均退出 0，源栈指纹一致、端口与消费者清退。首轮夹具清单漏传桌面包对象，未进入测试。保留首轮退出和修复后结果。首轮失败 · 两项复跑 · 运行清单 · 通讯录菜单 · 禁言反馈 · 收尾状态
+
+### 当前二进制 Gateway B 进程重启十轮
+
+2026-12-22 00:34，在正式 B 的相同映像、无 AOF 实时 Redis、真实持久链路和热房分片 21 上，用两个真实 v5 会话分别连接 Gateway A 和 B。按 1/5/10 并发档停止并重启测试自持的 Gateway B 进程十次，确认监听释放、旧 WS 实际断开，新 PID 与新连接租约生效。Gateway A 保持原会话，Seq、Persist、Push 和 Redis 保持运行。116 条消息全部落库、序号连续，健康端及恢复后两端共核对 179 次实时收件。Gateway B 停机期间的 53 条均由同一受权用户按轮从公开历史接口回读，逐条核对原键、原消息 ID 和序号。队列均排空，测试和外层均退出 0，原服务与输入指纹无漂移。首轮测试使用了 WS 消息 ID 字段读取 HTTP 历史，字段投影错误导致断言失败。按历史的实际 `id` 字段修正后完整复跑十轮。首轮失败 · 复跑原始数据 · 输入和运行态 · 收尾
+
+### 当前候选混合 S 的本机输入状态
+
+2026-12-22 00:23–00:38，本机密码窗口未收到获准的 DeepSeek 中转凭据，终态为 `cancelled`。候选映像与打包 Electron 已核对，未发起中转预检或启动 600 秒负载。当前二进制候选的 `CHAT-S` 保持 `blocked`，历史 JSON 租约栈的混合窗仍按当时的映像和包记录。本机终态
+
+### 当前二进制候选的隔离 NATS 进程重启十轮
+
+2026-12-22 00:49–00:56，以正式 B 的候选 Gateway、Push、Collaboration、Seq 和 Persist 映像运行独立 NATS JetStream。在回环端口 39622 使用新磁盘目录与既有消息流配置，仅创建分片 21 的试验 consumers。每轮实际停止 NATS，在固定 1/5/10 并发档提交已知请求，使用原 JetStream 目录启动新 PID。核对恢复前后确认前沿。NATS 中断超过该夹具 3 秒所有权租约时，Seq、Persist 退出，试验控制器每轮观察退出及 Redis owner 自然释放后，以相同映像启动替代进程。Push 与两台 Gateway 保持，实际 v5 会话继续接收。恢复入口先查发送状态，未查到终态时等待现行 30 秒受理租约后按原键和原内容提交。运行清单 · 复跑程序
+
+十轮共 116 次发送调用。停机期 53 次明确返回 `message_queue_unavailable`（HTTP 503），无消息身份或实时收件。恢复后 53 个原键均按序落库，受权历史逐条匹配；另有 10 条停机前正常标记，双端实际收件共 126 次，各消息只收到一次。所有试验消费者排空后清退，五个额外端口释放，外层退出 0，原 15 个角色及输入指纹一致。本轮证据覆盖受控接管恢复。早期分别保留夹具配置解析错误、等待消费者自行恢复超时和早于受理租约到期收到 `message_in_progress` 的结果。十轮原始结果 · 请求结果日志 · 收尾 · Worker 自动恢复尝试 · 受理租约首轮尝试
+
+### 当前候选的 PostgreSQL 停机错误映射
+
+2026-12-22 00:59–01:01，新建仅绑定回环 39632 的 PostgreSQL 集群，以独立迁移角色真实应用当前 24 份 Collaboration 迁移。用真实注册、好友、建群及原候选双 Gateway 建立基线。首轮夹具的消费者名称未随分片变化，未进入故障阶段。修正后的首个真实停库请求返回 HTTP 500，外层退出 1。两轮均清退专用 listener，原夹具指纹一致。源代码路径确认 SQLx 错误统一被映射为内部错误，导致发送路径不能表达数据库暂不可用。已将连接、池不可用及 PostgreSQL 连接类和关闭错误映射为原有 `dependency_unavailable`，其余 SQL 错误保留内部错误处理。分片准备失败 · 停库返回 500 · 故障与进程日志
+
+2026-12-22 01:02–01:05，当前工作树离线锁定构建 Windows release `collaboration-server`，75 项 Collaboration release 单测通过，构建输入无漂移。01:06–01:10，以新服务映像、原二进制 Gateway／Push、原 Seq／Persist、新 PostgreSQL 集群和实际独立 JetStream 按 1/5/10 并发做十次 fast stop／start。116 次发送包含停机阶段的 53 次 HTTP 503 `dependency_unavailable`、恢复后的 53 个原键和 10 条正常标记。停机提交未获消息身份或实时帧。恢复后授权历史逐条匹配原键、消息 ID，63 条落库序号连续，双端逐消息实际收到 126 次，无重复。环境和输入指纹无漂移，六个额外端口释放。原受测 Collaboration 映像与新构建不同，容量及相关回归另用新产物验证。构建指纹 · 75 项单测 · 十轮结果 · 运行清单 · 收尾
+
+### 新 Collaboration 映像的正式 A F B 复验
+
+2026-12-22 01:10–01:13，使用 PostgreSQL 故障复跑相同的 Collaboration 映像，保留原 Seq／Persist、二进制 Gateway／Push、无 AOF 专用实时 Redis、主夹具 PostgreSQL／Files／MinIO／JetStream、默认通知及冻结负载入口。A 和文件 F 使用真实独立房间，B 使用原 500 人热群、每个 Gateway 250 个实际在线账号。每档 1/5/10 并发各 1,000 条，九档均达到冻结门槛。全量核对 9,000 条受理及落库、1,512,000 次实际端点接收，两个负载命令和外层均退出 0，输入及原运行态指纹一致。运行清单 · 九档原始结果 · 收尾
+
+| 档位 | 实际受理条／秒 | 受理 P99 | 落库可见 P99 | 在线尾 P99 |
+| --- | ---: | ---: | ---: | ---: |
+| A10 | 837.06 | 24.10 ms | 362.23 ms | 204.10 ms |
+| F10 | 720.90 | 27.72 ms | 497.30 ms | 405.93 ms |
+| B10 | 173.02 | 34.62 ms | 414.84 ms | 425.99 ms |
+
+A/F 和 B 分别采得 114／228 组队列、29／57 组 PostgreSQL 活动及 17／32 组进程资源。两组 PG 连接峰值为 20／19，均包含观察连接，A/F 的 29 组活动中有一组捕捉到数据库锁等待，B 的 57 组中未捕捉到锁等待。Seq、Persist、Push 在两个窗口结束均排空。新 B10 的实际受理速率低于先前报过的 265–494 条／秒诊断及不同产物窗口。真实 Agent 混合 S 仍以同一新映像待授权凭据复验。A/F SQL 活动 · B 队列 · B 进程资源
+
+新映像构建清单中，涉及代表性 SQL 的四个源文件哈希与既有 SQL 复核一致。第五个源文件 `service.rs` 仅在内存中还原本轮 SQLx 错误映射原文，得到的文件哈希也与既有复核一致。既有 SQL EXPLAIN 和耗时分位的适用范围仍是其代表性数据、语句与索引。本轮实际连接及等待由上述窗口记录。新构建 SQL 来源核对
+
+### 新 Collaboration 映像的同包丢 ACK 与权限复验
+
+2026-12-22 01:13–01:15，使用同一打包 Electron、固定 Codex App Server、原二进制 Gateway／Push 及新 Collaboration 映像，以四项实际桌面用例验证 100 次丢弃真实 HTTP ACK、两种 ACK／WS 时序、通讯录及双 Gateway 权限。100 条均持久化并由原键解决，其中同键重试 50 次、仅查询权威状态 50 次。两种时序都只产生一条发送端和一条接收端正式记录，待发为零。通讯录和禁言、退群、已读及撤回均通过。四项退出 0，包和服务映像指纹无漂移，试验端口及消费者清退。四项输出 · 运行清单 · 原通讯录请求截图
+
+### 新 Collaboration 映像的 PubAck 与 Files 故障复验
+
+2026-12-22 01:15–01:17，新 Collaboration 映像在同一二进制 Gateway／Push 上通过 42 次真实 broker PubAck 丢失注入，127 次发送，故障样本全部落库并产生 84 次双端实收。Files 预约在 HTTP／WS 交替故障十轮中中断 53 次，恢复全部 53 个原键，共 106 次图片发送和 106 次双端实收。两个用例均无重复并退出 0。PubAck 实际调用 · PubAck 收尾 · Files 预约实际调用 · 预约收尾
+
+2026-12-22 01:22，取上述预约的 53 个真实文件样本，用独立 Files 数据库、真实 MinIO 对象及新 Collaboration 权威端点执行 Files Worker 复核。只读取这些合成测试账号的对象元数据，在专用数据库运行五份真实 Files 迁移。53 次复核连接中断全部保留预约，恢复后 53 个有效引用确认，53 个孤儿释放。十轮、106 次复核全部对账，退出 0，原夹具 listener 未漂移。旧生产迁移入口拒绝试验库名，复跑使用同一独立迁移角色逐份执行已登记 SQL。构建缺少测试 feature、测试准备缺少 Social 配置的首跑均留存。复核原始输出 · 运行与输入 · 收尾 · 生产迁移入口的库名检查 · 早期夹具失败
+
+### 新 Collaboration 映像的临时消息与实时 Redis 复验
+
+2026-12-22 01:24–01:28，以新 Collaboration 映像、原二进制 Gateway／Push 与原 Seq／Persist 复跑两个故障组。临时消息 Seq 和 Push 各真实重启十轮，共 126 次发送，106 条临时消息收到 212 次，零重复。20 条持久标记按序进入真实历史，临时消息未推进持久阶段的确认前沿。无 AOF 实时 Redis 实际重启十轮，双 Gateway 旧连接均关闭，新连接与 Redis 租约重建。停机期发出的 53 条照常落库，重连后双端共对账 212 次实时收件。十轮 116 条消息全部通过当轮有权限的第二个账号逐条核对历史原键、身份和序号。两组退出 0，额外端口已释放，原夹具进程及输入指纹一致。临时 Worker 故障结果 · 临时消息清单 · 实时 Redis 十轮 · Redis 收尾
+
+### 新 Collaboration 映像的 Gateway 与 NATS 故障复验
+
+2026-12-22 01:28–01:36，以新 Collaboration 映像复跑 Gateway B 和回环 39622 独立 JetStream 的实际进程重启。Gateway B 十轮共发 116 条，健康端及恢复后的两端共对账 179 次实时收件，停机期间 53 条由授权历史按原键、消息 ID 和序号找回。NATS 十轮共 116 次发送，停机期间 53 次返回 `message_queue_unavailable`（HTTP 503），复机后保持受理租约并按原键恢复 53 条，两端共 126 次实时收件，无重复。Seq、Persist 均在记录原进程实际退出及 Redis owner 自然释放后各接管十次。两组退出 0，试验消费者及额外监听释放，原夹具与输入指纹维持一致。Gateway 十轮 · Gateway 收尾 · NATS 十轮 · NATS 收尾
+
+### 新 Collaboration 映像的两轮正式 B 与队首采样
+
+2026-12-22 01:36–01:39，当前 Collaboration、Seq、Persist 及二进制 Gateway／Push 使用同一 500 人热房和实际 250／250 在线分布。保持正式 1/5/10 并发、每档 1,000 条及默认通知。专用实时 Redis 增加只允许 `INFO` 的观测账号，试验前验证普通键读取会被拒绝。两轮六档全部达标，6,000 条落库及 3,000,000 次在线端点接收对账一致，无顺序错误。两个负载及外层均退出 0，额外端口、消费者和观测账号随试验清退。正式结果 · 运行清单 · 收尾
+
+| B10 | 实际受理条／秒 | 半秒最多受理 | 受理／落库可见／在线尾 P99 | Seq／Push／Persist 队首年龄采样峰值 |
+| --- | ---: | ---: | ---: | ---: |
+| 第一轮 | 165.53 | 151 | 30.37／546.99／706.93 ms | 51／191／75 ms |
+| 第二轮 | 195.15 | 127 | 43.40／451.56／607.76 ms | 157／578／108 ms |
+
+每轮各采 220 组队列、55 组 PostgreSQL 活动、55 组实时 Redis 指标及 33–34 组进程资源。PG 连接峰值 16，未捕捉到锁等待。三个消息阶段均排空且未观测到重投。专用 Redis 两轮各执行 6,000 次 MGET，Redis 内部命令耗时均值为 268.67／264.13 μs，内存用量峰值约 1.24 MiB，未发生键逐出。Push 端观测到完整租约处理均值为 3.63／3.66 ms。Redis 命令均值不含返回结果传输和应用处理，尚不能将租约阶段剩余时间分配到单一组件。B10 首轮平均速率较低但半秒峰值较高，受理后正在等待最后接收端的峰值也较高（133 对 116 条）。队首年龄为间隔采样，只描述观测范围。队列、Redis 与 SQL 汇总 · 半秒窗口复算
+
+### 新 Collaboration 映像的慢端、撤权及同包全量回归
+
+2026-12-22 01:39–01:40，同一新映像和原二进制 Gateway／Push 的慢端十轮接收恢复共 100 条，健康端持续收件。撤权竞态十轮通过，撤权后的 100 个新键全部拒绝，无未授权探针投递。两项退出 0，原夹具与输入指纹一致。慢端与撤权原始输出 · 收尾
+
+01:40–01:42，同一中转包和新 Collaboration 映像的 9 项桌面回归全部通过，覆盖四档布局、三个历史锚点、切号、附件取消与 503 后重试、两套实际贴图、500 人房间 64 KiB 合法边界及四源时序。边界帧实收 492,923 字节，历史、按序号与按变更恢复均分成两页。四源 24 种排列按发送端、接收端和授权历史校验，最终核对 49 条历史。九项实际输出 · 390 px 聊天 · 四源接收端
+
+01:42 第一轮草稿与存储用例本身通过。收尾查询原夹具 38103 的旁路 Gateway 时未找到监听，随后观测 38104 与原 Push 也已退场，外层退出 1 且缺少完整前后比对。以当前候选实际依赖的七个原监听角色和五个原 Worker 核对新基线，候选自行起双 Gateway 与 Push。01:46–01:47 草稿输入、IndexedDB 失败及真实 Collaboration 停机后待发原键恢复三项通过，原依赖指纹和试验端口收尾均核对。混合 S 的本机启动器也使用此实际依赖清单，已加入正式 B 实测过的 Redis 与队首采样。真实 Agent 窗口仍待本机授权凭据。原环境变化 · 草稿和存储复跑 · 停机待发恢复 · 停机复跑收尾
+
+### 当前产物的贴图撤下与混合 S 启动前核对
+
+2026-12-22 01:54，使用新 Collaboration 和真实隔离 Files／MinIO 复验贴图目录撤下。撤下后拒绝新发送，原键返回同一个消息 ID。符合授权的历史附件可读取，字节 SHA 与源码素材一致。清除会话、退群和无关账号均无法获得新的读授权。退出前用真实目录接口对比重新发布后的内容与顺序，回到试验前状态。命令退出 0，原夹具与输入指纹一致。撤下原始输出 · 运行清单 · 收尾
+
+混合 Agent 测试的房间准备可能创建多个同名前缀的群。来源点选现使用真实建群返回的完整群名，并记录授权来源房间与已持久消息 ID。使用同一 Electron 包和新 Collaboration，在两个真实同前缀群上完成 1280／960／390 px 的来源选择、读取和焦点复验，退出 0。本机混合 S 入口已将 PostgreSQL 活动及五条 JetStream 流的观测纳入同一命令，并直接记录 600 秒窗口的绝对起止时间。原测试仍计算真实 500 目标、50 个发送者、定速 30,000 条文本，以及窗口内的 Agent、历史、已读和媒体结果。只读观测预检取得五条流与 PG 活动样本。去掉新加的 S 时间字段后，容量入口源码哈希与两轮正式 B 一致。同前缀群实测 · 窄屏来源选择 · 只读观测预检 · B 输入沿用核对
+
+收口核对复算了 17 个当前候选证据清单及各自收尾，确认 Collaboration、运行中涉及的 Gateway／Push 和需要时的 Electron、ASAR、App Server 指纹一致。A/F/B 与故障、同包回归证据可供独立复验。真实 Agent 混合 S 尚无当前候选运行记录，本机凭据窗口已结束，缺少获准的 DeepSeek 中转凭据。3.1 与 3.2 的最终证据以及 3.3 的独立签核仍以该窗口实际结果和冻结要求为准。当前证据指纹 · 启动准备状态
+
+### 当前候选首次真实 Agent 混合 S
+
+2026-12-22 11:09，从当前 Windows 账号绑定的仓库外加密凭据文件读取获准的 DeepSeek 中转 Key，预检返回 HTTP 200。使用当前 Collaboration、二进制双 Gateway／Push、锁定解包 Electron、真实依赖和默认通知。前置 B 三档各完成 1,000 条发送与 500,000 次接收，均达冻结门槛，B10 的受理／落库可见／在线尾 P99 为 29.66／391.80／389.73 ms。运行清单 · 本机读取后的预检
+
+11:10:12.409–11:20:12.409 的实测窗口观察到 **52 个调度槽未发出**。其余 29,948 条全部受理、落库及双节点实收，累计 14,974,000 次文本交付。20 条媒体全量落库并交付 10,000 次，窗内历史和已读各 119 次成功。序号、交付及请求错误为零，120 条有效同窗遥测，收尾已观察的五条流和通知 Outbox 待处理归零。缺口出现在窗口 540–555 秒之间，该时段队列、SQL／Redis 和独立 PowerShell 进程采样分别观察到最长约 2.73、3.30、3.96 秒的采样间隔。该观测支持调度受到同机停顿影响，具体触发因素仍未确认。原始结果 · 队列与收敛 · 独立进程采样
+
+Agent 有 20 次串行完成、60 次三会话并行完成、20 次停止在窗内通过。来源用例在普通回复阶段提前退出。App Server 已完成回复，但该轮隔离 SQLite 历史只保存了预期短语的前缀，未进入授权来源和重开阶段。整个混合窗口退出 1，试验端口和消费者清退，原运行态及输入一致。随后保持同一候选、包和已保存凭据，将来源用例单独复验，真实授权 IM 来源读取、普通会话重开及删除均通过。此单独结果供下一次同窗复验使用。首轮来源失败 · 完整收尾 · 单独复验 · 来源与重开时钟
+
+### 当前候选的第二次真实 Agent 混合 S
+
+2026-12-22 11:30:03.527–11:40:03.527，继续从同一加密文件读取凭据。运行前核对 Collaboration 和 Realtime 实际 release 输入，另有三份不参与 Collaboration release 构建的 RTC 集成测试文件发生变化，两次使用的候选 EXE、桌面包与生产构建输入一致。前置 B 三档均达标，B10 在线尾 P99 为 963.32 ms。混合窗内实际通过 20 次 Agent 串行完成、60 次三会话并行完成、20 次停止，也通过真实授权来源读取和会话重开。运行清单 · 混合门槛与 Agent 汇总 · 来源时间戳
+
+**第二轮未达标。** 163 个文本调度槽未发出，实际 29,837 条文本全部落库及按序交付，等于 14,918,500 次端点接收。20 条媒体全部落库及交付。窗内历史成功 118 次、已读成功 119 次，有一次历史返回 HTTP 503 `message_state_unavailable`。S 文本受理／落库可见／在线尾 P99 为 608.89／7,254.04／5,537.88 ms，Seq／Push／Persist 待取峰值分别为 302／152／189 条。首次明显跳槽发生在窗口 330–345 秒，同时间段队列、Redis 及独立进程采样分别观察到约 2.65／3.24／2.01 秒的最长间隔。历史错误早于这组采样间隔，保留两类现象的独立时间，不把它们归为同一个原因。118 条有效同窗遥测，收尾已观测的五条流和通知 Outbox 待处理归零，试验端口归还，原运行环境、测试输入均无漂移。命令退出 1，独立验收尚未启动。原始结果 · 历史错误及发送窗口 · 收尾
+
+### 发送 Worker 固定时隙后的真实混合 S
+
+2026-12-22 11:57–12:08，在原候选和原授权中转上保持 600 秒窗口、50 位发送者、每秒 50 条文本、不补发过期时隙。将测试排程从同时收取 500 路 WebSocket 的观察线程移至原发送 Worker，每位发送者仍只允许一条请求在途。回归验证观察线程暂停期间发送 Worker 能按自己的时钟发起请求，超过窗口的时隙仍计为漏发。前置 B 三档全过，B10 实际 286.14 条／秒，受理 P99 96.17 ms，在线尾 P99 233.32 ms。运行清单 · 原始测试数据
+
+**消息负载通过，整轮仍未达标。** 30,000 条文本全部落库，15,000,000 次端点实收，零漏槽、零顺序错误。调度延后 P99 为 17.38 ms、最大 21.73 ms，S 文本受理／落库可见／在线尾 P99 为 17.90／72.79／45.02 ms。20 条媒体落库并向 500 端送达，历史和已读各 120 次成功，119 个同窗遥测样本有效。实测此次历史无 503。第二轮的单个历史 503 发生于独立采样已确认队列和持久化样本仍在推进的时段，当前日志没有区分 Redis 读失败和读穿缺失，根因未确认。分母、同窗指标和阶段门槛 · 收尾
+
+Agent 串行、三会话并行和实际停止通过。来源用例的普通回合回复包含完整随机短语，还包含重复前缀及 Markdown 标题标记，精确断言失败，未进入授权来源和重开。测试提示补充逐字复制、单行及无 Markdown 等格式要求，精确比较保留。App Server 观察增加各消息项的字节数与完成内容 SHA-256，后续可区分增量和完成项，日志仅保存摘要。未通过的来源原始记录
+
+2026-12-22 12:16:16.607–12:26:16.607，原产物、原速率复跑，30000 条文本和 1500 万次接收全量核对，20 条媒体全部落库，零漏槽。发送 Worker 调度延后 P99 16.39 ms，最大 24.57 ms，S 文本受理／落库可见／在线尾 P99 为 37.91／585.47／728.96 ms。窗内历史和已读各 119 次，无错误，前置 B 三档均达标。普通 Agent 回合通过精确比较，来源回合给出了真实消息标记及前一轮的随机编号，但把确认短语中的原空格换成冒号。原精确断言未通过，重开未执行，整轮退出 1。来源提示补充逐字复制上一轮回复并保留空格的要求，测试断言与预算沿用。末尾 PowerShell 释放凭据对象的语法异常已修正，候选的运行终态和端口清退仍以独立完成清单为准。第四轮单项门槛 · 来源失败原始输出 · 候选收尾
+
+### 当前候选的第五次真实混合 S
+
+2026-12-22 12:29:47.822–12:39:47.822（北京时间），以同一个 Collaboration release、Seq／Persist、双 Gateway／Push 和固定 Windows 解包 Electron 复验，默认通知开启。PowerShell 启动器读取 Windows 账号绑定的本机加密文件，真实中转预检返回 HTTP 200。独立启动的真实 Agent 来源用例也于正式窗口前通过。SHA-256 绑定当前输入、Electron EXE、ASAR、固定 App Server 和隔离运行配置。运行清单 · 中转预检 · 单独来源用例 · 容量入口
+
+前置 B 的 1／5／10 并发三档各 1,000 条，均全量落库、各有 500,000 次真实端点接收，达到冻结受理、持久可见及在线尾 P99 预算。S 双 Gateway 各 250 个在线端点，39 次窗口快照均为 500 在线。50 位发送者在 600 秒内按每秒 50 条发出全部 30,000 个文本槽。文本全部受理、落库及送达，逐端实收 15,000,000 次，零漏槽、请求失败和顺序错误。20 条图片媒体全部落库且由 500 端各收一次，窗内历史与已读各成功 120 次。发送 Worker 调度延后 P99 为 16.42 ms，最大 26.51 ms。阶段门槛与分母 · 逐阶段原始结果 · 在线采样及原始输出
+
+| 阶段 | 受理条／秒 | 受理 P50／P95／P99 ms | 持久可见 P50／P95／P99 ms | 在线尾 P50／P95／P99 ms | 逐端接收 P50／P95／P99 ms |
+| --- | ---: | --- | --- | --- | --- |
+| B1 | 126.07 | 4.13／12.45／20.80 | 30.27／52.86／57.08 | 9.93／22.97／131.17 | 8／21／128 |
+| B5 | 233.78 | 5.60／17.31／24.59 | 61.33／160.67／191.43 | 32.49／192.68／239.28 | 24／177／231 |
+| B10 | 259.96 | 6.70／21.28／28.77 | 103.62／267.00／320.08 | 71.26／319.66／372.45 | 56／276／336 |
+| S 文本 | 50.00 | 4.61／15.95／32.25 | 31.86／65.93／112.93 | 14.11／46.58／206.13 | 9／36／185 |
+| S 媒体 | 0.03 | 5.59／11.38／16.71 | 39.78／65.91／69.78 | 13.40／56.60／65.70 | 11／38／62 |
+
+两个真实 Agent 子命令均退出 0。以 S 起点计算，20 次串行回合位于 6.410–60.337 秒，60 次三会话并行回合位于 60.379–114.559 秒，20 次首增量后真实停止位于 114.901–213.837 秒。另 10 次超并发均收到预期的运行时繁忙响应。授权来源读取和应用重开分别发生在 19.639 和 28.742 秒，均经原精确断言。来源群另发一条实际持久文本，消息 ID 为 651600545148067274。Push 确认位点增量 33,021 包含这条来源文本，B 与 S 的独立负载分母为 3,000＋30,000＋20＝33,020 条。逐回合记录 · 实际来源与重开 · 来源断言输出
+
+全阶段遥测退出 0，127 份样本均有效，其中 120 份在 S 窗内。五条流在收尾的待取、待确认、重投均为 0。Seq／Push／Persist／通知的待取峰值为 3／22／5／17，通知 Outbox 待处理峰值 141、收尾为 0。DLQ 保持同一批历史 3,304 条，Push 收尾保留原 43 条，各自消费者没有待处理。全阶段 PostgreSQL 连接峰值为 16，含观察连接，未采到锁等待。独立记录另有 1,183 组队列、592 组 Redis、592 组 SQL 活动、488 组进程样本，覆盖前置 B 及 S。专用实时 Redis 内存峰值 1,300,450 字节，键逐出为 0。进程原始记录包含累计 CPU、工作集、私有内存和句柄，Agent 另有 81 组进程记录且归属进程已退出。资源结论限于该 600 秒和本机拓扑。五流和通知 Outbox · 队列和队首 · Redis · SQL · 服务进程 · Agent 进程
+
+容量、启动器和收尾均退出 0，八项窗口门槛通过，原夹具进程与输入清单一致，四个候选端口归还。容量 sender 和判定回归共五项通过，受影响测试入口的 ESLint 通过。前四轮混合失败及高入流诊断均保留。第五轮自测通过，待独立验收给出最终结论。运行收尾 · 启动器终态 · 当前候选证据指纹
+
+独立首次启动在进入负载之前发现共享 Cargo.lock 的 SHA-256 漂移。锁文件于本轮 12:33:22 被并行的 SFU 工作更新。根据可见的 Cargo.toml 变更逆算，只需从现行锁文件移除 SFU 对 prost-reflect 的一条依赖边及三个新增的独占包，即可恢复与 Collaboration 和 Realtime 两份原始 release 构建清单字节完全一致的冻结锁文件。逐项比较 Collaboration、Realtime、Files、Identity、Notifications 的锁定依赖图均一致。原运行二进制、桌面包及运行器输入继续使用其实际 SHA 核对。恢复副本写入隔离目录，共享锁文件保留并行工作的更新。锁文件差异及依赖闭包
+
+### 独立复跑与漏槽诊断补证
+
+2026-12-22 12:49:58.108–12:59:58.108，独立复跑的 B 三档通过，S 实发 29,979 条，全部落库及逐端交付 14,989,500 次。冻结 30,000 槽漏发 21 个，实际 Agent、20 条媒体、各 120 次历史及已读、五流及通知 Outbox 收尾均通过。独立结论为 failed。第 180–210 秒附近同窗存在 Seq／Push 积压及进程采样间隔拉长。当时缺少逐漏槽的唤醒时钟和前一 HTTP 请求的时钟，无法确定因果。独立复核同时确认故障和同包回归功能覆盖，并指出 SQLx 获取耗时、Gateway 发送队列内部水位缺少直接同窗样本。独立报告
+
+在测试发送 Worker 增加仅针对漏槽的时间线，记录槽截止、开始等待及实际唤醒、前一真实 HTTP 请求及其响应头与结束时钟。既有 50 路、每路最多一个在途请求、过期槽计入失败和其他门槛沿用。五项 sender／判定测试及 ESLint 通过。2026-12-22 13:03:53.499–13:13:53.499 的真实复验中，前置 B 三档全过，B10 受理／落库可见／在线尾 P99 为 22.04／761.52／1,387.29 ms。S 发送及落库 30,000 条、实际交付 15,000,000 次，零漏槽、零错误。S 文本三个 P99 为 9.75／59.13／19.89 ms，调度延后 P99 为 15.80 ms、最大 18.72 ms。历史和已读在窗内各 120 次，20 条媒体与 20 串行、60 三会话并行、20 停止及真实 Agent 授权来源和重开通过。容量及收尾均退出 0，原运行态和输入未漂移。该窗口的漏槽诊断数组为空，前轮 21 槽的触发原因仍未确认。带诊断原始记录 · 阶段门槛 · 运行收尾
+
+### SQLx 与 Gateway 内部队列的同窗复验
+
+2026-12-22 新建 Windows release，给隔离候选的 Collaboration、Persist 与两台 Gateway 启用直接观测。SQLx 只记录连接获取耗时。采样同时从 Collaboration /metrics 获取连接总数、空闲数及上限。Gateway 从实际连接的队列读帧数和待处理字节，每秒记录一次活动连接及非空队列。运行时未增加业务查询、消息重试或额外发送。原 Push、Seq、Electron、ASAR 和 App Server 继续绑定原指纹。对比前一候选的构建输入，生产源码变更仅为平台连接池与观测初始化、Collaboration Worker 连接池初始化和 Gateway 缓冲采样。另有前述独立 SFU 锁文件差异与四份 RTC 测试文件变化。旧 Persist 发行源码与当前的 message_persist.rs 差异均位于测试模块。Windows 首次编译使用的捆绑 GCC 无 cc1，切换到本机已安装的 UCRT64 原生编译器后，离线锁定构建及 Collaboration／Realtime release 单测通过，输入清单无漂移。观测候选构建 · 单测 · 构建失败原始记录
+
+13:24:31.754–13:34:31.754 的 S 窗口 30,000 条文本全部落库，500 端实收 15,000,000 次，零漏槽。真实媒体、Agent、历史及已读、五流与通知 Outbox 收尾通过。SQLx 的 Collaboration／Persist 分别记录 62,286／29,671 次成功的连接获取，P99 0.891／0.659 ms，观察最大值 8.848／9.238 ms。Collaboration 取得 562 次池指标采样，5 个连接、活跃峰值 2、空闲最少 3。双 Gateway 各有 600 个直接队列样本，逐连接帧数峰值均为 1，待发送字节峰值为 838／837，各自控制组上限为 256 帧与 1 MiB。Gateway B 稳定 250 个连接，Gateway A 样本为 250–252，压测同房统计分母固定 500 端，另有实际桌面活动。结论按采样频率限定。同窗统计 · 容量原始数据 · SQLx Collaboration · SQLx Persist · Gateway A · Gateway B
+
+整轮退出 1。前置 B1、B10 达标，B5 1,000 个请求有两次 HTTP 503 dependency_unavailable，实际 998 条落库和 499,000 次接收，受理 P99 为 364.64 ms。B5 的直接池指标观察到 5 个连接全忙，一次成功获取最长 402.59 ms。同期独立进程和队列采样分别出现约 3.54 秒、2.96 秒间隔，Seq 待取采样峰值 47，采到的 Gateway 逐连接队列最多 1 帧，未采到 PG 锁等待。池饱和与采样间隔共同出现，现有日志还无法把两次 503 分配到具体依赖调用。保留 B5 失败，S 窗口单独记录，无产物或输入漂移。失败门槛 · 同窗队首 · 收尾
+
+13:36 以同一带观测的 release 执行正式 A/F 六档。每档 1,000 条落库及 2,000 次逐端实收，合计 6,000／12,000，无请求或顺序错误，退出 0。各档最大受理／持久可见／在线尾 P99 为 27.67／261.63／30.90 ms。A/F 单跑入口移除了从混合 S 继承的中转凭据启动断言，文件和业务入口沿用冻结定义。A/F 原始记录 · 同产物清单 · A/F 收尾
+
+13:38 的同产物复跑完成 500 个账号真实登录，但 Gateway A 在 ready 握手期间关闭，独立 Redis INFO 观察调用也失败。未进入 B 或 S 计时，外层退出 1。原夹具进程和输入指纹一致，候选端口已释放。按原产物、原门槛另起窗口，并保留本次准备阶段失败。握手记录 · 原始错误 · 收尾
+
+13:44:25.520–13:54:25.520，同一 release 与同一带观测脚本复跑。前置 B 三档各 1,000 条、500,000 次实际端点接收。B1／B5／B10 受理 P99 16.01／28.43／30.51 ms，落库可见 P99 78.67／183.39／289.59 ms，在线尾 P99 41.84／154.93／307.80 ms。S 窗口 30,000 条文本全部受理、落库、完整送达，实收 15,000,000 次，零漏槽。S 文本受理／落库可见／在线尾 P99 16.89／99.71／70.37 ms。窗内各 120 次历史及已读、20 条媒体及其 10,000 次逐端接收、真实 Agent 串行／并行／停止／授权来源／重开均通过。五流和通知 Outbox 收敛，容量命令退出 0，八项门槛通过。完整容量分母 · 阶段门槛
+
+同窗取得 62,293 个 Collaboration、29,928 个 Persist SQLx 获取样本，P99 为 0.382／0.322 ms。Collaboration 池指标 445 组，5 个连接、活跃峰值 1。两台 Gateway 各取得 600 组直接队列样本，单连接观测峰值均为 1 帧、837 字节，各自上限为 256 帧和 1 MiB。现场 Collaboration、Persist 和两个 Gateway 原始日志保留，并绑定构建与窗口。直接资源分档 · SQL 样本 · 阶段遥测
+
+原启动器在容量完成后因一次 JetStream 控制请求连接失败退出 1，原夹具进程和输入一致、监听均已归还。随后检查相同 JetStream PID 和映像，逐个查询本轮 16–31 分片共 48 个独立试验消费者，全部已不存在。收尾复核退出 0，未再次移除任何消费者。独立复跑使用只在收尾的查询与删除阶段处理临时连接失败的启动器，恢复时先复核角色、过滤主题、待处理和实际删除状态。负载、产物、门槛及原失败记录保留。原启动器退出 · 控制请求错误 · 收尾复核
