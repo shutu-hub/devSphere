@@ -1,0 +1,2 @@
+# The CSP test checks the upstream stylesheet byte for byte.
+radix-scroll-lock-2.3.9.css -text whitespace=-blank-at-eol

@@ -1,0 +1,98 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "./fonts.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --font-sans: "Outfit Variable", "MiSans VF", "MiSans", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "IBM Plex Mono", "Cascadia Code", Consolas, "MiSans VF", "MiSans", "PingFang SC", "Microsoft YaHei", monospace;
+}
+
+:root {
+  --radius: 0.625rem;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.208 0.042 265.755);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.208 0.042 265.755);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.208 0.042 265.755);
+  --primary: oklch(0.546 0.245 262.881);
+  --primary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.929 0.013 255.508);
+  --secondary-foreground: oklch(0.129 0.042 264.695);
+  --muted: oklch(0.968 0.007 247.896);
+  /* Theme-blue's muted text is too light on secondary/muted surfaces; darken for AA. */
+  --muted-foreground: oklch(0.5 0.046 257.417);
+  --accent: oklch(0.929 0.013 255.508);
+  --accent-foreground: oklch(0.129 0.042 264.695);
+  /* Theme-blue's danger tone is too light for AA on the destructive badge; keep a contrast-safe red. */
+  --destructive: oklch(0.5 0.19 27.3);
+  --destructive-foreground: oklch(0.985 0 0);
+  --border: oklch(0.909 0.022 252.894);
+  --input: oklch(0.869 0.022 252.894);
+  --ring: oklch(0.546 0.245 262.881);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+  }
+}
+
+.desktop-workspace {
+  --background: oklch(0.99703 0.00000 0.000);
+  --foreground: oklch(0.20511 0.03007 263.575);
+  --card: var(--background);
+  --card-foreground: var(--foreground);
+  --primary: oklch(0.56095 0.20518 259.838);
+  --secondary: oklch(0.95687 0.01826 250.589);
+  --secondary-foreground: oklch(0.27229 0.05588 258.291);
+  --muted: oklch(0.97201 0.00623 255.475);
+  --muted-foreground: oklch(0.51852 0.03300 261.376);
+  --accent: oklch(0.93701 0.02810 251.461);
+  --accent-foreground: oklch(0.27489 0.07087 262.650);
+  --border: oklch(0.93527 0.01088 256.697);
+  --input: oklch(0.91604 0.01729 256.284);
+  --ring: var(--primary);
+  --desktop-rail-width: clamp(64px, calc(13vw - 86px), 112px);
+  --conversation-directory-width: clamp(256px, calc(32vw - 146px), 345px);
+  --group-information-width: clamp(320px, calc(27.2vw - 28px), 389px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0s !important;
+    scroll-behavior: auto !important;
+  }
+}

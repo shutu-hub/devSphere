@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-electron/
+release/
+release-final/
+release-focus/
+release-shadcn/
+test-results/
+.env
+.env.*
+!.env.example
