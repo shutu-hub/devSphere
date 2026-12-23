@@ -117,7 +117,7 @@
 
 ## 4. 未完成、阻塞与能力限制
 
-- **独立验收历史与最终结论**：前三轮 failed（[第 1 轮](../final/20261218-independent/REPORT.md)、[第 2 轮](../final/20261218-independent-2/REPORT.md)、[第 3 轮](../final/20261218-independent-3/REPORT.md)）；第 4 轮最终验收 **passed**（[第 4 轮](../final/20261218-independent-4/REPORT.md)）。第 4 轮在用户明确选择接受的非冻结工作树上完成，独立复跑涵盖 v5 协议、真实打包 UI、联系关系写入与 Moments 缓存、Files 锁序修复、Outbox 毒消息、故障矩阵与 A/B 性能；报告 §7 保留了 SQL 500 好友 Feed 容量限制、A P99 波动、媒体上传时延、24h/客户端/长时间 Outbox 未测及宿主 PostgreSQL 端口 45432→45433 等限制。
+- **独立验收历史与最终结论**：前三轮均为 failed；第 4 轮最终验收 **passed**（[第 4 轮](../final/20261218-independent-4/REPORT.md)）。第 4 轮在用户明确选择接受的非冻结工作树上完成，独立复跑涵盖 v5 协议、真实打包 UI、联系关系写入与 Moments 缓存、Files 锁序修复、Outbox 毒消息、故障矩阵与 A/B 性能；报告 §7 保留了 SQL 500 好友 Feed 容量限制、A P99 波动、媒体上传时延、24h/客户端/长时间 Outbox 未测及宿主 PostgreSQL 端口 45432→45433 等限制。
 2. 完整 `pack:dir` 已成功并生成 `release/win-unpacked`；当前证据使用该完整打包应用副本在普通 ACL 路径验证。
 3. Feed 500 好友 SQL P99 35.070ms 超过 10ms SQL 预算，已记录为容量限制；6.2 最新 A 类 Feed P99@10=52.10ms（独立干净复跑曾为 39.85ms），50ms 目标存在波动/未持续满足；历史混合读数不再作为 A/B 结论。
 4. 验收计划扩展矩阵：Files/媒体字节与授权延迟、1/5/10 A/B、10 分钟 soak 已完成；Outbox 毒消息已由 `outbox-poison-integration.log` 覆盖，长时间故障/重放仍由 NATS 中断/恢复与 Files poison/DLQ 回归局部覆盖；UI 功能/响应式/无障碍与视频/取消重试/会话过期已覆盖，关系写入 UI 已通过 v5 对齐后的真实 E2E。PostgreSQL 重启后的 API 恢复已由 `postgres_restart_integration` 覆盖。
