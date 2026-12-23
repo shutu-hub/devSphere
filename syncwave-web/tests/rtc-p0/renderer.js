@@ -12,6 +12,7 @@ let options;
 let result;
 let stop;
 let audioState;
+let setRemoteMute;
 window.fixture = {
   configure(value) { options = value; },
   status() { return result; },
@@ -59,6 +60,7 @@ window.fixture = {
     return { result, states, audioState: audioState?.(), paths: await window.fixture.paths() };
   },
   async disconnect() { await stop?.(); },
+  muteRemote(value) { setRemoteMute?.(value); },
 };
 
 document.querySelector('button').addEventListener('click', async () => {
@@ -91,16 +93,23 @@ document.querySelector('button').addEventListener('click', async () => {
   remoteAudio.autoplay = true;
   document.body.append(remoteVideo, remoteAudio);
   const analyser = audioContext.createAnalyser();
-  const silence = audioContext.createGain();
-  silence.gain.value = 0;
-  const audioElement = audioContext.createMediaElementSource(remoteAudio);
-  audioElement.connect(analyser);
-  analyser.connect(silence).connect(audioContext.destination);
+  if (options.windowsOutput) {
+    remoteAudio.volume = options.outputVolume;
+    setRemoteMute = (muted) => { remoteAudio.muted = muted; };
+  } else {
+    const silence = audioContext.createGain();
+    silence.gain.value = 0;
+    const audioElement = audioContext.createMediaElementSource(remoteAudio);
+    audioElement.connect(analyser);
+    analyser.connect(silence).connect(audioContext.destination);
+  }
   let playbackError;
   audioState = () => ({
     context: audioContext.state,
     paused: remoteAudio.paused,
     time: remoteAudio.currentTime,
+    volume: remoteAudio.volume,
+    muted: remoteAudio.muted,
     playbackError,
     receivedTrack: remoteAudio.srcObject?.getAudioTracks().length,
   });

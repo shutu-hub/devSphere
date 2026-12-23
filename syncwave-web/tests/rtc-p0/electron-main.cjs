@@ -1,4 +1,9 @@
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- Electron loads this fixture as CommonJS.
 const { app, BrowserWindow } = require('electron');
+
+if (process.env.SYNCWAVE_RTC_FIXTURE_PROFILE) {
+  app.setPath('userData', process.env.SYNCWAVE_RTC_FIXTURE_PROFILE);
+}
 
 app.whenReady().then(async () => {
   const fixture = new URL(process.env.SYNCWAVE_RTC_FIXTURE_URL);

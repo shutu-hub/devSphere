@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$EvidencePath,
-    [ValidateSet('playback', 'decoder')][string]$Observation = 'playback'
+    [ValidateSet('playback', 'decoder', 'windows-output')][string]$Observation = 'playback',
+    [switch]$Packaged
 )
 
 $ErrorActionPreference = 'Stop'
@@ -49,7 +50,7 @@ keys:
     $source = wsl.exe -d Ubuntu-22.04 --exec wslpath -a $config.Replace('\','/')
     if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve isolated LiveKit config' }
     $lock = Join-Path $PSScriptRoot '../../../research/repos/rtc-p0-javascript/package-lock.json'
-    @("started=$([DateTimeOffset]::UtcNow.ToString('o'))","image=$image","mode=$mode","signal=$signal","udp=$media","observation=$Observation",
+    @("started=$([DateTimeOffset]::UtcNow.ToString('o'))","image=$image","mode=$mode","signal=$signal","udp=$media","observation=$Observation","packaged_fixture=$Packaged",
         "sdk_lock_sha256=$((Get-FileHash -LiteralPath $lock).Hash)") | Set-Content -LiteralPath $environment
     wsl.exe @docker run -d --name $container --network host --mount "type=bind,src=$source,dst=/fixture.yaml,readonly" $image --config /fixture.yaml
     if ($LASTEXITCODE -ne 0) { throw 'LiveKit fixture failed to start' }
@@ -72,9 +73,23 @@ keys:
     $temporaryRuntime = [IO.Directory]::CreateTempSubdirectory('syncwave-rtc-electron-').FullName
     $runtime = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../node_modules/electron/dist')).Path
     Copy-Item -LiteralPath $runtime -Destination (Join-Path $temporaryRuntime 'dist') -Recurse
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'electron-main.cjs') -Destination $temporaryRuntime
-    $env:SYNCWAVE_RTC_ELECTRON_BINARY = Join-Path $temporaryRuntime 'dist/electron.exe'
-    $env:SYNCWAVE_RTC_ELECTRON_MAIN = Join-Path $temporaryRuntime 'electron-main.cjs'
+    $runtimeBinary = Join-Path $temporaryRuntime 'dist/electron.exe'
+    $env:SYNCWAVE_RTC_FIXTURE_RUNTIME = $temporaryRuntime
+    if ($Packaged) {
+        $appRoot = Join-Path $temporaryRuntime 'dist/resources/app'
+        New-Item -ItemType Directory -Path $appRoot | Out-Null
+        '{"name":"syncwave-rtc-p0","version":"1.0.0","main":"electron-main.cjs"}' |
+            Set-Content -LiteralPath (Join-Path $appRoot 'package.json') -Encoding utf8
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'electron-main.cjs') -Destination $appRoot
+        $packagedBinary = Join-Path $temporaryRuntime 'dist/SyncwaveRtcProbe.exe'
+        Move-Item -LiteralPath $runtimeBinary -Destination $packagedBinary
+        $env:SYNCWAVE_RTC_ELECTRON_BINARY = $packagedBinary
+        $env:SYNCWAVE_RTC_PACKAGED_APP = $appRoot
+    } else {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'electron-main.cjs') -Destination $temporaryRuntime
+        $env:SYNCWAVE_RTC_ELECTRON_BINARY = $runtimeBinary
+        $env:SYNCWAVE_RTC_ELECTRON_MAIN = Join-Path $temporaryRuntime 'electron-main.cjs'
+    }
     $env:SYNCWAVE_RTC_SIGNAL_URL = "ws://127.0.0.1:$signal"
     $env:SYNCWAVE_RTC_API_KEY = $key
     $env:SYNCWAVE_RTC_API_SECRET = $secret
@@ -91,7 +106,7 @@ keys:
         } | Set-Content -LiteralPath (Join-Path $output 'livekit.log') -Encoding utf8
         wsl.exe @docker rm --force $container | Out-Null
     }
-    Remove-Item Env:SYNCWAVE_RTC_SIGNAL_URL, Env:SYNCWAVE_RTC_API_KEY, Env:SYNCWAVE_RTC_API_SECRET, Env:SYNCWAVE_RTC_ELECTRON_BINARY, Env:SYNCWAVE_RTC_ELECTRON_MAIN, Env:SYNCWAVE_RTC_OBSERVATION_MODE -ErrorAction SilentlyContinue
+    Remove-Item Env:SYNCWAVE_RTC_SIGNAL_URL, Env:SYNCWAVE_RTC_API_KEY, Env:SYNCWAVE_RTC_API_SECRET, Env:SYNCWAVE_RTC_ELECTRON_BINARY, Env:SYNCWAVE_RTC_ELECTRON_MAIN, Env:SYNCWAVE_RTC_OBSERVATION_MODE, Env:SYNCWAVE_RTC_FIXTURE_RUNTIME, Env:SYNCWAVE_RTC_PACKAGED_APP -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $config
     if ($temporaryRuntime) {
         $runtimeRoot = (Resolve-Path -LiteralPath $temporaryRuntime).Path
