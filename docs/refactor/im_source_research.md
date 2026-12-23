@@ -14,7 +14,6 @@
 | element-hq/synapse | Python/Twisted（当前维护） | —（由 matrix-org 迁移/延续，原仓库 12,085） | `6ac8a08d0d47d9a09cbcdbda2b1f9d78bf4b9619` |
 | matrix-org/synapse（旧） | Python（2023 快照） | 12,085 | `be65a8ec0195955c15fdb179c9158b187638e39a` |
 | matrix-org/dendrite | Go Monolith/组件 | 5,606 | `084181332b5c364e2442d3c98522ad8848bc4d36` |
-| openimsdk/open-im-server | Go 微服务 | 16,814 | `a101d85ec16cc21bec60005169725adc1ae5649a` |
 | WuKongIM/WuKongIM | Go 单二进制/集群 | 5,054 | `1db90173645ebfb40b038370bf9f81a781072cd4` |
 | Terry-Mao/goim | Go 接入/推送集群 | 7,359 | `1800484a45334ace0bfa63a56ab9cbbbb4b22dca` |
 | stoatchat/stoatchat | Rust workspace | 3,521 | `a44d87cb1a37a8ddcda1469e4c5cd953fff9e566` |
@@ -50,7 +49,6 @@
 | 旧认知 | 源码复核结果 |
 |---|---|
 | goim 是完整 IM 消息架构，包含 Router/Logic/Comet/Job | 当前克隆是 2022 年旧版本，`cmd/` 只有 comet/logic/job，README 说的 router 模块不在代码中；logic 用 Redis 映射在线节点。客户端发送走 `Operate` 默认分支只打日志，源码明确有 `TODO ack ok&failed`；无消息持久化、无业务 seq/ACK。只适合作为连接/推送 worker 研究参考。 |
-| OpenIM 的发送成功等于持久化成功 | 源码显示 `MsgToMQ` 成功即返回发送响应，消息尚未分配 seq/写入 Mongo；msgtransfer 在后续消费中分配 seq、缓存、发 toMongo/toPush。因此不能把 OpenIM 的 ACK 语义作为 Syncwave 的持久化 ACK。 |
 | Stoat 是可靠的 Rust IM 参考模板 | Stoat 是很好的 Rust 服务边界参考，但源码显示消息 DB 写入后再发布事件、无事务 Outbox；幂等用进程内 LRU；每连接创建一个 Redis Pub/Sub subscriber；出站写 socket 持 `Mutex`；重连依赖全量 Ready 快照，未发现协议级 resume/seq。不能照搬其可靠性实现。 |
 | Openfire 核心有完整消息表和 Hazelcast 集群实现 | Openfire 核心 schema 中只有 `ofOffline`、MUC 日志等，没有完整 1:1 消息归档表；MAM/归档与 Hazelcast 集群在外部插件中，当前克隆不含这些插件源码。核心离线消息按 `username` 存储、available 后取走并删除；不能当作设备级持久消息模型。 |
 | Synapse 架构以当前 `matrix-org/synapse` 文档为准 | `matrix-org/synapse` 停在 2023 年（版本约 1.98，schema 83）；当前维护版本在 `element-hq/synapse`（约 1.167、schema 96，含 sliding sync、worker stream 扩展）。旧仓库不能代表当前架构。 |
@@ -72,18 +70,6 @@
 **连接/扩展**：Gateway 管理连接和协议，Presence 负责 UID/owner 路由与代际/fence；发送 admission、批量、Worker、扇出都有界；节点故障通过 fence/重试恢复。不是靠单体 Redis key 维护路由。
 
 **吸收/不吸收**：吸收 ACK 字段语义、幂等结果、房间单写者 + fence、可见性 floor、读/未读与同步游标分离、控制事件 AckSeq、大群不写每设备队列。**不照搬** Pebble/Channel log/Multi-Raft 作为新的事实源；Syncwave 的 `room_seq`、幂等、消息、日志、Outbox 必须在 PG 事务内完成。当前设计未发现 `Outbox` 与跨服务事件体系，需要我们的 PG Outbox + JetStream 补足。
-
-### 3.2 OpenIM（Go）
-
-**模块**：`openim-api`、`openim-msggateway`、`openim-msgtransfer`、`openim-push`、`openim-crontask` 及 auth/user/friend/group/msg/conversation 等 RPC 服务；Kafka topic 包括 toRedis/toMongo/toPush/toOfflinePush，Mongo/Redis/Kafka/MinIO/Etcd 依赖。
-
-**存储**：Mongo `msg` 按 `(conversationID, floor((seq-1)/100))` 组成文档桶，每文档 100 条消息，字段包含 client_msg_id、server_msg_id、seq、内容、选项、离线推送等；`seq` 集合按 conversation 保存 min/max seq，`seq_user` 保存每用户 min/max/read seq；`conversation` 按用户保存会话视图和 max/min/read sea；Redis 用 `MALLOC_SEQ:<conversationID>` Lua 分配 seq，并有消息缓存、在线平台 (`ONLINE:<uid>`) 等。
-
-**写入/ACK/同步**：gateway 调 msg RPC，`MsgToMQ` 成功即返回发送响应（不含 seq），后续 msgtransfer 消费者分配 seq、写 Redis 缓存、发 toMongo/toPush；Mongo 消费者异步落库。多端通过按会话 seq 拉取、客户端保存游标、per-user read_seq；没有统一 `/sync`。状态/seq/缓存/落库是跨 Kafka 阶段的异步流水线，不是单 PG 事务。
-
-**连接/扩展**：gateway 本地维护 user+platform 客户端集合，新登录会向所有 gateway 节点广播多端检查/踢线；push 会向所有 gateway 节点发送再本地过滤，不是按用户节点定向；在线状态在 Redis `ONLINE` 中 TTL 约 30min。
-
-**吸收/不吸收**：吸收会话 seq、用户 read seq、消息分桶/历史拉取、MQ 解耦消费者和在线/离线分离。**不照搬**“入 MQ 即成功”、Redis 分配 seq 作事实、广播全 gateway 节点、无持久 Outbox 的多阶段异步链路。Syncwave 必须先 PG commit 再 ACK，Redis 不能成为事实源。
 
 ### 3.3 Mattermost（Go）
 
@@ -183,23 +169,15 @@
 
 | 主题 | 样本事实 | Syncwave 定案 |
 |---|---|---|
-| ACK 时点 | WuKongIM 持久 append 后；OpenIM MQ 入队后；Tinode Save 分开写后；Mattermost HTTP 201 后；Zulip DB 事务后 on_commit 事件 | 坚持 PG 本地事务提交后返回 persisted；不等 JetStream、Router、Gateway 或客户端；不复刻 OpenIM MQ 先行 ACK |
-| 消息顺序 | Mattermost 时间戳；Rocket.Chat 客户端 ts；Zulip 全局自增；WuKongIM/Tinode per-channel/topic seq；OpenIM per-conversation seq | 使用事务内 `room_seq`，不用时间戳/全局 ID/客户端时间；同房间锁；未来按 room 分片 |
 | 消息存储 | PG `posts`、Mongo 100 条桶、Pebble Channel log、PG Message+UserMessage、SQL topic/seq | 首期 PG 一行一条消息 + member last_read_seq；不为每个成员复制消息；未来分区/归档/分片；编辑历史/变更日志独立于主消息行 |
 | 幂等 | Synapse 持久 txn 映射 (room,user,device,txn)；Zulip 持久 IdempotencyRequest；Stoat LRU；Dendrite 进程内 cache；Tinode 无 | PG 唯一 `(room_id,sender_id,client_msg_id)` + 同键不同内容冲突；客户端重试返回原结果；不靠 Redis/内存 LRU |
-| 事件/Outbox | 样本普遍无事务 Outbox；Zulip on_commit 后发 RabbitMQ、Dendrite NATS 发布在 DB tx 内、Stoat 先 DB 后发布、OpenIM MQ 流水线 | 坚持 PG 同事务 Outbox，Worker 发布 JetStream，消费者 Inbox 幂等；源事件保留可重放 |
 | 同步 | Zulip 每客户端临时队列+last_event_id；Synapse/Dendrite opaque stream token+DB；Mattermost/Rocket.Chat/Stoat/Openfire 以实时+历史/当前房间补拉；无统一 /sync | 统一 `/sync` 不透明组合 token；初始快照/事件重叠处理；游标过期 `reset_required`；读状态/同步游标分离 |
-| 读/未读 | Mattermost 计数差值；Rocket.Chat subscription unread；Zulip UserMessage.flags；OpenIM/WuKongIM/Tinode per-user read_seq；Synapse user-level receipts | `last_read_seq` 用户级共享、多设备同步；送达/连接 ACK 独立；不把 read_seq 当同步游标；大群不全量复制未读行 |
 | 连接 | Mattermost Hub+256队列/128内存重放；Rocket.Chat DDP/Moleculer/NATS at-most-once；Zulip 长轮询每客户端队列；Synapse/Dendrite long-poll/worker；Openfire Netty/blocking/资源；Centrifugo 连接限制/1MiB队列；Stoat 每连接Redis订阅/Mutex writer | Axum WS + Tokio + 每连接有界队列（消息+字节）+ writer task；共享 NATS 客户端；连接租约/心跳/epoch；慢客户端断开；无每连接 Redis subscriber |
-| 水平扩展 | Synapse 单库+按 room 分片 event persister；WuKongIM Proxy/Data + Channel/Slot Multi-Raft；OpenIM 多 gateway 广播；goim bucket；Openfire 集群插件内存转发；Centrifugo broker 节点控制 topic | 首期 PG + Gateway/Router/Worker 副本；房间锁单写者；未来按 room 分片；Router 按节点定向；不要广播所有 gateway 或自研 Raft |
-| 多端/设备 | Synapse/Dendrite device_inbox 持久；Zulip 每客户端队列；Openfire ofOffline 按 username 取删；OpenIM/WuKongIM/Tinode 用户级 read | 设备级 delivery/连接租约；用户级 read 位置；可选未来 device inbox（to-device/呼叫等）不复制群消息；多端独立 token；游标过期重置 |
-| 集群故障 | Stoat region clear presence；Openfire 集群插件无持久转发；goim 死节点 stale TTL；OpenIM 广播全节点；WuKongIM fence/epoch | 节点/连接租约 TTL+epoch；Router 只发当前授权节点；权限撤销/旧路由 fail-closed；节点故障由 sync 补齐；不依赖内存重放/广播 |
 
 ## 5. 对同频设计文档的具体修订建议
 
 ### 5.1 保留且已被证据加强的决定
 
-1. PostgreSQL 本地事务提交后 `persisted` ACK；返回 `message_id`、`room_seq`、`client_msg_id`、`server_time`。不等待 MQ/推送；OpenIM 的反例说明不能在持久化前 ACK。
 2. 消息、房间序号、必要会话状态、变更/控制日志、Outbox 同一本地事务；房间统一锁顺序 + 权限复验；`room_seq` 事务内分配，不用 Redis/Mongo/内存 lastID。
 3. PG 唯一约束实现 `(room_id, sender_id, client_msg_id)` 幂等，同键不同内容冲突；不照搬 Stoat LRU、Dendrite 进程内 txn cache、Tinode 无幂等。
 4. PG Outbox → JetStream durable consumer → 业务消费者 Inbox 幂等；不照搬样本中没有 Outbox 或把 NATS 发布放在 DB 事务内的实现。
@@ -209,7 +187,6 @@
 
 ### 5.2 需要补充到文档/Spec 的明确规则
 
-1. **读状态与同步游标分离**：`room_members.last_read_seq` 是用户级聊天已读位置（同用户多设备共享，参考 OpenIM/Tinode/WuKongIM）；每设备/连接有独立的 delivered/connection 状态；两者都不能作为 `/sync` cursor；同步日志有独立 cursor。
 2. **可见性 floor**：消息可见范围下界包括成员加入前边界 `join_seq`、清除历史/删除边界、保留/归档 floor（`max(join_seq-1, cleared_to_seq, retention_floor)`）；新成员默认不读取加入前历史，若产品允许历史需显式策略并纳入验收；成员退出/重入按 epoch 处理。
 3. **初始同步重叠**：采用 Zulip 的“先注册/建立同步水位，再读初始快照，再补期间事件”模式，但用持久同步日志而非临时事件队列；用 SQL 快照/水位确保不漏事件；读取分页/复制和 UI 状态均要验证。
 4. **Router 消费 ACK**：Router 在完成节点路由发布尝试后 ACK JetStream（不是等 Gateway/客户端 ACK）；允许 Core NATS 瞬时而失败，由 `/sync` 恢复；失败/毒消息有最大重试/失败记录；不得因单节点慢阻塞整个 consumer。
@@ -230,9 +207,7 @@
 
 ## 6. 证据索引（按主题）
 
-- 服务/模块边界：WuKongIM `internal/*`、`pkg/*`；Stoat `Cargo.toml`/`crates`；OpenIM `cmd/*`/`internal/*`；Mattermost `server/channels/{api4,app,store}`；Rocket.Chat `apps/meteor`、`packages/*`；Synapse `docs/workers.md`；Dendrite `cmd/dendrite`；Openfire `xmppserver/src/main/java/...`；Tinode `server/*`；Centrifugo `internal/*`。
-- 消息/存储 schema：Mattermost `server/channels/db/migrations/postgres/000020_create_posts.up.sql`；Zulip `zerver/models/messages.py`；OpenIM `pkg/common/storage/model/msg.go`、`seq*.go`、`conversation.go`；WuKongIM `pkg/db/message/schema.go`、`append.go`、`idempotency.go`；Synapse `synapse/storage/schema/main/full_schemas/72/full.sql.postgres`；Dendrite `roomserver/storage/postgres/*_table.go`、`syncapi/storage/postgres/*_table.go`；Tinode `server/db/postgres/adapter.go`；Openfire `distribution/src/database/openfire_postgresql.sql`。
-- 发送/ACK/事件：OpenIM `internal/rpc/msg/send.go`、`internal/msgtransfer/init.go`、`online_history_msg_handler.go`；WuKongIM `internal/usecase/message/FLOW.md`、`internal/runtime/channelappend/FLOW.md`、`internal/access/gateway/FLOW.md`；Mattermost `server/channels/app/post.go`；Rocket.Chat `apps/meteor/server/lib/messages/sendMessage.ts`、`packages/streamer`；Zulip `zerver/actions/message_send.py`、`zerver/tornado/django_api.py`；Synapse `synapse/handlers/message.py`、`synapse/storage/controllers/persist_events.py`；Dendrite `roomserver/internal/input/input_latest_events.go`；Stoat `crates/core/database/src/models/messages/model.rs`、`events/client.rs`。
+- 服务/模块边界：WuKongIM `internal/*`、`pkg/*`；Stoat `Cargo.toml`/`crates`；Mattermost `server/channels/{api4,app,store}`；Rocket.Chat `apps/meteor`、`packages/*`；Synapse `docs/workers.md`；Dendrite `cmd/dendrite`；Openfire `xmppserver/src/main/java/...`；Tinode `server/*`；Centrifugo `internal/*`。
 - 连接/扩展/同步：Mattermost `server/channels/app/platform/web_hub.go`、`web_conn.go`、`webapp/.../websocket_actions.ts`；Rocket.Chat `docs/features/ddp-sessions.md`、`docs/service-brokers.md`；Zulip `zerver/lib/events.py`、`zerver/tornado/event_queue.py`；Synapse `docs/workers.md`、`synapse/handlers/sync.py`、`synapse/types/__init__.py`；WuKongIM `pkg/gateway/FLOW.md`、`internal/runtime/online/FLOW.md`；Centrifugo `internal/configtypes/types.go`、`internal/app/engine.go`、`internal/natsbroker/broker.go`；Stoat `crates/bonfire/src/websocket.rs`、`events/state.rs`；Netty `transport/src/main/java/io/netty/channel/*`。
 
 ## 7. 结论

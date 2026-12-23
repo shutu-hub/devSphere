@@ -8,18 +8,18 @@ const fixtureDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(fixtureDir, '../../..');
 const vectors = JSON.parse(fs.readFileSync(path.join(fixtureDir, 'ws_v5_contract.json'), 'utf8'));
 const specs = [
-  'openim-identity',
-  'openim-relationships',
-  'openim-groups',
-  'openim-conversations',
-  'openim-messages',
-  'openim-notifications',
-  'openim-object-files',
-  'openim-client',
+  'im-identity',
+  'im-relationships',
+  'im-groups',
+  'im-conversations',
+  'im-messages',
+  'im-notifications',
+  'im-object-files',
+  'im-client',
 ];
 
 function requirementHeadings(spec) {
-  const file = path.join(repoRoot, 'openspec/changes/openim-im-parity/specs', spec, 'spec.md');
+  const file = path.join(repoRoot, 'openspec/changes/im-core-capabilities/specs', spec, 'spec.md');
   const text = fs.readFileSync(file, 'utf8');
   return [...text.matchAll(/^### Requirement: (.+)$/gm)].map(match => match[1].trim());
 }

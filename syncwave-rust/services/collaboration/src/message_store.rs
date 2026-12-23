@@ -1,4 +1,4 @@
-//! Redis-backed message state for the OpenIM-style pipeline:
+//! Redis-backed message state for the pipeline:
 //! per-room sequence authority, short-lived prepared/cached messages, the
 //! idempotency state machine, and worker shard ownership.
 //!

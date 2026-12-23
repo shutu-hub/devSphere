@@ -1,4 +1,4 @@
--- openim-im-parity task 9.5: durable worker input metadata.
+-- Add durable notification worker input metadata.
 -- Forward-only, additive and safe for already-migrated 9.2 databases. Existing
 -- intent rows from the scaffold era predate any worker and remain readable;
 -- every intent consumed by the 9.5 worker writes both columns.

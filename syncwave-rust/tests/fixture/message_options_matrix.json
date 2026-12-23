@@ -1,12 +1,6 @@
 {
   "contract_version": 1,
   "protocol": "syncwave.ws.v5",
-  "source": {
-    "openim_server": "a101d85ec16cc21bec60005169725adc1ae5649a",
-    "openim_protocol": "v0.0.73-alpha.20 / 1a91e17bd182dd97e0229c0798f5428dfe2cd2ed",
-    "openim_sdk_core": "5c9670c7fe9a2d5993f5ef6964852d391470f40f",
-    "derivation": "Normal SDK sends start with an empty options map; OpenIM GetSwitchFromOptions treats missing keys as true. SDK isOnlineOnly and typing set seven flags false; private conversations set isNotPrivate false; notifications use msgprocessor.NewOptions plus GetOptionsByNotification. See docs/engineering/openim-message-options-disposition-contract.md."
-  },
   "client_flag_fields": [
     "is_online_only",
     "not_offline_push"

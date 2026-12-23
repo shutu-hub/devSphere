@@ -21,8 +21,6 @@
 5. **权限撤销与在途消息的竞态需要显式规则。** 踢人、禁言、离群后，路由、Realtime 出站队列和历史同步必须有一致的版本/epoch 语义，不能仅靠握手时认证。
 6. **服务数量和首期部署形态要区分。** 六个服务可以保留为长期职责边界，但不必在第一天把所有服务都做成独立的复杂集群；成熟开源项目多数先保持单一逻辑核心，再按连接、持久化、通知等负载拆 Worker。
 
-调研样本显示，OpenIM 这类完整 IM 框架拆得较细；Mattermost、Zulip、Synapse、Rocket.Chat 则更强调“模块化核心 + 按需 Worker/服务”；Stoat 是较接近我们目标的 Rust 参考。它们的共同点是：**消息必须可持久恢复，实时推送只是加速路径，连接网关与后台任务独立伸缩**。
-
 ## 2. 当前 同频 架构复盘
 
 ### 2.1 已有设计的价值
@@ -174,18 +172,6 @@ Matrix 的 `/sync?since=<token>` 和 Zulip 基于事件队列/`last_event_id` �
 
 官方资料：[Scaling Synapse via workers](https://matrix-org.github.io/synapse/v1.88/workers.html)。Dendrite 的 README 描述其“append-only event logs、writers/readers 解耦”，可作为“消息日志驱动同步”的参考：[Dendrite](https://github.com/matrix-org/dendrite)。
 
-### 3.5 OpenIM
-
-| 项目 | 结论 |
-| --- | --- |
-| 技术栈 | Go 微服务，支持集群；组件包括 `openim-api`、`openim-msggateway`、`openim-msgtransfer`、`openim-push`、`openim-crontask`，以及 auth/user/friend/group/msg/conversation/third RPC；依赖 Kafka、Redis、MongoDB、MinIO、Etcd 等 |
-| 拆分方式 | 比 Mattermost/Zulip 更接近完整微服务：网关、消息处理、推送、业务 RPC、定时任务按进程拆分；通过 Kafka 主题和 RPC 协作 |
-| 核心链路 | 公开架构资料描述的典型链路是：网关接收消息 → 消息 RPC/网关写入 Kafka → `msgtransfer` 消费，做 seq、缓存、MongoDB 持久化、推送和离线处理；离线/通知等通过独立消费者处理 |
-| 值得借鉴 | 在线网关与消息内部处理分离；Kafka 用于解耦多消费者；消息 seq、离线消息、推送、持久化分阶段；大群/高并发下有分阶段处理思想 |
-| 我们不应照搬 | 公开资料强调“消息写入 MQ 后返回成功”的异步语义，这与我们坚持的“PostgreSQL 提交后返回 persisted ACK”不同；我们应把 MQ 放在 Outbox 之后，而不是把 MQ 当消息事实源；微服务带来的运维成本也更高 |
-
-参考资料：[OpenIM pkg.go.dev README](https://pkg.go.dev/github.com/openimsdk/open-im-server/v3)、[OpenIM GitHub](https://github.com/openimsdk/open-im-server)、公开架构文章[《开源 OpenIM：高性能、可伸缩、易扩展的即时通讯架构》](https://cloud.tencent.cn/developer/article/1853605)。
-
 ### 3.6 Stoat
 
 | 项目 | 结论 |
@@ -203,7 +189,6 @@ Matrix 的 `/sync?since=<token>` 和 Zulip 基于事件队列/`last_event_id` �
 | 项目 | 结论 |
 | --- | --- |
 | 技术栈 | Rust 服务端，面向私有部署；公开资料显示轻量单程序，使用本地/SQLite 类存储和 SSE 事件流 |
-| 拆分方式 | 主体集中在一个服务进程中，适合单机小型部署；不像 OpenIM/Stoat 那样拆成多个业务服务 |
 | 核心链路 | HTTP API 处理聊天与文件；客户端通过 SSE 接收事件；文件和数据库本地化，部署简单 |
 | 值得借鉴 | 小规模产品应优先减少组件数量；Rust 可以实现低资源 IM；SSE 足够支付部分场景的实时通知 |
 | 注意 | 单机单进程更适合小规模/社区；与我们目标的多节点、多设备、完整断线同步和微服务边界不同；公开源码版本与发布版本的关系在使用前应再次核对 |
@@ -218,7 +203,6 @@ Matrix 的 `/sync?since=<token>` 和 Zulip 基于事件队列/`last_event_id` �
 | Rocket.Chat | 单体，可选微服务 | 聊天业务、stream-hub、ddp-streamer | DDP/WebSocket | MongoDB | MongoDB change/事件流 |
 | Zulip | 单一逻辑服务器、内部组件 | Django 业务、Tornado 推送 | 长轮询 + 事件队列 | PostgreSQL | RabbitMQ |
 | Synapse | 单体 + worker | API、事件持久化、同步、推送、后台、媒体 | `/sync` + 长轮询/推送 | PostgreSQL | replication stream/Redis（非持久业务事实） |
-| OpenIM | Go 微服务 | gateway、msgtransfer、push、RPC 域服务 | WebSocket + 消息阶段 | MongoDB/Redis | Kafka |
 | Stoat | 按职责拆 Rust 服务 | delta、bonfire、autumn、pushd、crond | REST + WebSocket | MongoDB | Redis/KeyDB、RabbitMQ |
 | VoceChat | 单进程轻量 | HTTP API、文件、SSE | SSE | SQLite/本地 | 少组件 |
 | Tinode | Go IM router + store，可集群 | session/topic/seq、可插拔存储 | WebSocket/长轮询 + seq 拉取 | MySQL/PostgreSQL/MongoDB 等 | 可插拔存储/集群 |
@@ -227,8 +211,7 @@ Matrix 的 `/sync?since=<token>` 和 Zulip 基于事件队列/`last_event_id` �
 ### 共同规律
 
 1. **业务数据与实时分发分层。** 所有成熟项目都把消息持久化和实时连接分开；WebSocket/长轮询是客户端连接层，不是权威存储。
-2. **消息接收必须有恢复协议。** Zulip 用 `last_event_id`/事件队列，Matrix 用 `/sync` token，OpenIM 用 seq/离线消息。仅依赖实时推送会丢状态。
-3. **不强求所有组件都是微服务。** Mattermost/Zulip/Synapse 默认是逻辑单体或单体+worker；OpenIM/Stoat 才更接近全面拆服务。服务拆分应按连接、存储、后台任务、团队边界和负载驱动。
+3. **不强求所有组件都是微服务。** Mattermost/Zulip/Synapse 默认是逻辑单体或单体+worker；服务拆分应按连接、存储、后台任务、团队边界和负载驱动。
 4. **异步队列不是永久历史库。** RabbitMQ/Kafka/Streams 负责传输和解耦，持久消息和历史恢复仍以数据库为主；我们的 PostgreSQL + Outbox + JetStream 也遵循这一点。
 5. **热点群/大连接需要单独设计。** 应避免每条消息逐成员查数据库、逐设备发事件；大群更适合轻量通知 + 拉取或按节点聚合。
 6. **外部 RTC 由专门系统承载。** Stoat 使用 LiveKit；多数组件不会把自研 SFU 当成 IM 主服务内置功能。我们的 Realtime 只转发信令、业务状态归 Collaboration 是合理的。
@@ -337,9 +320,6 @@ React
 - [Zulip Real-time push and events](https://zulip.readthedocs.io/en/latest/subsystems/events-system.html)
 - [Synapse Scaling via workers](https://matrix-org.github.io/synapse/v1.88/workers.html)
 - [Dendrite GitHub](https://github.com/matrix-org/dendrite)
-- [OpenIM Go module README](https://pkg.go.dev/github.com/openimsdk/open-im-server/v3)
-- [OpenIM GitHub](https://github.com/openimsdk/open-im-server)
-- [OpenIM 架构公开文章](https://cloud.tencent.cn/developer/article/1853605)
 - [Stoat GitHub](https://github.com/stoatchat/stoatchat)
 - [VoceChat 官网](https://voce.chat/)
 - [VoceChat Rust GitHub](https://github.com/Privoce/vocechat-server-rust)

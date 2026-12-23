@@ -6,7 +6,7 @@
 //! event still carries the effective server metadata plus the raw client
 //! flags, so downstream stages can recompute and validate the v2 fingerprint.
 //!
-//! See `docs/engineering/openim-message-fingerprint-v2-contract.md`.
+//! See `docs/engineering/im-message-fingerprint-v2-contract.md`.
 
 use crate::message_options::{ClientMessageFlags, MessageOptions};
 use serde::{Deserialize, Deserializer, Serialize};

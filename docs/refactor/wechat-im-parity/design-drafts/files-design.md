@@ -211,7 +211,7 @@ deleting --对象删除成功且数据库行删除--> (已删：行不存在)
 
 ### 2.4 表/字段的 3 项目对照与替代方案否决
 
-下列开源证据来自 [04 调研](../research/04-files-media.md)、[05 调研](../research/05-stickers-emoji.md)、[07 调研](../research/07-schema-perf.md) 所载本地只读代码（记录 commit），不是本次新增调研。项目提交：Mattermost `ce27e4da8945d784d206881b4c2b8a0807f8ec8b`、Rocket.Chat `ba1d9c409e0cdbcf538b7cc58ccf973ea3b0bbf9`、Zulip `03386f8f584a1008ac816459200108138d2b923c`、Synapse `6ac8a08d0d47d9a09cbcdbda2b1f9d78bf4b9619`（下载鉴权反例来自旧快照 `be65a8ec...`）、Stoat `a44d87cb1a37a8ddcda1469e4c5cd953fff9e566`、OpenIM `a101d85ec16cc21bec60005169725adc1ae5649a`、Tinode 扩展 `fd8801cdea3f2984008b0cdf38a253060515ce04`、Dendrite 扩展 `084181332b5c364e2442d3c98522ad8848bc4d36`。
+下列开源证据来自 [04 调研](../research/04-files-media.md)、[05 调研](../research/05-stickers-emoji.md)、[07 调研](../research/07-schema-perf.md) 所载本地只读代码（记录 commit），不是本次新增调研。
 
 | 表/字段 | 3 开源对照（代码定位） | 结论与替代否决 |
 | --- | --- | --- |
@@ -220,20 +220,20 @@ deleting --对象删除成功且数据库行删除--> (已删：行不存在)
 | `files.owner_id` | Mattermost `CreatorId`；Zulip `owner`；Stoat `uploader_id`；Synapse `user_id`；Rocket.Chat `userId`（`apps/meteor/server/meteor-methods/messages/sendFileMessage.ts` 等） | **采用**上传者 ID，无 FK，不存用户名/资料。**拒绝**每次从消息反查 sender（未绑定文件无 owner）；**拒绝**仅按不可猜 ID 授权。 |
 | `files.purpose` | Stoat `used_for` 区分 Message/UserAvatar/ServerIcon/Emoji（`files/model.rs:61-84`）；Rocket.Chat 分 `Uploads`/`Avatars` store；Zulip 附件与头像分离（`zerver/lib/upload/__init__.py:422-508`）；Synapse 媒体/头像表 | **采用**小枚举用途 + 统一 Files。**拒绝**每种用途建一套表/存储（重复生命周期/权限）；**拒绝**不要 purpose（无法按用途限制字节/格式/所有权和选择存储/校验策略）。 |
 | `files.state` | Tinode `fileuploads.status` + 先建档后完成（`server/db/postgres/adapter.go:571-584,3306-3346`）；Rocket.Chat 临时上传 `uploading/complete/expiresAt`（`apps/meteor/server/api/v1/rooms.ts:1427-1529`）；Synapse pending upload + 过期（`synapse/config/repository.py:127-149`）；Mattermost `DeleteAt` 软删（`server/public/api4/file.go:836-844`） | **采用** uploading/ready/deleting + 行删除。**拒绝**布尔软删除（无法表达对象清理重试/占用）；**拒绝**上传会话表（M1 单请求）；**拒绝**把 `validating`/`GC` 当独立业务状态。 |
-| `files.name` | Mattermost `name`；Zulip `file_name`；Synapse `upload_name`；Stoat `filename` | **采用**净化后的展示名，不唯一、不参与 key。**拒绝**把客户端名当对象路径（OpenIM 要求 name 以 `userId/` 开头且读写按 name 解析，见 `internal/rpc/third/s3.go:163-186` 与 HTTP 路径风险）；**拒绝**在消息/日志中另存一份展示名。 |
-| `files.content_type` | Mattermost `mimetype`；Zulip `content_type`；Stoat `content_type`；Synapse `media_type`；Rocket.Chat `type` | **采用**服务端字节嗅探/解码结果；客户端声明仅辅助展示，绝不作为响应 Content-Type。**拒绝**照搬客户端 MIME 当安全边界（Stoat/OpenIM 的客户端 MIME 路径风险见调研）；**拒绝**把对象 URL 当类型信息。 |
+| `files.name` | Mattermost `name`；Zulip `file_name`；Synapse `upload_name`；Stoat `filename` | **采用**净化后的展示名，不唯一、不参与 key。**拒绝**把客户端名当对象路径（ 要求 name 以 `userId/` 开头且读写按 name 解析，见 `internal/rpc/third/s3.go:163-186` 与 HTTP 路径风险）；**拒绝**在消息/日志中另存一份展示名。 |
+| `files.content_type` | Mattermost `mimetype`；Zulip `content_type`；Stoat `content_type`；Synapse `media_type`；Rocket.Chat `type` | **采用**服务端字节嗅探/解码结果；客户端声明仅辅助展示，绝不作为响应 Content-Type。**拒绝**照搬客户端 MIME 当安全边界（Stoat/客户端 MIME 路径风险见调研）；**拒绝**把对象 URL 当类型信息。 |
 | `files.size` | Mattermost `size`；Zulip `size`；Stoat `size`；Synapse `media_length` | **采用**数据库记录真实字节数（上传流计数后写）。**拒绝**每次从 MinIO 读元数据/字节判断大小；**拒绝**只信 Content-Length（必须同时计数核验）。 |
 | `files.width`、`height` | Zulip `ImageAttachment` 有宽高；Stoat metadata 有图像尺寸；Synapse 缩略图表存宽高（`local_media_repository_thumbnails`） | **采用**两列，仅对已验证栅格图片非 NULL。**拒绝**把完整图片元数据 JSON 存进 files（字段不可约束、易漂移）；**拒绝**为两个标量另建图像表；帧数/EXIF 不长期存储。 |
 | `files.has_thumbnail` | Mattermost `haspreviewimage`/`thumbnailpath`；Zulip ImageAttachment 缩略图元数据；Synapse `local_media_repository_thumbnails`（`full.sql.postgres:507-514`） | **采用**一个布尔 + 固定派生变体。**拒绝**存缩略图路径（可由 ID 派生）；**拒绝**DB 存预览字节（Mattermost `minipreview bytea` 迁移列）；**拒绝**当前为单一固定尺寸另建变体表。 |
 | `files.bound_at` | 权力策略对照（非字段照抄）：Mattermost 下载允许 creator 例外（`server/channels/api4/file.go:783-887`）；Zulip owner 永远可读；Rocket.Chat 下载按 room/JWT/成员（`apps/meteor/server/lib/media/file-upload/lib/FileUpload.ts:469-552`）、Stoat 下载只查 used/deleted（调研 04 反例） | **采用（lead 2026-12-16 已裁决）**：未绑定上传者仅可预览；绑定后须业务 grant，不保留上传者永久豁免。**替代否决**：允许上传者永久读（Mattermost/Zulip 式）会把撤回/移出后的文件对上传者继续可读，且不符合 Phase 1“业务 owner 证明”的要求；**替代**查释放墓碑（需要额外墓碑/存量）更重。 |
 | `files.created_at`、`updated_at` | Mattermost CreateAt/UpdateAt/DeleteAt；Synapse created_ts/last_access_ts；Tinode created/updated；Zulip 归档/保留（`zerver/models/messages.py:129-164`） | **采用**数据库 `now()` 与服务端显式更新。**拒绝**客户端提供时间；**拒绝**把 `last_access_ts` 作为 GC 依据（Synapse 的保留模型会删除仍被引用但长期未访问文件，调研 04/05/07 明确不采用）；`updated_at` 仅用于删除宽限/状态。 |
-| 不存 `storage_key` | Mattermost `path`；Zulip `path_id`；Synapse `media_id` 派生；Stoat 对象路径由 hash 生成 | **暂不存**：key 由 `id` 固定派生，bucket 由配置固定；**拒绝**客户端控制对象名（OpenIM 命名空间约束与 `AccessURL` 解析是反例）；**拒绝**把可变 URL 写到业务表/消息。若未来对象布局变更，需要新增受控字段/迁移并重新论证。 |
-| 不存内容哈希/不做去重 | Stoat `FileHash` + `uploaded_at`/引用计数；OpenIM `HashAlreadyExistsError` 复用对象；Dendrite 按 hash 做媒体 ID（调研 04） | **拒绝**去重：哈希泄露/存在性侧通道、跨用户引用计数、删除时机、配额与加密复杂度；每次上传独立对象（与 Mattermost/Rocket.Chat/Zulip/Synapse 附件语义一致）。完整性用流式校验/S3 checksum，不落共享对象键。 |
+| 不存 `storage_key` | Mattermost `path`；Zulip `path_id`；Synapse `media_id` 派生；Stoat 对象路径由 hash 生成 | **暂不存**：key 由 `id` 固定派生，bucket 由配置固定；**拒绝**客户端控制对象名（ 命名空间约束与 `AccessURL` 解析是反例）；**拒绝**把可变 URL 写到业务表/消息。若未来对象布局变更，需要新增受控字段/迁移并重新论证。 |
+| 不存内容哈希/不做去重 | Stoat `FileHash` + `uploaded_at`/引用计数； `HashAlreadyExistsError` 复用对象；Dendrite 按 hash 做媒体 ID（调研 04） | **拒绝**去重：哈希泄露/存在性侧通道、跨用户引用计数、删除时机、配额与加密复杂度；每次上传独立对象（与 Mattermost/Rocket.Chat/Zulip/Synapse 附件语义一致）。完整性用流式校验/S3 checksum，不落共享对象键。 |
 | `file_references` 表 | Zulip `Attachment.messages` M2M；Tinode `filemsglinks(fileid,msgid,topic,userid)`（`server/db/postgres/adapter.go:571-584`）；Mattermost 单 `PostId`（`file_info_store.go:432-462`）；Stoat `used_for`；Rocket.Chat 消息复制 `files` 数组（拒绝） | **采用**独立多引用表（消息/头像/收藏共用生命周期）；**拒绝** `files` 内嵌单个 post/binding（无法同时支持消息+头像+收藏、多消息复用 sticker）；**拒绝**只有事件/消息内容不存引用（GC 无法可靠判断保护）；**拒绝**消息表复制元数据/URL。 |
 | `file_references.file_id` | Tinode `filemsglinks.fileid`；Zulip M2M；Synapse 不建消息-媒体引用表（通过 URL 推导，弱一致性） | **采用**ID 值引用、无 FK（用户规则），由预留事务先校验 `files` 存在并锁行；**拒绝**数据库 FK/级联（执行计划硬约束）；**拒绝**反向在 Files 存消息表结构。 |
 | `file_references.ref_type`、`ref_id` | Tinode `filemsglinks` 的消息/主题/用户三元组；Stoat `used_for.object_type/id`；Zulip 附件与消息 M2M；Mattermost `PostId`（单引用） | **采用**规范化 `(file_id, ref_type, ref_id)`，支持多业务 owner；**拒绝**为每种业务建独立反向列（跨服务列、稀疏、迁移耦合）；**拒绝**以文件 ID 反查 JSON 消息内容（跨库/无索引/撤回后内容消失）。 |
 | `file_references.scope_id` | Mattermost `FileInfo.ChannelId`、Rocket.Chat `IUpload.rid`、Stoat `message_id/user_id/server_id` 均在其模型里存储父上下文（调研 04/05 已批评其用于权限/反规范化的副作用） | **仅作为释放定位器**：消息引用保存 `room_id`，用于房间解散时按范围释放，不参与任何授权，不用于查询消息。**替代否决**：解散时逐消息发释放事件（大房间写放大/事件负载/事务耗时）；Files 回调 Collaboration 列消息（反向耦合+大查询）；不释放（磁盘泄漏，不符合 Phase 1 任务要求）。**lead 2026-12-16 已裁决接受**：`scope_id` 是 Files 生命周期所需 denormalized 引用字段，**不是文件元数据副本**；群解散只释放 message refs（收藏 refs 保留），room avatar 后续同房作用域/事件处理。 |
-| `file_references.ref_version` | OpenIM 每 owner 版本日志（`pkg/common/storage/database/mgo/version_log.go:20-40`）；Synapse 流序与 event_txn_id（`synapse/storage/databases/main/stream.py`、`delta/58/19txn_id.sql:36-58`）；Mattermost `(UpdateAt, Id)`/软删合并分页（`post_store.go:1573-1681`）；项目已有 `messages.version`/未来 `profile_version` | **采用**用于守卫确认/释放乱序与重复；**拒绝**依赖 Outbox 投递顺序（现有 Worker 按 `available_at,id` 领取且可被多/重 Worker 并发，不保证跨聚合顺序）；**拒绝**只靠时间戳/最后写入（不可判定旧事件）；**拒绝**释放墓碑（会无界增长且仍不能替代版本）。lead 已裁决收藏使用 Collaboration DB sequence 的 `favorite_version`（单调；`removed_at` 保留版本）。 |
+| `file_references.ref_version` |  每 owner 版本日志（`pkg/common/storage/database/mgo/version_log.go:20-40`）；Synapse 流序与 event_txn_id（`synapse/storage/databases/main/stream.py`、`delta/58/19txn_id.sql:36-58`）；Mattermost `(UpdateAt, Id)`/软删合并分页（`post_store.go:1573-1681`）；项目已有 `messages.version`/未来 `profile_version` | **采用**用于守卫确认/释放乱序与重复；**拒绝**依赖 Outbox 投递顺序（现有 Worker 按 `available_at,id` 领取且可被多/重 Worker 并发，不保证跨聚合顺序）；**拒绝**只靠时间戳/最后写入（不可判定旧事件）；**拒绝**释放墓碑（会无界增长且仍不能替代版本）。lead 已裁决收藏使用 Collaboration DB sequence 的 `favorite_version`（单调；`removed_at` 保留版本）。 |
 | `file_references.confirmed_at` | Tinode 先 `FileStartUpload` 后 `FileFinishUpload`（`server/db/postgres/adapter.go:3306-3346`）；Rocket.Chat 临时上传到期 + 消息确认（`rooms.ts:1488-1529`、`temporaryUploadsCleanup.ts`）；Synapse pending upload 过期 | **采用**区分预留/确认。**拒绝**先信客户端/先当已绑定（业务事务可能回滚）；**拒绝**用租约到期直接删除预留（业务可能已提交但确认事件延迟，会提前放任 GC）；**拒绝**单独建 reservations 表（两表合并为一个状态；多一张表不增加可靠性）。 |
 | `file_references.created_at` | Tinode `fileuploads.created_at`；Mattermost CreateAt；Zulip 上传/归档时间 | **采用**作为最近一次预留时间；重预留高版本时重置；对账以它判定“超期未确认”。**拒绝**用文件创建时间判断（对象可能长期未绑定后才预留）。 |
 | `file_references` 复合主键、无自有 ID | Zulip M2M；Tinode `filemsglinks` 关联行；项目 `room_members` 复合主键先例；Stoat used_for 无独立 relation id | **采用**规范化复合主键；引用没有独立外部生命周期，不为其加 Snowflake ID。**拒绝**每行一个 ID（无用途、增加唯一性维护）；**拒绝**无主键（幂等/并发无底线）。 |
@@ -247,7 +247,7 @@ deleting --对象删除成功且数据库行删除--> (已删：行不存在)
 | B | `files` 内嵌单一 `binding_type/binding_id` | 无法同时表达 message + room_avatar + sticker_favorite、同一 sticker 多条消息引用、头像替换过渡；后续必迁移。 |
 | C | 用消息内容 JSON 反查引用/做 GIN | 跨库不可行；撤回清空内容；消息内容不存元数据；GIN 会为极其稀疏/错误的查询付出写放大。 |
 | D | 每用途独立表和桶（emojis/avatars/attachments） | 重复生命周期/权限/清理；Zulip/Stoat 的经验是统一对象存储 + 元数据 owner；当前范围不需要多存储隔离。 |
-| E | 保留 `file_uploads` 会话表以支持分片/预签名 | M1 单请求即可闭合；无 3 项目“预签名直传”证据（只有 OpenIM），分片证据够但引入额外会话/取消/完成状态。作为后续独立变更候选，不预先建表。 |
+| E | 保留 `file_uploads` 会话表以支持分片/预签名 | M1 单请求即可闭合；无 3 项目“预签名直传”证据（只有 ），分片证据够但引入额外会话/取消/完成状态。作为后续独立变更候选，不预先建表。 |
 | F | Files 内建用户收藏表或“我的表情”列表 | lead 默认归 Collaboration；收藏授权/同步/列表属于业务事实；Files 只做引用生命周期和字节。若放 Files 会形成第二授权事实和同步端点。 |
 | G | 用不可猜 ID/登录即可下载、或客户端直连 MinIO 预签名 | 明确拒绝（调研 04 §2.2）：Snowflake/对象 key 可预测，撤权/撤回/移除不可即时生效，bucket 暴露。 |
 | H | 在 Files DB 存缩略图字节或对象全路径 | DB 膨胀/备份成本；key 可由 ID 派生，DB 只保留 `has_thumbnail`；对象元数据在 MinIO，内容类型不从 MinIO 响应回读。 |
@@ -442,7 +442,7 @@ client --Bearer--> Files POST /v1/files (raw bytes, Content-Length)
 | 内部 DB/编码等错误 | 500 | `internal_error` | 只记录固定 code/关联 ID |
 | 方法/路由不存在 | 404/405 | `not_found` / `method_not_allowed` | 与现有服务一致 |
 
-- 所有错误响应沿用 `Syncwave` 统一错误格式；外部业务内容路径的拒绝统一 404，内部/上传命名空间对已认证调用者返回稳定 4xx/5xx。不要打印驱动错误、连接串、MinIO endpoint/凭据、Authorization/grant 值、对象 key。 
+- 所有错误响应沿用 `Syncwave` 统一错误格式；外部业务内容路径的拒绝统一 404，内部/上传命名空间对已认证调用者返回稳定 4xx/5xx。不要打印驱动错误、连接串、MinIO endpoint/凭据、Authorization/grant 值、对象 key。
 - 幂等/重试矩阵（需求语义）：内容/元数据 GET 安全可重试；Range 可重试（新 grant）；上传不幂等（重试新 ID）；reserve 幂等同 version；确认/释放事件按自然键+版本幂等；GC/对账可重试；自动重试不用于掩盖失败，生成对象不重复写入覆盖（已有 final 不接受第二次 finalize）。
 - 不提供“用户删除文件”或“强制硬删已绑定文件”的 API；没有管理员删除接口；所有物理删除由 GC 在有宽限、无引用的条件下执行。
 
@@ -532,9 +532,9 @@ client --Bearer--> Files POST /v1/files (raw bytes, Content-Length)
   ```
   - 最多 50 项；每项独立按业务权限判定。拒绝项不返回 grant（客户端显示不可用）；不泄露“存在但无权”。grant 必须绑定 user/session/file/purpose/expiry；`expiry` 最长 30s（lead 暂冻结 TTL）。
   - 对 message 的校验必须包含现有全部可见性规则（当前 active 成员、`room_seq > join_seq`、成员 epoch/撤回/群状态、好友门禁若有等），不能只看“现在是成员”；对被移除后重入的历史地板、撤回、解散必须拒绝。对于 favorite，只依据收藏关系的当前有效性（与来源房间成员无关），因此离开房间/解散仍可读。
-  - 签发方需要验证 `file_id` 确实属于该上下文（消息 content 包含该 ID、房间当前 avatar_file_id 等于该 ID、收藏关系存在）。不能仅凭客户端给出的 context。 
+  - 签发方需要验证 `file_id` 确实属于该上下文（消息 content 包含该 ID、房间当前 avatar_file_id 等于该 ID、收藏关系存在）。不能仅凭客户端给出的 context。
   - 撤回/成员移除/群解散/消息撤回/取消收藏后，Collaboration 对**新 grant** 立即拒绝；已签发 grant 最多 30s；已开始字节流不可收回。Files 只验证 grant 签名/绑定/过期与自身文件状态，不在读路径回调 Collaboration，也不缓存授权。
-- `sticker_favorite` 的保存（收藏）资格由 Collaboration 在写收藏关系时校验（§4.6）；发送时再由 Collaboration 校验活跃收藏后通过 Files reserve 的 `use_basis=favorite` 断言。 
+- `sticker_favorite` 的保存（收藏）资格由 Collaboration 在写收藏关系时校验（§4.6）；发送时再由 Collaboration 校验活跃收藏后通过 Files reserve 的 `use_basis=favorite` 断言。
 - Files 不提供公开的“按 file_id 列消息/列收藏”接口；不提供用户文件列表接口（文件列表/收藏列表归 Collaboration）。
 - **旧客户端/协议（lead 已裁决）：** 消息类型为 `text/plain|image|file|sticker` 且文件类消息恰好一个 file ID；WS protocol v3；sync token v3（联系人/群）、v4（收藏）由 Collaboration/Realtime 实现；Files API 本身版本化（路径 `/v1`）且**不加 `/sync` 页段**。读 grant 头对客户端是新增；Renderer 不拿 token，由 Main 代理。
 
@@ -548,29 +548,29 @@ client --Bearer--> Files POST /v1/files (raw bytes, Content-Length)
 | `file.reference.released` | 消息撤回、头像替换、收藏取消 | message：`aggregate_type=message, aggregate_id=message_id, aggregate_version=新 message.version`；avatar：`aggregate_type=room, aggregate_id=room_id, aggregate_version=新 profile_version`；favorite：`aggregate_type=user, aggregate_id=user_id, aggregate_version=favorite_version`（removed 版本） | `ref_type`, `ref_id`, `ref_version`, `file_ids[]`（释放版本 > 当前绑定版本） | 撤回时 Collaboration 必须在清空消息 content 的同一事务里从旧 content 捕获 file_ids 写入事件；头像替换释放旧 file；收藏删除释放该 user/file。 |
 | `file.scope.released` | 群解散（消息范围） | `aggregate_type=room, aggregate_id=room_id`，`aggregate_version` 为 Collaboration 的房间版本（Files 不依赖此值做授权） | `scope_type:"message"`, `scope_id`（room_id） | 删除该房间所有 message refs；不含收藏 refs；room avatar 后续同房作用域/事件处理，不逐成员/消息枚举。 |
 
-- **Lead 已裁决 envelope 契约：** 使用现有 Outbox envelope（`event_id/event_type/schema_version/aggregate_id/aggregate_version/occurred_at/trace_id/data`），**`schema_version` 保持 2**，不提升版本；只新增 event_type 与 subject 映射。现有 Outbox Worker 只映射四个 event_type（`services/collaboration/src/outbox.rs:201-213,374-383`），新增映射属于 Collaboration 变更；`outbox_events.aggregate_type` 的现有 CHECK 只允许 `room/message`，需由 Collaboration 新迁移允许 `user`（`sticker_favorite` confirm/release），其余 message/room scope/avatar 沿用现有 aggregate。事件 payload 绝不包含消息正文/文件元数据/对象 key。消息/群头像/收藏的业务数据仍在 Collaboration 的消息/房间/收藏事实中；Files 不复制。 
+- **Lead 已裁决 envelope 契约：** 使用现有 Outbox envelope（`event_id/event_type/schema_version/aggregate_id/aggregate_version/occurred_at/trace_id/data`），**`schema_version` 保持 2**，不提升版本；只新增 event_type 与 subject 映射。现有 Outbox Worker 只映射四个 event_type（`services/collaboration/src/outbox.rs:201-213,374-383`），新增映射属于 Collaboration 变更；`outbox_events.aggregate_type` 的现有 CHECK 只允许 `room/message`，需由 Collaboration 新迁移允许 `user`（`sticker_favorite` confirm/release），其余 message/room scope/avatar 沿用现有 aggregate。事件 payload 绝不包含消息正文/文件元数据/对象 key。消息/群头像/收藏的业务数据仍在 Collaboration 的消息/房间/收藏事实中；Files 不复制。
 - **Lead 已裁决 stream 方案（不再作为候选）：**
   - 现状约束：`SYNCWAVE_COLLABORATION_EVENTS` 捕获 `events.collaboration.>`；`realtime-router` durable consumer filter 也是 `events.collaboration.>`（`nats_p1_setup.rs:42-46,74-90`）。Router 的 `parse_envelope` 对未知 event_type 返回 Poison，随后写 `events.realtime.dlq` 并 ACK（`router.rs:81-109,402-409`）。**若把 Files 引用事件发布到现有 collaboration 事件流，Router 会把它们当毒消息消费并写入错误 DLQ。**
-  - **采用：** 为 Files 引用事件建立**独立 stream**（候选 `SYNCWAVE_FILES_REF_EVENTS`，subject `events.files.file_reference.>`，或等价命名），由 Collaboration Outbox Worker 发布；**Realtime Router 不得订阅该 stream**。Files 设置自己的 durable pull consumer（候选 `files-reference-reconciler`，filter 该前缀，`DeliverPolicy::All`，显式 ACK，`ack_wait` 30s，`max_deliver` 10）与 Files DLQ（候选 `events.files.dlq`）。平台需在 setup/provisioning 中创建 stream/consumer/DLQ，而不是由业务服务隐式创建；Files 服务不创建 stream。 
-  - **不采用：** Files 消费既有 `message.created`/`message.updated` 解析正文；把 Files 引用事件放进 collaboration stream 后再收窄 Router filter 或依赖 Router 忽略未知类型。这两条作为已否决备选，不得在实现中保留第二套。 
-  - NATS ACL：现有 `outbox` 用户只允许 publish `events.collaboration.>`（`deploy/compose/nats.conf:13`）；独立 stream 需要给 outbox 增加目标 subject 发布权和 stream info 权限；Files 用户需要自己的 consumer/ACK API 权限、订阅/发布 DLQ 权限与 `_INBOX.>`；setup 用户创建资源。具体 ACL 由 platform 冻结并做真实权限负向测试。 
+  - **采用：** 为 Files 引用事件建立**独立 stream**（候选 `SYNCWAVE_FILES_REF_EVENTS`，subject `events.files.file_reference.>`，或等价命名），由 Collaboration Outbox Worker 发布；**Realtime Router 不得订阅该 stream**。Files 设置自己的 durable pull consumer（候选 `files-reference-reconciler`，filter 该前缀，`DeliverPolicy::All`，显式 ACK，`ack_wait` 30s，`max_deliver` 10）与 Files DLQ（候选 `events.files.dlq`）。平台需在 setup/provisioning 中创建 stream/consumer/DLQ，而不是由业务服务隐式创建；Files 服务不创建 stream。
+  - **不采用：** Files 消费既有 `message.created`/`message.updated` 解析正文；把 Files 引用事件放进 collaboration stream 后再收窄 Router filter 或依赖 Router 忽略未知类型。这两条作为已否决备选，不得在实现中保留第二套。
+  - NATS ACL：现有 `outbox` 用户只允许 publish `events.collaboration.>`（`deploy/compose/nats.conf:13`）；独立 stream 需要给 outbox 增加目标 subject 发布权和 stream info 权限；Files 用户需要自己的 consumer/ACK API 权限、订阅/发布 DLQ 权限与 `_INBOX.>`；setup 用户创建资源。具体 ACL 由 platform 冻结并做真实权限负向测试。
 - **Files 消费者处理：**
-  - 拉取事件 → 校验 envelope 字段/版本/event_type/长度；未知版本/格式/事件类型属于 poison：先把原始事件发布到 Files DLQ（持久发布确认成功）再 ACK；DLQ 发布失败则 NAK，不丢。 
-  - `confirmed`：一个短 Files DB 事务：按 file_id 升序锁 `files`；对每个引用行执行 `UPDATE ... SET confirmed_at=now() WHERE 主键匹配 AND ref_version=$event_version AND confirmed_at IS NULL`；若更新成功，`UPDATE files SET bound_at=COALESCE(bound_at,now()) WHERE id=$file AND bound_at IS NULL`。若行不存在/版本不匹配/文件不在 ready，不改数据，记录 fixed-code 指标/日志（这是异常，不伪造）。commit 后才 ACK。 
-  - `released`：短事务锁 file 行（排序）；`DELETE FROM file_references WHERE 主键=$1 AND ref_version < $event_version`；若删除了行且该 file 已无引用、且没有更晚版本，则 `UPDATE files SET updated_at=now() WHERE id=$1` 以启动宽限。版本不匹配就不删（陈旧事件）；commit 后 ACK。 
-  - `scope.released`：只删除 `ref_type='message' AND scope_id=$room` 的引用。大房间按 `(scope_id,file_id)` 索引分批（每批有限 file 数量；按 file_id 排序加锁），每批提交后继续，使用 JetStream progress ACK（或保证在 ack_wait 内完成批次重投），全部完成才 ACK。失败可重试，重复事件/重投安全。**不删除 `sticker_favorite` 引用**；room avatar 后续同房作用域/事件处理（不逐成员/消息枚举）。 
-  - 空页/重复/乱序/重放：自然键 + 版本规则保证幂等；确认不创建、释放删除不存在即成功。**不建 Inbox 表**：入站效果全部是幂等且带版本的自然键操作；JetStream durable 提供持久消费位置，DLQ 提供持久失败记录；若未来出现非幂等副作用再按规则建 Inbox。需要把“重复/乱序/非法版本/缺失预留”的负向测试写入验收。 
+  - 拉取事件 → 校验 envelope 字段/版本/event_type/长度；未知版本/格式/事件类型属于 poison：先把原始事件发布到 Files DLQ（持久发布确认成功）再 ACK；DLQ 发布失败则 NAK，不丢。
+  - `confirmed`：一个短 Files DB 事务：按 file_id 升序锁 `files`；对每个引用行执行 `UPDATE ... SET confirmed_at=now() WHERE 主键匹配 AND ref_version=$event_version AND confirmed_at IS NULL`；若更新成功，`UPDATE files SET bound_at=COALESCE(bound_at,now()) WHERE id=$file AND bound_at IS NULL`。若行不存在/版本不匹配/文件不在 ready，不改数据，记录 fixed-code 指标/日志（这是异常，不伪造）。commit 后才 ACK。
+  - `released`：短事务锁 file 行（排序）；`DELETE FROM file_references WHERE 主键=$1 AND ref_version < $event_version`；若删除了行且该 file 已无引用、且没有更晚版本，则 `UPDATE files SET updated_at=now() WHERE id=$1` 以启动宽限。版本不匹配就不删（陈旧事件）；commit 后 ACK。
+  - `scope.released`：只删除 `ref_type='message' AND scope_id=$room` 的引用。大房间按 `(scope_id,file_id)` 索引分批（每批有限 file 数量；按 file_id 排序加锁），每批提交后继续，使用 JetStream progress ACK（或保证在 ack_wait 内完成批次重投），全部完成才 ACK。失败可重试，重复事件/重投安全。**不删除 `sticker_favorite` 引用**；room avatar 后续同房作用域/事件处理（不逐成员/消息枚举）。
+  - 空页/重复/乱序/重放：自然键 + 版本规则保证幂等；确认不创建、释放删除不存在即成功。**不建 Inbox 表**：入站效果全部是幂等且带版本的自然键操作；JetStream durable 提供持久消费位置，DLQ 提供持久失败记录；若未来出现非幂等副作用再按规则建 Inbox。需要把“重复/乱序/非法版本/缺失预留”的负向测试写入验收。
   - JetStream stream 用 Limits 保留（需冻结 retention 与容量）；**若 Files consumer 停机超过保留期或事件发布丢**，丢失确认只让预留一直保护（安全），丢失释放只会造成容量泄漏（不影响授权），见 §6.3 的对账。架构不允许把多消费者业务流配成 WorkQueue，所以不以此规避保留期；对账是安全网。
 - **对账/补偿（lead 已接受未确认预留对账；最低可靠方案）：**
-  - Collaboration 暴露仅 Files worker 可调的内部核验接口（候选 `POST /internal/v1/file-references/verify`，具体形状/调用方 token 由 Collaboration 设计冻结）：输入最多 50 条 `{file_id, ref_type, ref_id, scope_id?, ref_version}`，按当前业务事实返回每个引用是否仍活跃（消息存在且未撤回且 content 仍引用该 file；房间当前头像匹配；收藏关系活跃）。此接口不返回正文/展示元数据，仅布尔/当前版本；Collaboration 必须用自己的 DB/当前规则计算。 
+  - Collaboration 暴露仅 Files worker 可调的内部核验接口（候选 `POST /internal/v1/file-references/verify`，具体形状/调用方 token 由 Collaboration 设计冻结）：输入最多 50 条 `{file_id, ref_type, ref_id, scope_id?, ref_version}`，按当前业务事实返回每个引用是否仍活跃（消息存在且未撤回且 content 仍引用该 file；房间当前头像匹配；收藏关系活跃）。此接口不返回正文/展示元数据，仅布尔/当前版本；Collaboration 必须用自己的 DB/当前规则计算。
   - Files worker 定期（可配置、建议先 1h 量级）选出 `confirmed_at IS NULL AND created_at < now()-reconcile_horizon` 的预留（按 reserved 部分索引，LIMIT 批量）；**先网络调用核验，后开短事务** apply：
     - 活跃但预留未确认 → 设为 confirmed（这修复确认事件丢失；`bound_at` 同步设置）；
     - 不活跃且行仍为同版本预留 → 删除（释放失败发送的预留），若文件因此无引用则更新 `updated_at`；
     - 期间版本变化/已确认 → 不覆盖，留在下一轮；
-    - 核验失败（Collaboration 不可用/超时）→ 释放必须 fail-safe 不删，等待下一轮；不因一次故障清文件。 
-  - `reconcile_horizon` 必须大于“预留到业务提交”的最大时延（建议 ≥1h，冻结）；否则可能在业务事务仍将提交时收到“尚不存在”的错误核验并释放。正常情况下成功预留很快被确认；失败发送的预留最迟在 horizon 后被清理。 
+    - 核验失败（Collaboration 不可用/超时）→ 释放必须 fail-safe 不删，等待下一轮；不因一次故障清文件。
+  - `reconcile_horizon` 必须大于“预留到业务提交”的最大时延（建议 ≥1h，冻结）；否则可能在业务事务仍将提交时收到“尚不存在”的错误核验并释放。正常情况下成功预留很快被确认；失败发送的预留最迟在 horizon 后被清理。
   - **边界声明：** 该对账只解决未确认预留；已确认引用的释放事件丢失造成的是存储保留（不造成越权/不影响读取授权），Phase 1 可依赖持久 Outbox/durable consumer + DLQ 与监控；若要求释放也最终对账，需在冻结前扩展为周期扫所有 refs（需要 Collaboration 提供范围枚举/核验，成本更高）。不得把这一缺口说成已解决（列入未决项）。
-- **事件发布端要求（lead 已裁决）：** outbox 事件与业务写入同事务；`schema_version` 保持 2；Outbox Worker 增加 event_type/subject 映射；`outbox_events.aggregate_type` 新迁移允许 `user`（收藏）；NATS ACL 允许 outbox 发布新 stream subject；**Realtime Router 不订阅文件 stream**，不得因新增事件误判。事件 payload 极简（仅 ID/版本/类型），不要带 `content` 或 `filename`。 
+- **事件发布端要求（lead 已裁决）：** outbox 事件与业务写入同事务；`schema_version` 保持 2；Outbox Worker 增加 event_type/subject 映射；`outbox_events.aggregate_type` 新迁移允许 `user`（收藏）；NATS ACL 允许 outbox 发布新 stream subject；**Realtime Router 不订阅文件 stream**，不得因新增事件误判。事件 payload 极简（仅 ID/版本/类型），不要带 `content` 或 `filename`。
 - **失败恢复总结：** Files/Collab 任一方崩溃，预留仍保护文件；未确认预留由核验/清理兜底；确认/释放重放幂等；对象删除失败重试；GC 不跨越网络调用；任何外部调用失败都不放开授权。
 
 ### 4.5 撤回、成员移除、群解散、删除好友、收藏删除
@@ -593,49 +593,49 @@ client --Bearer--> Files POST /v1/files (raw bytes, Content-Length)
 - **归属与版本（lead 已裁决）：** 收藏关系（user_id + file_id、saved_at、排序/上限、跨端同步、`favorite_version`、`removed_at`）由 **Collaboration** 拥有；`favorite_version` 为 Collaboration DB sequence，单调，`removed_at` 保留版本。Files 只提供安全图片存储、`sticker_favorite` 引用生命周期、读 grant 校验；不建收藏表/收藏列表。Collaboration 当前收藏表草案需按裁决补版本/保留字段与 reserve/confirm/release 对接（见 §4.9/§9.1）。
 - **保存收到的 sticker/图片：**
   1. 客户端带来源上下文（如 `source_message_id` + `file_id`）向 Collaboration 发起收藏。
-  2. Collaboration 校验来源消息当前对用户可见（成员/join_seq/撤回/群状态等）及来源为 sticker 或允许保存的安全图片（来源规则由 Collaboration 拥有；不复制文件元数据）；由 Collaboration **事务外**调用 Files reserve（`ref_type=sticker_favorite`, `ref_id=user_id`, `ref_version=favorite_version`, `use='favorite'`, `use_basis='source_visible'`），成功后本地写收藏关系；事务提交后写 confirm 事件（`aggregate_type=user, aggregate_id=user_id, aggregate_version=favorite_version`）到 Outbox。取消收藏写 release 事件（`removed_at` 保留版本）。 
+  2. Collaboration 校验来源消息当前对用户可见（成员/join_seq/撤回/群状态等）及来源为 sticker 或允许保存的安全图片（来源规则由 Collaboration 拥有；不复制文件元数据）；由 Collaboration **事务外**调用 Files reserve（`ref_type=sticker_favorite`, `ref_id=user_id`, `ref_version=favorite_version`, `use='favorite'`, `use_basis='source_visible'`），成功后本地写收藏关系；事务提交后写 confirm 事件（`aggregate_type=user, aggregate_id=user_id, aggregate_version=favorite_version`）到 Outbox。取消收藏写 release 事件（`removed_at` 保留版本）。
   3. 来源消息撤回/群解散/用户被移出，不删除已有效收藏（lead：收藏引用保留，成员/解散不释放收藏）；Files 的 favorite ref 保护对象。读授权仍只由 Collaboration favorite grant 签发（不回调）。
 - **发送收藏的表情：** 用户选择“我的表情”中的 file_id 发送 `sticker` 消息；Collaboration 校验该用户有**当前活跃收藏**（或本人上传），然后 Files reserve（`ref_type=message`, `use=sticker`, `use_basis=favorite` 收藏路径，或 `owner` 本人上传路径）；消息 content 只含一个 file_id；接收者读取由 message grant 授权。收藏者离开原房间后仍可发送/使用其收藏（前提是新目标房间的发送权限），读取由 favorite grant 授权；取消收藏后发送资格也立即失效（由 Collaboration 验证，不依赖 Files 旧 ref）。
 - **上传自己的表情图片（lead 接受）：** 客户端 `POST /v1/files`，`purpose=sticker`，Files 完整解码验证并返回 file_id，owner 未绑定时可预览。随后 Collaboration 调 Files reserve（`ref_type=sticker_favorite`, `ref_id=user_id`, `ref_version=favorite_version`, `use='favorite'`, `use_basis='owner'`；Files 校验 actor=owner 且 `purpose='sticker'`）并写收藏关系/confirm 事件；之后“我的表情”跨端可见。普通 `purpose='message'` 的上传是否可转收藏，由 Collaboration 的来源规则决定，Files 只校验安全位图与 owner；如 lead 要限制，需在 Collaboration 收藏规则中明确。上传后从未发送/收藏的文件按未绑定宽限 GC。
-- **读取授权与离开房间：** Favorite grant 只依据 Collaboration 活跃收藏关系；Files 不查 message/room。取消收藏后新 grant 立即拒绝；旧 grant 最多 30s；无其他引用的文件经宽限 GC。 
-- **跨端：** 收藏关系由 Collaboration 服务端持久化并进入其 v4 同步页段（不是 Files 的 `/sync` 页段；Files 不做 per-device 收藏状态/最近使用表）；Files 的元数据/对象是共享服务端事实；任意设备只要会话有效即可从 Collaboration 取 grant、从 Files 取字节。**最近使用**仍是客户端本地状态，不同步（lead 已接受；按 Phase 1 研究结论）。 
-- **Files 引用类型（lead 已裁决）：** `sticker_favorite`、`ref_id=user_id`、`ref_version=favorite_version`；同一文件被多个用户收藏 → 多行引用；每个用户独立释放。确认/释放事件使用 `aggregate_type=user, aggregate_id=user_id, aggregate_version=favorite_version`，走 reserve → confirm → release，不使用 callback。删除一个收藏不删除文件对象，除非无任何其他引用后 GC。 
+- **读取授权与离开房间：** Favorite grant 只依据 Collaboration 活跃收藏关系；Files 不查 message/room。取消收藏后新 grant 立即拒绝；旧 grant 最多 30s；无其他引用的文件经宽限 GC。
+- **跨端：** 收藏关系由 Collaboration 服务端持久化并进入其 v4 同步页段（不是 Files 的 `/sync` 页段；Files 不做 per-device 收藏状态/最近使用表）；Files 的元数据/对象是共享服务端事实；任意设备只要会话有效即可从 Collaboration 取 grant、从 Files 取字节。**最近使用**仍是客户端本地状态，不同步（lead 已接受；按 Phase 1 研究结论）。
+- **Files 引用类型（lead 已裁决）：** `sticker_favorite`、`ref_id=user_id`、`ref_version=favorite_version`；同一文件被多个用户收藏 → 多行引用；每个用户独立释放。确认/释放事件使用 `aggregate_type=user, aggregate_id=user_id, aggregate_version=favorite_version`，走 reserve → confirm → release，不使用 callback。删除一个收藏不删除文件对象，除非无任何其他引用后 GC。
 - **不复制、不越权：** 不在 Collaboration 收藏表存文件大小/MIME/URL；不把源消息文件内容写入收藏行；Files 不决定收藏资格/当前收藏事实；Failures：来源校验超时/失败不创建收藏；Files reserve 失败不写收藏（或写失败不留半状态）；事件丢失由预留保护 + 未确认对账兜底。
 
 ### 4.7 群头像（`purpose=room_avatar`，后续接入）
 
 - **lead 已裁决：** 群头像继续后置；后续以独立变更加入，`room avatar` 引用由同房作用域/事件处理（不逐成员/消息枚举），读授权使用 Collaboration grant（**不回调**）。本 Files 草案提供 purpose/ref 类型与接入设计，不提前实现不可用 API。
-- **Collaboration 侧（后续独立变更）：** 采用 02 调研建议，`rooms` 仅追加 `avatar_file_id bigint NULL`（无 FK、无元数据、无 URL），与 `profile_version` 一起更新；`profile_version+1`；不改变 `acl_version/last_seq/last_change_seq/last_activity_at` 的现有语义；该字段需更新 G2 Non-Goals/独立 OpenSpec（`openspec/changes/g2-contacts-groups/design.md` 当前不做群头像）。 
-- **上传：** 客户端经 Files 上传 `purpose=room_avatar`（位图，≤5MiB 候选）；Files 返回 file_id，owner 未绑定预览。**上传不做群管理员授权**；把“上传能力”和“绑定权限”分开，绑定在 Collaboration 校验（无群权限的人上传的文件只能作为自己的未绑定文件，无人可读/绑定，宽限清理）。这避免上传时额外跨服务调用；若 lead 要求上传前限制，可加 upload grant（未选）。 
-- **设置/替换：** 群 owner/admin 的 PATCH（或专门头像请求）在 Collaboration 本地事务外：先校验角色/版本（预期 profile_version 等）→ Files reserve（`ref_type=room_avatar`, ref_id=room_id, ref_version=新 profile_version, actor=操作者, use_basis=owner；Files 要求 actor 是文件 owner）；然后本地事务更新 `avatar_file_id`/`profile_version`，同事务写入 confirm(new) + release(old) 两条 Files 引用事件（旧文件 ID 已知）；提交后 Outbox。Files 失败/不可用则 PATCH 失败，不写房间；旧头像保持。若 Files 在事务后短暂不可用，Outbox 重试/预留保护，不影响已提交资料。 
-- **读取：** 房间资料/目录只返回 `avatar_file_id`；客户端向 Collaboration 申请 room_avatar grant（当前成员 + 房间未解散 + 当前 avatar_file_id 匹配）→ Files 取元数据/缩略图/字节。非成员、被移除者、解散群、旧头像的新 grant 立即拒绝；files 不回调 Collaboration；默认头像由客户端本地确定图形，不保存/伪造为 Files 对象。 
-- **释放/解散：** 替换时释放旧文件引用（宽限后 GC）；解散时释放 `room_avatar` 引用，走同房作用域/事件处理（后续接入）；被移除成员不需要 Files 事件（新 grant 拒绝由 Collaboration 负责）。 
-- **无文件元数据副本：** Rooms/Outbox/Sync 只传播 file ID 与 profile_version；不嵌入 Files JSON/JSONB、不存宽高/MIME/URL。新头像 file ID 进入资料同步（由 Collaboration 设计其版本/游标），Files 不发起新的同步机制。 
+- **Collaboration 侧（后续独立变更）：** 采用 02 调研建议，`rooms` 仅追加 `avatar_file_id bigint NULL`（无 FK、无元数据、无 URL），与 `profile_version` 一起更新；`profile_version+1`；不改变 `acl_version/last_seq/last_change_seq/last_activity_at` 的现有语义；该字段需更新 G2 Non-Goals/独立 OpenSpec（`openspec/changes/g2-contacts-groups/design.md` 当前不做群头像）。
+- **上传：** 客户端经 Files 上传 `purpose=room_avatar`（位图，≤5MiB 候选）；Files 返回 file_id，owner 未绑定预览。**上传不做群管理员授权**；把“上传能力”和“绑定权限”分开，绑定在 Collaboration 校验（无群权限的人上传的文件只能作为自己的未绑定文件，无人可读/绑定，宽限清理）。这避免上传时额外跨服务调用；若 lead 要求上传前限制，可加 upload grant（未选）。
+- **设置/替换：** 群 owner/admin 的 PATCH（或专门头像请求）在 Collaboration 本地事务外：先校验角色/版本（预期 profile_version 等）→ Files reserve（`ref_type=room_avatar`, ref_id=room_id, ref_version=新 profile_version, actor=操作者, use_basis=owner；Files 要求 actor 是文件 owner）；然后本地事务更新 `avatar_file_id`/`profile_version`，同事务写入 confirm(new) + release(old) 两条 Files 引用事件（旧文件 ID 已知）；提交后 Outbox。Files 失败/不可用则 PATCH 失败，不写房间；旧头像保持。若 Files 在事务后短暂不可用，Outbox 重试/预留保护，不影响已提交资料。
+- **读取：** 房间资料/目录只返回 `avatar_file_id`；客户端向 Collaboration 申请 room_avatar grant（当前成员 + 房间未解散 + 当前 avatar_file_id 匹配）→ Files 取元数据/缩略图/字节。非成员、被移除者、解散群、旧头像的新 grant 立即拒绝；files 不回调 Collaboration；默认头像由客户端本地确定图形，不保存/伪造为 Files 对象。
+- **释放/解散：** 替换时释放旧文件引用（宽限后 GC）；解散时释放 `room_avatar` 引用，走同房作用域/事件处理（后续接入）；被移除成员不需要 Files 事件（新 grant 拒绝由 Collaboration 负责）。
+- **无文件元数据副本：** Rooms/Outbox/Sync 只传播 file ID 与 profile_version；不嵌入 Files JSON/JSONB、不存宽高/MIME/URL。新头像 file ID 进入资料同步（由 Collaboration 设计其版本/游标），Files 不发起新的同步机制。
 - **可用性：** 如果 Collaboration 已写头像 file ID 但 Files 没有该文件（异常/GC 误删），读取方统一显示默认占位/不可用；由对账/告警处理，不回滚/伪造 URL。
 
 ### 4.8 消息内容类型、文件个数与协议边界（Lead 已裁决）
 
 - **消息契约（lead 2026-12-16 已冻结）：** `content_type` 为 `text/plain`、`image`、`file`、`sticker`。文件类消息（`image`/`file`/`sticker`）的 content 只能是规范紧凑 JSON `{"file_id":"<十进制雪花 ID>"}`，**每条文件类消息恰好一个 file_id**；禁止未知字段、多文件数组、空白/多余字符、URL/base64，以及 `name/size/mime/width/height/url/thumb/path` 等文件元数据。M1 不做多文件消息。`messages.content` ≤8192 字节的 CHECK 不变；请求指纹仍覆盖 `content_type + 0x00 + content`。当前 Collaboration 仅接受 `text/plain`（`services/collaboration/src/service.rs:1259-1261`），新增类型与加密 schema 校验必须由 Collaboration 实现。
-- **使用资格：** `image`/`file` 消息的 reserve 要求 actor=上传 owner 且文件 `purpose='message'`；`sticker` 消息的 reserve 允许 actor=上传 owner（文件 `purpose='sticker'`）或当前 Collaboration 活跃收藏（`use_basis=favorite`）；Files 只校验自身可证明的文件事实（ready/purpose/owner/安全位图）。Files reserve 内部仍可保留最多 N 的边界以防滥用，但 Collaboration 契约必须固定为 1。 
-- **元数据不复制、不内联：** 文件名、MIME、大小、宽高、缩略图、对象 URL 全部由 Files 拥有；客户端从 Messages 的 file_id 按需获取 Files 元数据/字节；Messages/Outbox/`/sync`/WS 不内联文件元数据或对象 URL。文件不可用不改变消息版本/room_seq，客户端显示真实不可用占位。 
+- **使用资格：** `image`/`file` 消息的 reserve 要求 actor=上传 owner 且文件 `purpose='message'`；`sticker` 消息的 reserve 允许 actor=上传 owner（文件 `purpose='sticker'`）或当前 Collaboration 活跃收藏（`use_basis=favorite`）；Files 只校验自身可证明的文件事实（ready/purpose/owner/安全位图）。Files reserve 内部仍可保留最多 N 的边界以防滥用，但 Collaboration 契约必须固定为 1。
+- **元数据不复制、不内联：** 文件名、MIME、大小、宽高、缩略图、对象 URL 全部由 Files 拥有；客户端从 Messages 的 file_id 按需获取 Files 元数据/字节；Messages/Outbox/`/sync`/WS 不内联文件元数据或对象 URL。文件不可用不改变消息版本/room_seq，客户端显示真实不可用占位。
 - **协议版本（lead 已裁决）：** WS protocol **v3**；sync token **v3**（联系人/群）、**v4**（收藏）由 Collaboration/Realtime 实现；Files **不新增 `/sync` 页段/游标**，不改变现有消息实体字段。当前客户端实时解析只接受 `text/plain`（`syncwave-web/src/shared/realtime/protocol.ts:148`，待发固定），旧客户端遇未知类型会丢帧；必须由 Collaboration/Realtime/Web 在同一窗口升级，不能只改 HTTP。
 - **撤回复用：** 消息撤回清空 content 后，Files 的引用事件按 §4.5 处理；文件消息不可编辑；消息编辑不在本轮，若未来启用，必须定义文件引用的新增/释放协议与版本（另立设计），否则 Files 生命周期会漂移。
 
 ### 4.9 其他 owner 必须完成的改动清单（输入给 lead）
 
 **Collaboration（lead 已裁决；须同步修订其设计/实现）：**
-1. 发送路径：快速原键预查；为新消息预生成 message_id；事务外调用 Files reserve（image/file 需 owner、sticker owner/favorite、M1 每条文件类消息一个 item）；本地事务复核幂等/权限；同事务写现有 message 事件 + 最小 file-reference 确认事件；提交后返回 ACK。事务内不调用 Files；不在预生成 message_id 前调用 Files；同键重试先返回原 ACK 且不调用 Files。 
+1. 发送路径：快速原键预查；为新消息预生成 message_id；事务外调用 Files reserve（image/file 需 owner、sticker owner/favorite、M1 每条文件类消息一个 item）；本地事务复核幂等/权限；同事务写现有 message 事件 + 最小 file-reference 确认事件；提交后返回 ACK。事务内不调用 Files；不在预生成 message_id 前调用 Files；同键重试先返回原 ACK 且不调用 Files。
 2. 消息内容类型与校验：接受 `text/plain|image|file|sticker`；文件类 content 仅规范紧凑 JSON `{"file_id":"<id>"}` 且恰好一个 file ID；撤回时在清空 content 前捕获 file_ids；禁止元数据/URL/多文件；保留 `client_msg_id`/`request_hash` 语义；文件消息不可编辑；消息 history/sync 只返回 content。
 3. 读 grant 接口：按当前事实签发 HMAC-SHA256 grant（绑定 user/session/file/purpose/expiry，TTL≤30s；purpose=message|room_avatar|sticker_favorite）；消息撤回/成员移除/群解散/消息撤回/取消收藏后**新 grant 立即拒绝**；不得设计/实现 Files 授权回调，U10 从 callback 改为 grant；Files 不回调。
 4. 引用事件与 stream：新增 file-reference confirm/release/scope-release event_type 与 subject 映射；Outbox envelope `schema_version=2` 保持；Outbox Worker 增加映射；`outbox_events.aggregate_type` 通过新迁移允许 `user`（`sticker_favorite` 用 `aggregate_type=user, aggregate_id=user_id, aggregate_version=favorite_version`）；message/room 沿用现有 aggregate；发布到**独立 Files 引用 stream**；**Realtime Router 不订阅该 stream**；更新 outbox/NATS 发布 ACL；payload 只带 ID/版本/类型，不带消息正文/文件元数据。
 5. 收藏模型：增加 `favorite_version`（DB sequence，单调）与 `removed_at` 保留版本；收藏保存/取消走 Files reserve/confirm/release（不再仅靠同步 save/recycle），保存先验来源，保留用户所有权/当前收藏判定；取消收藏后新 grant 立即拒绝（不能依赖 Files 回收速度）；收藏关系归 Collaboration，Files 不保存第二份收藏事实。
-6. 群头像后续独立变更：`rooms.avatar_file_id` + profile_version，reserve/confirm/release + 同房作用域/事件，读 grant（不回调）；本轮后置。 
-7. Files 引用核验内部接口（供 Files worker 对未确认预留对账）；接口形状/最小返回/调用方 token 由 Collaboration 设计冻结；lead 已接受未确认对账方向。Files 内部 reserve 客户端 URL + 服务 token，失败不写业务，成功但业务回滚由预留保护 + 对账清理。 
+6. 群头像后续独立变更：`rooms.avatar_file_id` + profile_version，reserve/confirm/release + 同房作用域/事件，读 grant（不回调）；本轮后置。
+7. Files 引用核验内部接口（供 Files worker 对未确认预留对账）；接口形状/最小返回/调用方 token 由 Collaboration 设计冻结；lead 已接受未确认对账方向。Files 内部 reserve 客户端 URL + 服务 token，失败不写业务，成功但业务回滚由预留保护 + 对账清理。
 8. 消息/房间/收藏等既有查询与索引受影响清单、EXPLAIN/P99 由 Collaboration owner 在其设计/验收中复验；不在 Files DB 建查询索引。
 9. 新同步/协议版本：按 lead 裁决实现 WS protocol v3、sync token v3（联系人/群）、v4（收藏）；Files 不加 `/sync` 页段、不处理消息帧解析；联调编排入 Wave。
 
 **Identity：**
-1. 新增 Files caller 服务 token 与枚举/校验（lead 已接受）；只允许 Files 调 `sessions/verify`（及必要接口）；不得开放其它内部能力。 
+1. 新增 Files caller 服务 token 与枚举/校验（lead 已接受）；只允许 Files 调 `sessions/verify`（及必要接口）；不得开放其它内部能力。
 2. 不新增用户资料表；Files 不拉取/复制用户资料；必要测试验证 Identity 故障时 Files 返回 503 而不是授权放行。
 
 **Platform/部署：**
@@ -645,10 +645,10 @@ client --Bearer--> Files POST /v1/files (raw bytes, Content-Length)
 4. 确保不触碰其它项目容器/卷/端口；使用本项目网络和独立卷；不运行 `down -v` 清数据。
 
 **Web/Electron：**
-1. `image`/`file`/`sticker` 消息（WS protocol v3；每条一个 file_id）的发送/渲染/待发记录/protocol 解析；不把文件元数据抄进消息；读 grant 由 Main 获取。 
-2. 读 grant 获取、Main 代持 token、受控 Files 请求（不把 token/grant/对象 URL 给 renderer；不新增任意 URL IPC）。 
-3. CSP 调整只能通过受控方案（Main IPC 返回受控显示数据或经审核的自定义 scheme）实现；不把 `connect-src`/`img-src` 放开到任意 http/localhost；不自动打开/执行不可信文件；附件保存需用户确认。 
-4. 下载/预览元数据缺失/已删除/无权限/取消/失败的明确 UI 状态；收藏/群头像 UI 在对应 Wave 增补，不伪造头像/文件卡片。 
+1. `image`/`file`/`sticker` 消息（WS protocol v3；每条一个 file_id）的发送/渲染/待发记录/protocol 解析；不把文件元数据抄进消息；读 grant 由 Main 获取。
+2. 读 grant 获取、Main 代持 token、受控 Files 请求（不把 token/grant/对象 URL 给 renderer；不新增任意 URL IPC）。
+3. CSP 调整只能通过受控方案（Main IPC 返回受控显示数据或经审核的自定义 scheme）实现；不把 `connect-src`/`img-src` 放开到任意 http/localhost；不自动打开/执行不可信文件；附件保存需用户确认。
+4. 下载/预览元数据缺失/已删除/无权限/取消/失败的明确 UI 状态；收藏/群头像 UI 在对应 Wave 增补，不伪造头像/文件卡片。
 5. Electron/Node 真实边界测试与真实打包路径运行（[环境注记](../research/08-environment-notes.md)）。
 
 ---
@@ -680,10 +680,10 @@ syncwave-rust/services/files/
   tests/...                       # feature integration: schema/migration/upload/reference/gc/faults
 ```
 
-- workspace 根添加 `services/files`；根 `Cargo.toml` 当前只含 platform/identity/collaboration/realtime（`syncwave-rust/Cargo.toml:2`）。依赖不新增到本次设计；实现时由 lead 固定精确版本与依赖树审查。 
+- workspace 根添加 `services/files`；根 `Cargo.toml` 当前只含 platform/identity/collaboration/realtime（`syncwave-rust/Cargo.toml:2`）。依赖不新增到本次设计；实现时由 lead 固定精确版本与依赖树审查。
 - `files-server`：PG runtime + Identity + MinIO；无需 Redis/NATS/缓存；单进程可多实例（`SYNCWAVE_SNOWFLAKE_INSTANCE_ID` 唯一）；进程内不保留权威状态。
-- `files-worker`：PG runtime + MinIO + NATS（Files 引用 consumer/DLQ）+ Collaboration 内部核验接口；执行引用确认/释放、GC、预留对账、对象对账；不暴露用户 HTTP；同服务可多实例（consumer 共享 durable；GC 用 DB 行锁/幂等，单 worker 为优先配置）。 
-- `files-migrate`：仅显式迁移；服务启动不自动迁移（沿用现有 Identity/Collaboration 入口模式）。 
+- `files-worker`：PG runtime + MinIO + NATS（Files 引用 consumer/DLQ）+ Collaboration 内部核验接口；执行引用确认/释放、GC、预留对账、对象对账；不暴露用户 HTTP；同服务可多实例（consumer 共享 durable；GC 用 DB 行锁/幂等，单 worker 为优先配置）。
+- `files-migrate`：仅显式迁移；服务启动不自动迁移（沿用现有 Identity/Collaboration 入口模式）。
 - 业务层/适配层：HTTP/Identity/client/S3 在适配层；领域规则（状态、预留、引用版本、GC）在 service，不依赖 Axum 类型；不建通用执行引擎/重试框架。
 
 ### 5.2 环境变量（候选命名；具体值由 lead 冻结）
@@ -714,75 +714,75 @@ syncwave-rust/services/files/
 | `SYNCWAVE_FILES_GC_INTERVAL_MS` / `..._GC_BATCH` / `..._RECONCILE_AFTER_MS` / `..._RECONCILE_BATCH` | worker | 批/间隔/对账阈值；有上下界，生产默认需与验收冻结。 |
 | `SYNCWAVE_FILES_MAX_*`（若需可配置） | server | 字节/像素/帧上限建议先作代码常量；若做 env，必须范围校验、不可由租户请求覆盖。 |
 
-- 新增 env 的精确名称/数量需在配置实现前冻结；不允许隐式 `.env` 加载、secret 默认值、或把服务 token/DB/ MinIO 密码写进示例默认值。配置加载失败必须安全非零退出并只输出固定 code。 
-- 现有 Identity 侧需新增 `SYNCWAVE_IDENTITY_SERVICE_FILES_TOKEN`；Collaboration 侧需新增调用 Files 的 URL/token、读 grant 密钥、Files caller token 等。NATS ACL 用户与密码由 compose `.env` 管理；不打印。 
+- 新增 env 的精确名称/数量需在配置实现前冻结；不允许隐式 `.env` 加载、secret 默认值、或把服务 token/DB/ MinIO 密码写进示例默认值。配置加载失败必须安全非零退出并只输出固定 code。
+- 现有 Identity 侧需新增 `SYNCWAVE_IDENTITY_SERVICE_FILES_TOKEN`；Collaboration 侧需新增调用 Files 的 URL/token、读 grant 密钥、Files caller token 等。NATS ACL 用户与密码由 compose `.env` 管理；不打印。
 - 客户端/Main 不拿到这些服务 token；Files 的 `/v1` 只接收用户 access token/grant。
 
 ### 5.3 数据库、迁移与角色
 
-- 数据库：`syncwave_files`（独立业务库，可放在现有项目 PostgreSQL 集群，但必须独立 database/role/migration，不允许跨库权限）。runtime `syncwave_files_runtime`，migrator `syncwave_files_migrator`；均 `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION`（沿用现有风格）；PUBLIC 不能连接；public schema 不允许 PUBLIC CREATE；runtime 仅对 Files 表 DML，不能 DDL/TEMP/跨库；migrator 仅有 Files DB schema CREATE/迁移权限；大对象/事务内不持 DB 连接。 
-- 初始化：新卷由项目 PG 的 init/roles SQL 创建 DB/角色/密码（环境变量 `FILES_DB_PASSWORD`、`FILES_MIGRATOR_PASSWORD` 候选名）；已有开发卷通过幂等脚本补齐角色/授权（不改已有 Identity/Collaboration 数据/卷；不输出密码）。这些共享脚本由 lead/platform 修改，Files owner 只给设计要求。 
+- 数据库：`syncwave_files`（独立业务库，可放在现有项目 PostgreSQL 集群，但必须独立 database/role/migration，不允许跨库权限）。runtime `syncwave_files_runtime`，migrator `syncwave_files_migrator`；均 `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION`（沿用现有风格）；PUBLIC 不能连接；public schema 不允许 PUBLIC CREATE；runtime 仅对 Files 表 DML，不能 DDL/TEMP/跨库；migrator 仅有 Files DB schema CREATE/迁移权限；大对象/事务内不持 DB 连接。
+- 初始化：新卷由项目 PG 的 init/roles SQL 创建 DB/角色/密码（环境变量 `FILES_DB_PASSWORD`、`FILES_MIGRATOR_PASSWORD` 候选名）；已有开发卷通过幂等脚本补齐角色/授权（不改已有 Identity/Collaboration 数据/卷；不输出密码）。这些共享脚本由 lead/platform 修改，Files owner 只给设计要求。
 - 迁移：`services/files/migrations/0001_files_init.sql`，forward-only，不编辑已发布文件；包含表/CHECK/索引/`GRANT SELECT, INSERT, UPDATE, DELETE ON files, file_references TO syncwave_files_runtime`；不建 FK。Files 是全新库，不需要也不得混入、重复执行 Identity/Collaboration 的 no-FK 基线迁移；按 lead 2026-12-16 进度，`im-no-foreign-keys` 已实现并自测（Identity/Collaboration migration version=2、两库 FK=0；证据 `docs/engineering/evidence/wechat-im-parity/no-foreign-keys/20261216-apply/REPORT.md`，独立最终复核待统一进行）。Files 迁移从 `0001` 独立编号、从其出生起即无 FK，不能在 Files 中重建/引用旧 P1 FK（[07 调研 §4](../research/07-schema-perf.md)）。
-- 迁移入口：`files-migrate` 校验 migrator URL/角色/数据库；运行时启动不迁移。迁移测试需覆盖 fresh DB 和已有 DB 重复执行/无副作用/`_sqlx_migrations` 期望；schema_contract 断言 FK 数 0、PK/UNIQUE/CHECK/索引、runtime 权限与越库拒绝。后续若按 Wave 增加 `purpose/ref_type` 值，使用新的 Files 迁移追加（不改 0001）；是否一开始就包含全部 enumeration 由 lead 按“无行为不预建”原则决定（见 §8/§9）。 
-- 数据所有权的 DB 边界：Files 与 Identity/Collaboration 虽可同集群，但无跨库连接/扩展/查询；Files runtime 无其它库 CONNECT；Connections 角色 metadata 启动校验（沿用平台）；无 FK；孤儿检查：`file_references` 中不存在 `files` 行、`files` 已 ready 但对象缺失等由测试/对账发现，不建触发器/伪 FK。 
+- 迁移入口：`files-migrate` 校验 migrator URL/角色/数据库；运行时启动不迁移。迁移测试需覆盖 fresh DB 和已有 DB 重复执行/无副作用/`_sqlx_migrations` 期望；schema_contract 断言 FK 数 0、PK/UNIQUE/CHECK/索引、runtime 权限与越库拒绝。后续若按 Wave 增加 `purpose/ref_type` 值，使用新的 Files 迁移追加（不改 0001）；是否一开始就包含全部 enumeration 由 lead 按“无行为不预建”原则决定（见 §8/§9）。
+- 数据所有权的 DB 边界：Files 与 Identity/Collaboration 虽可同集群，但无跨库连接/扩展/查询；Files runtime 无其它库 CONNECT；Connections 角色 metadata 启动校验（沿用平台）；无 FK；孤儿检查：`file_references` 中不存在 `files` 行、`files` 已 ready 但对象缺失等由测试/对账发现，不建触发器/伪 FK。
 
 ### 5.4 MinIO、bucket、本地 compose 与测试存储
 
-- 当前项目 `deploy/compose` 没有 MinIO；为 Wave 3 必须新增真实 MinIO（Phase 0 环境注记/04 调研已指出缺口）。该文件是共享配置，由 lead/platform 修改；Files owner 只给以下要求。 
-- 建议在现有 Syncwave 项目 compose 中新增**本项目自己的** `minio` 服务、新的 named volume（如 `minio_data`）与 loopback 端口（候选 API `19000`、console `19001`；必须核对占用；不能碰其它项目容器/卷/端口）。固定官方镜像 digest（lead 按现有流程核对版本/许可）；不把 console 暴露给 renderer/公网，本地仅 loopback。 
-- 对象存储初始化必须显式、可重复、可审计：使用 MinIO admin/root（仅在 provisioning/受控环境，不放 Files 运行时 env）创建私有 bucket `syncwave-files`（测试用独立 bucket）和 dedicated Files 服务用户；其策略仅允许本 bucket 的对象 Get/Put/Delete/List/Head、必要的 multipart abort 等，**不授予** bucket 创建/删除/全账户管理；runtime/worker 都只用服务用户（若未来拆 server/worker 权限，再单独设计）。现有 `deploy/compose` 的默认 `NATS/REDIS/PG` 用户模式保持不变；新增 env 不给默认密码、不写进代码/证据。 
-- bucket 私有（无匿名 read/policy），不启用 CDN；对象 I/O 只由 Files server/worker 执行；不向客户端提供 MinIO endpoint/console/凭据。桶上如使用 multipart，需配置未完成上传的清理策略；M1 用 Content-Length 尽量单 PutObject + staging，仍需处理 SDK 实际行为。 
-- 测试使用真实 MinIO：独立测试 bucket 或隔离的测试键（由 fixture 创建/清理，**只删测试创建的 key**，不清开发数据/其它 bucket）；测试服务指向真实 endpoint/凭据；MinIO 版本/配置/硬件/网络写进证据。禁止 mock S3/假成功；依赖不可用测试应真实失败并留证。 
-- 不修改其它项目的 compose/卷/端口；不运行全局 `down -v`；清理只针对本项目专属测试资源。 
+- 当前项目 `deploy/compose` 没有 MinIO；为 Wave 3 必须新增真实 MinIO（Phase 0 环境注记/04 调研已指出缺口）。该文件是共享配置，由 lead/platform 修改；Files owner 只给以下要求。
+- 建议在现有 Syncwave 项目 compose 中新增**本项目自己的** `minio` 服务、新的 named volume（如 `minio_data`）与 loopback 端口（候选 API `19000`、console `19001`；必须核对占用；不能碰其它项目容器/卷/端口）。固定官方镜像 digest（lead 按现有流程核对版本/许可）；不把 console 暴露给 renderer/公网，本地仅 loopback。
+- 对象存储初始化必须显式、可重复、可审计：使用 MinIO admin/root（仅在 provisioning/受控环境，不放 Files 运行时 env）创建私有 bucket `syncwave-files`（测试用独立 bucket）和 dedicated Files 服务用户；其策略仅允许本 bucket 的对象 Get/Put/Delete/List/Head、必要的 multipart abort 等，**不授予** bucket 创建/删除/全账户管理；runtime/worker 都只用服务用户（若未来拆 server/worker 权限，再单独设计）。现有 `deploy/compose` 的默认 `NATS/REDIS/PG` 用户模式保持不变；新增 env 不给默认密码、不写进代码/证据。
+- bucket 私有（无匿名 read/policy），不启用 CDN；对象 I/O 只由 Files server/worker 执行；不向客户端提供 MinIO endpoint/console/凭据。桶上如使用 multipart，需配置未完成上传的清理策略；M1 用 Content-Length 尽量单 PutObject + staging，仍需处理 SDK 实际行为。
+- 测试使用真实 MinIO：独立测试 bucket 或隔离的测试键（由 fixture 创建/清理，**只删测试创建的 key**，不清开发数据/其它 bucket）；测试服务指向真实 endpoint/凭据；MinIO 版本/配置/硬件/网络写进证据。禁止 mock S3/假成功；依赖不可用测试应真实失败并留证。
+- 不修改其它项目的 compose/卷/端口；不运行全局 `down -v`；清理只针对本项目专属测试资源。
 
 ### 5.5 端口、网络、健康、生命周期
 
-- Files HTTP 候选默认 `127.0.0.1:17005`；Docker 内绑定受控网络 `0.0.0.0:17005`（沿用现有服务模式）；不覆盖 17001–17004 的既有服务/第二 Gateway 约定。MinIO 端口候选见 §5.4；实现前检查。 
-- 网络：客户端→Files（Bearer/grant）；Files→Identity（内部）；Collaboration→Files internal reserve；Files worker→Collaboration internal verify；Files→MinIO（服务内部网络）；Files worker→NATS。客户端/Realtime/Identity 不直连 MinIO；Files 不需要 Redis。 
-- `GET /health/live` 200 无依赖探测；`GET /health/ready` 必须覆盖至少 postgres（required）与 object storage（required）的当前真实探测。按现有服务习惯，Files ready 只验证本进程必需存储（PostgreSQL + 必需 MinIO），不跨服务探 Identity/Collaboration；业务请求时依赖失败返回 503，不用 ready 代表跨服务可达。MinIO 是核心 required 依赖，必须探（HeadBucket；worker 启动时另验证 List 权限）。POST/READ 业务依赖失败返回 503 且不伪造 ready。 
-- 启动：验证配置（URL/token/secret/bucket 名/范围/端口）；PG 连接与 runtime 角色 metadata（平台）；MinIO bucket 存在且可访问；缺 bucket/错凭据/缺配置非零安全退出，只输出固定 code。worker 还验证 NATS stream/consumer/DLQ 可访问（若平台 provision 未完成则安全失败，不在运行中隐式创建）。 
-- 关闭：沿用 5s 优雅关闭预算（`syncwave-rust/README.md:52`）；上传/下载长连接可被中断，上传行留 uploading、下载客户端可重试（重新 grant）；不承诺无损长传输/断点续传；worker 仅在完成当前 DB 事务后退出，对象删除失败保持 deleting。 
-- 日志/指标：见 §5.7。 
-- 平台健康 JSON 目前冻结了 identity/collaboration/realtime 各自依赖检查/required 语义；新增 Files 的 `object_storage` 类型需要 lead/platform 更新共享 health 兼容契约与桌面解析，不得只在 Files 自报假状态。 
+- Files HTTP 候选默认 `127.0.0.1:17005`；Docker 内绑定受控网络 `0.0.0.0:17005`（沿用现有服务模式）；不覆盖 17001–17004 的既有服务/第二 Gateway 约定。MinIO 端口候选见 §5.4；实现前检查。
+- 网络：客户端→Files（Bearer/grant）；Files→Identity（内部）；Collaboration→Files internal reserve；Files worker→Collaboration internal verify；Files→MinIO（服务内部网络）；Files worker→NATS。客户端/Realtime/Identity 不直连 MinIO；Files 不需要 Redis。
+- `GET /health/live` 200 无依赖探测；`GET /health/ready` 必须覆盖至少 postgres（required）与 object storage（required）的当前真实探测。按现有服务习惯，Files ready 只验证本进程必需存储（PostgreSQL + 必需 MinIO），不跨服务探 Identity/Collaboration；业务请求时依赖失败返回 503，不用 ready 代表跨服务可达。MinIO 是核心 required 依赖，必须探（HeadBucket；worker 启动时另验证 List 权限）。POST/READ 业务依赖失败返回 503 且不伪造 ready。
+- 启动：验证配置（URL/token/secret/bucket 名/范围/端口）；PG 连接与 runtime 角色 metadata（平台）；MinIO bucket 存在且可访问；缺 bucket/错凭据/缺配置非零安全退出，只输出固定 code。worker 还验证 NATS stream/consumer/DLQ 可访问（若平台 provision 未完成则安全失败，不在运行中隐式创建）。
+- 关闭：沿用 5s 优雅关闭预算（`syncwave-rust/README.md:52`）；上传/下载长连接可被中断，上传行留 uploading、下载客户端可重试（重新 grant）；不承诺无损长传输/断点续传；worker 仅在完成当前 DB 事务后退出，对象删除失败保持 deleting。
+- 日志/指标：见 §5.7。
+- 平台健康 JSON 目前冻结了 identity/collaboration/realtime 各自依赖检查/required 语义；新增 Files 的 `object_storage` 类型需要 lead/platform 更新共享 health 兼容契约与桌面解析，不得只在 Files 自报假状态。
 
 ### 5.6 NATS 与 Files 引用事件 provisioning（Lead 已裁决）
 
-- **采用独立 Files 引用事件流**（见 §4.4）：事项包括 stream 名称/subjects/保留、Files durable consumer、Files DLQ stream/subject、`files` 用户 ACL、`outbox`/setup 用户权限、NATS setup example（现有 `nats_p1_setup.rs` 的扩容）与部署说明。**Realtime Router 不得订阅文件事件 stream**，setup/ACL/回归测试必须证明；**不采用** Files 消费 `message.created`/`message.updated` 解析正文或“共享 collaboration stream + 收窄 Router filter”的替代路线。Files 服务不隐式创建 stream/consumer；初始化失败按 503/启动失败处理并给出固定 code。 
-- **Outbox envelope 契约（lead 已裁决）：** `schema_version` 保持 2；新增 event_type 与 subject 映射；`outbox_events.aggregate_type` 由 Collaboration 新迁移允许 `user`（贴纸收藏：`aggregate_type=user, aggregate_id=user_id, aggregate_version=favorite_version`），message/room scope/avatar 沿用现有 message/room aggregate；事件 payload 只含必要 ID/版本/类型，不含消息正文/文件元数据。 
-- Files consumer 配置候选：显式 ACK、durable、filter 仅 Files 引用 subject、`DeliverPolicy::All`（避免部署前已产生的确认/释放丢失；如用 `New` 需证明 consumer 在任何事件发布前已创建）、`ack_wait` 30s、`max_deliver` 10、持久邮箱/`_INBOX.>`；毒事件 DLQ 发布成功后再 ACK。 
-- 现有 `outbox` ACL 只发布 `events.collaboration.>`；新 subject/stream 必须更新发布权限与 stream info 权限，并做真实负向测试（outbox 不能发布未授权 subject，Files 不能发布业务事件/读其它 stream）；setup/outbox/Files 权限最小化。 
-- stream 保留/丢弃策略：按现有 Limits 模式（7 天、容量上限）作为起点，lead 冻结容量/保留；不得把文件字节/完整消息放事件。事件丢失容错与对账见 §4.4；不能把“事件丢失只导致泄漏”说成完全收敛，除非完成额外对账设计。 
-- Files consumer 只接受已冻结的 event_type/schema_version；未知一律 DLQ，不静默忽略；consumer 必须覆盖部署顺序（先建 consumer/`DeliverPolicy::All`，或先建 consumer 后启用发布，由 lead 实查默认）。 
+- **采用独立 Files 引用事件流**（见 §4.4）：事项包括 stream 名称/subjects/保留、Files durable consumer、Files DLQ stream/subject、`files` 用户 ACL、`outbox`/setup 用户权限、NATS setup example（现有 `nats_p1_setup.rs` 的扩容）与部署说明。**Realtime Router 不得订阅文件事件 stream**，setup/ACL/回归测试必须证明；**不采用** Files 消费 `message.created`/`message.updated` 解析正文或“共享 collaboration stream + 收窄 Router filter”的替代路线。Files 服务不隐式创建 stream/consumer；初始化失败按 503/启动失败处理并给出固定 code。
+- **Outbox envelope 契约（lead 已裁决）：** `schema_version` 保持 2；新增 event_type 与 subject 映射；`outbox_events.aggregate_type` 由 Collaboration 新迁移允许 `user`（贴纸收藏：`aggregate_type=user, aggregate_id=user_id, aggregate_version=favorite_version`），message/room scope/avatar 沿用现有 message/room aggregate；事件 payload 只含必要 ID/版本/类型，不含消息正文/文件元数据。
+- Files consumer 配置候选：显式 ACK、durable、filter 仅 Files 引用 subject、`DeliverPolicy::All`（避免部署前已产生的确认/释放丢失；如用 `New` 需证明 consumer 在任何事件发布前已创建）、`ack_wait` 30s、`max_deliver` 10、持久邮箱/`_INBOX.>`；毒事件 DLQ 发布成功后再 ACK。
+- 现有 `outbox` ACL 只发布 `events.collaboration.>`；新 subject/stream 必须更新发布权限与 stream info 权限，并做真实负向测试（outbox 不能发布未授权 subject，Files 不能发布业务事件/读其它 stream）；setup/outbox/Files 权限最小化。
+- stream 保留/丢弃策略：按现有 Limits 模式（7 天、容量上限）作为起点，lead 冻结容量/保留；不得把文件字节/完整消息放事件。事件丢失容错与对账见 §4.4；不能把“事件丢失只导致泄漏”说成完全收敛，除非完成额外对账设计。
+- Files consumer 只接受已冻结的 event_type/schema_version；未知一律 DLQ，不静默忽略；consumer 必须覆盖部署顺序（先建 consumer/`DeliverPolicy::All`，或先建 consumer 后启用发布，由 lead 实查默认）。
 - 文件引用事件不在 Core NATS 瞬时投递；不需要 Realtime Router 处理；不进入客户端 WS/`/sync`。
 
 ### 5.7 日志、指标、告警
 
-- 沿用平台 `tracing` 结构化日志与 request_id 关联（现有 `random_correlation_id` 非实体 ID）；只记录固定 code、内部 file_id/ref 类型/长度等最小信息；**禁止**记录 Authorization、grant 原值、S3 凭据/endpoint 账号密码、数据库 URL、文件名/原始字节；不要打印驱动错误原文。日志不得被日志级别误开为含 pem/DSN。 
-- 指标（低基数、若平台指标接口不支持则由 platform/ Files 明确扩展）：上传/下载请求数与结果、按 purpose/状态错误分类、字节传输量/时长（不按用户/文件打标签）、Identity/MinIO 依赖错误、预留/确认/释放/对账事件结果、stale 未确认预留数/年龄、`files` 各状态数量、GC 批次数/对象删除失败、存储对账差异（对象缺失/孤儿）、消费者 lag/DLQ 数、ready 状态。指标无 token/文件名/用户标签。 
-- 告警/运维入口（至少设计）：ready 失败（PG/MinIO）、对象缺失的 ready 文件、DLQ 增长、未确认预留超阈值/对账持续失败、GC backlog、文件引用确认的缺失/版本异常。Files worker 可输出这些日志/指标；是否做独立告警在后续运维范围，不在本轮生产部署。 
-- 运行时间/资源：上传/解码/缩略图有界并发；内存不随文件大小线性增长（通用文件流式）；DB 连接不跨对象 I/O；GC 批大小可配置、速率可限；不使用 Redis 缓存/租约。 
+- 沿用平台 `tracing` 结构化日志与 request_id 关联（现有 `random_correlation_id` 非实体 ID）；只记录固定 code、内部 file_id/ref 类型/长度等最小信息；**禁止**记录 Authorization、grant 原值、S3 凭据/endpoint 账号密码、数据库 URL、文件名/原始字节；不要打印驱动错误原文。日志不得被日志级别误开为含 pem/DSN。
+- 指标（低基数、若平台指标接口不支持则由 platform/ Files 明确扩展）：上传/下载请求数与结果、按 purpose/状态错误分类、字节传输量/时长（不按用户/文件打标签）、Identity/MinIO 依赖错误、预留/确认/释放/对账事件结果、stale 未确认预留数/年龄、`files` 各状态数量、GC 批次数/对象删除失败、存储对账差异（对象缺失/孤儿）、消费者 lag/DLQ 数、ready 状态。指标无 token/文件名/用户标签。
+- 告警/运维入口（至少设计）：ready 失败（PG/MinIO）、对象缺失的 ready 文件、DLQ 增长、未确认预留超阈值/对账持续失败、GC backlog、文件引用确认的缺失/版本异常。Files worker 可输出这些日志/指标；是否做独立告警在后续运维范围，不在本轮生产部署。
+- 运行时间/资源：上传/解码/缩略图有界并发；内存不随文件大小线性增长（通用文件流式）；DB 连接不跨对象 I/O；GC 批大小可配置、速率可限；不使用 Redis 缓存/租约。
 
 ### 5.8 真实测试与证据计划
 
-**环境/入口（待实现后执行；本文不运行）：** 与现有项目一致，Rust 工具链/固定镜像在 WSL Ubuntu-22.04 执行；`cargo test --workspace --locked` 与显式 integration feature；PG runtime/migrator 真实连接；MinIO 真实 endpoint/凭据/bucket；真实 Identity 服务；Wave 3 端到端需真实 Collaboration/NATS/合并栈。缺任何依赖必须显式非零失败，不 skip、不 mock。新增测试命令/README/证据由实现阶段 owner 固化；不修改本轮受保护文件。 
+**环境/入口（待实现后执行；本文不运行）：** 与现有项目一致，Rust 工具链/固定镜像在 WSL Ubuntu-22.04 执行；`cargo test --workspace --locked` 与显式 integration feature；PG runtime/migrator 真实连接；MinIO 真实 endpoint/凭据/bucket；真实 Identity 服务；Wave 3 端到端需真实 Collaboration/NATS/合并栈。缺任何依赖必须显式非零失败，不 skip、不 mock。新增测试命令/README/证据由实现阶段 owner 固化；不修改本轮受保护文件。
 
 候选测试入口（名称可最终冻结）：
 - `cargo test -p syncwave-files --features integration --test schema_contract --locked`：Files 表/列/CHECK/PK/索引、无 FK、runtime/migrator 权限与越库拒绝；`_sqlx_migrations` 计数。
 - `cargo test -p syncwave-files --features integration --test migration_contract --locked`：fresh DB/重复迁移，0 FK，角色 metadata。
-- `... --test upload_download_integration --locked`：真实 HTTP（Files Router 或真实二进制）+ 真实 MinIO + 真实 PG/Identity；1KiB/1MiB/10MiB 及图像/边界；SHA-256 回读一致；Range/ETag/304/响应头；缩略图尺寸/格式；取消/失败/重启；无对象 key/URL 泄漏。 
-- `... --test reference_lifecycle_integration --locked`：真实 Files DB + 真实事件（真实 NATS 或经真实 Collaboration Outbox；不接受固定成功替身）：预留/确认/释放/版本乱序/重复/权限负向；资源清理；与真实 Collaboration 的契约联调在 Wave 3 栈测试中重复。 
-- `... --test storage_failure_integration --locked`：真实停止/阻断本项目 MinIO 或错凭据（受控故障注入），上传/下载 503、行不 ready、重启/重试恢复、GC 与对账；不使用 mock S3。 
-- `... --test gc_integration --locked`：未绑定/引用释放/上传中断/删除重试/对象缺失/GC 与预留并发/多 worker/真实时间配置；只操作测试 bucket/测试库。 
-- **Node/HTTP 预算/安全夹具**（候选 `syncwave-rust/tests/fixture/files_*.mjs`）：真实 Files HTTP + 真实 Identity/Collaboration（读 grant 必须由真实 Collaboration 签发，不用测试侧伪造 grant 作为验收证据）；1/5/10 并发档、每接口每档 ≥1000 有效样本；字节传输单独采样（1KiB/1MiB/10MiB，首字节/吞吐/取消/重连/失败）；安全矩阵（越权/过期/伪造 grant/会话撤销/响应头/取消）真实失败分母；原始 JSONL 与计算脚本保存。 
-- **Electron 端到端（Web/Electron owner 实现后）**：真实打包 Electron 在普通 ACL 临时路径运行（保持 sandbox，不能 `--no-sandbox`）；真实聊天页显示真实 Files 图片/文件，使用真实身份/房间/消息；验证 renderer 不持 token/grant、无任意 renderer URL、下载保存需用户交互、无自动打开、CSP 未降级；真实文件取消/失败/重连/账号切换；MIME/恶意类型负向。 
-- 真实证据目录沿用计划：`docs/engineering/evidence/wechat-im-parity/<wave>/<attempt>/`（实现阶段创建）；含 revision、环境（PG/MinIO/镜像 digest/配置/硬件）、迁移/schema/角色快照、seed hash/规模、query manifest、每 query 原始 `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`、bytes/perf raw JSONL、失败注入日志、MinIO 对象清单示例、清理记录与 `REPORT.md`。旧证据在实现/环境变化后失效。 
+- `... --test upload_download_integration --locked`：真实 HTTP（Files Router 或真实二进制）+ 真实 MinIO + 真实 PG/Identity；1KiB/1MiB/10MiB 及图像/边界；SHA-256 回读一致；Range/ETag/304/响应头；缩略图尺寸/格式；取消/失败/重启；无对象 key/URL 泄漏。
+- `... --test reference_lifecycle_integration --locked`：真实 Files DB + 真实事件（真实 NATS 或经真实 Collaboration Outbox；不接受固定成功替身）：预留/确认/释放/版本乱序/重复/权限负向；资源清理；与真实 Collaboration 的契约联调在 Wave 3 栈测试中重复。
+- `... --test storage_failure_integration --locked`：真实停止/阻断本项目 MinIO 或错凭据（受控故障注入），上传/下载 503、行不 ready、重启/重试恢复、GC 与对账；不使用 mock S3。
+- `... --test gc_integration --locked`：未绑定/引用释放/上传中断/删除重试/对象缺失/GC 与预留并发/多 worker/真实时间配置；只操作测试 bucket/测试库。
+- **Node/HTTP 预算/安全夹具**（候选 `syncwave-rust/tests/fixture/files_*.mjs`）：真实 Files HTTP + 真实 Identity/Collaboration（读 grant 必须由真实 Collaboration 签发，不用测试侧伪造 grant 作为验收证据）；1/5/10 并发档、每接口每档 ≥1000 有效样本；字节传输单独采样（1KiB/1MiB/10MiB，首字节/吞吐/取消/重连/失败）；安全矩阵（越权/过期/伪造 grant/会话撤销/响应头/取消）真实失败分母；原始 JSONL 与计算脚本保存。
+- **Electron 端到端（Web/Electron owner 实现后）**：真实打包 Electron 在普通 ACL 临时路径运行（保持 sandbox，不能 `--no-sandbox`）；真实聊天页显示真实 Files 图片/文件，使用真实身份/房间/消息；验证 renderer 不持 token/grant、无任意 renderer URL、下载保存需用户交互、无自动打开、CSP 未降级；真实文件取消/失败/重连/账号切换；MIME/恶意类型负向。
+- 真实证据目录沿用计划：`docs/engineering/evidence/wechat-im-parity/<wave>/<attempt>/`（实现阶段创建）；含 revision、环境（PG/MinIO/镜像 digest/配置/硬件）、迁移/schema/角色快照、seed hash/规模、query manifest、每 query 原始 `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`、bytes/perf raw JSONL、失败注入日志、MinIO 对象清单示例、清理记录与 `REPORT.md`。旧证据在实现/环境变化后失效。
 
 ### 5.9 依赖、许可、工具
 
-- 候选对象存储库：`aws-sdk-s3` + `aws-config`（Stoat 本地真实生产代码证据；自定义 endpoint/`force_path_style` 支持 MinIO；研究 04 §9.5）为首选；`object_store` 为备选（本地无生产使用证据，需先做真实 MinIO 验证）。两者都会改变 workspace 依赖树/编译体积，须 lead 核对版本固定、许可、构建时间。禁止自研 S3 签名/HTTP 客户端。 
-- 候选图像库：Rust 纯解码/编码库（如 `image` crate 的受限 features）实现 PNG/JPEG/GIF/WebP 解码、尺寸/帧数限制、PNG 缩略图重编码；实现前验证其对动画帧、内存限制、EXIF 剥离/重编码的实际能力与许可；不引入原生大型图像服务/tusd/ffmpeg。 
-- 无新运行时依赖：Files 不需要 Redis；不新增消息中间件；Worker 用现有 NATS JetStream；MinIO 是计划内基础设施。依赖只在实际实现需要时引入；版本以 lead 固定的 `Cargo.toml`/`Cargo.lock` 为准，不沿用旧 UUID/S1 证据。 
-- 固定镜像/环境：MinIO 镜像 digest/版本、NATS stream setup、PG 版本、Rust 镜像按现有 README/证据流程；新增许可证/版本记录未完成。 
+- 候选对象存储库：`aws-sdk-s3` + `aws-config`（Stoat 本地真实生产代码证据；自定义 endpoint/`force_path_style` 支持 MinIO；研究 04 §9.5）为首选；`object_store` 为备选（本地无生产使用证据，需先做真实 MinIO 验证）。两者都会改变 workspace 依赖树/编译体积，须 lead 核对版本固定、许可、构建时间。禁止自研 S3 签名/HTTP 客户端。
+- 候选图像库：Rust 纯解码/编码库（如 `image` crate 的受限 features）实现 PNG/JPEG/GIF/WebP 解码、尺寸/帧数限制、PNG 缩略图重编码；实现前验证其对动画帧、内存限制、EXIF 剥离/重编码的实际能力与许可；不引入原生大型图像服务/tusd/ffmpeg。
+- 无新运行时依赖：Files 不需要 Redis；不新增消息中间件；Worker 用现有 NATS JetStream；MinIO 是计划内基础设施。依赖只在实际实现需要时引入；版本以 lead 固定的 `Cargo.toml`/`Cargo.lock` 为准，不沿用旧 UUID/S1 证据。
+- 固定镜像/环境：MinIO 镜像 digest/版本、NATS stream setup、PG 版本、Rust 镜像按现有 README/证据流程；新增许可证/版本记录未完成。
 
 ---
 
@@ -823,7 +823,7 @@ syncwave-rust/services/files/
 | `H-01-health` | server/worker | `SELECT 1`（platform） | 无业务表 | 真实 PG 探针；startup 角色 metadata 由平台负责 |
 | `M-01-migrate` | files-migrate | SQLx migrator（DDL） | — | DDL 不做 EXPLAIN；做 schema/角色/索引审查 |
 
-另外 SQL 类型但不在服务查询内的：测试 fixture 的插入/清理 SQL（单独清单），迁移 DDL；不在运行时清单。不存在的查询（有意不建）：`files` 按 owner/purpose/name 的列表/搜索、消息内容 GIN/JSON 查询、跨服务用户资料 JOIN、按 file 反查消息的列（消息反查由 Collaboration/ grant 签发完成；Files 不存此索引）、文件收藏列表查询（归 Collaboration）、按设备状态查询。 
+另外 SQL 类型但不在服务查询内的：测试 fixture 的插入/清理 SQL（单独清单），迁移 DDL；不在运行时清单。不存在的查询（有意不建）：`files` 按 owner/purpose/name 的列表/搜索、消息内容 GIN/JSON 查询、跨服务用户资料 JOIN、按 file 反查消息的列（消息反查由 Collaboration/ grant 签发完成；Files 不存此索引）、文件收藏列表查询（归 Collaboration）、按设备状态查询。
 
 **关键 SQL 草案（仅形状，未执行）：** 上面表格已列出。下面再写一个 GC 标记事务形状，供实现/评审对齐：
 
@@ -848,7 +848,7 @@ COMMIT;
 -- DELETE FROM files WHERE id=$id AND state='deleting' (idempotent retry on failure).
 ```
 
-并发正确性说明：`FOR UPDATE` 锁住文件行；预留/确认/释放路径也先锁同一文件行。GC 选出并锁定的文件行若被并发 reserve 等待，reserve 在 GC 提交后看到 `deleting` 而拒绝；若 reserve 先拿到锁，GC 的 `FOR UPDATE SKIP LOCKED` 跳过或重查时看到引用，不会删除。占用时间只在 DB 事务/对象 I/O 分离。 
+并发正确性说明：`FOR UPDATE` 锁住文件行；预留/确认/释放路径也先锁同一文件行。GC 选出并锁定的文件行若被并发 reserve 等待，reserve 在 GC 提交后看到 `deleting` 而拒绝；若 reserve 先拿到锁，GC 的 `FOR UPDATE SKIP LOCKED` 跳过或重查时看到引用，不会删除。占用时间只在 DB 事务/对象 I/O 分离。
 
 ### 6.2 索引与查询对应
 
@@ -862,51 +862,51 @@ COMMIT;
 | （不建）owner/purpose/name/content_type 索引 | — | 没有运行时按这些字段查询/列表；不预建“将来可能有”的索引（07 调研原则）。 |
 | （不建）`file_references(ref_type,ref_id)` 单列/组合索引 | — | 确认/释放事件携带 file_id，按 PK 点操作；若最终 event 契约不带 file_id，必须补索引并重新 EXPLAIN，否则不接受。 |
 
-每个新索引须在实现阶段关联具体 query_id、真实 EXPLAIN 与 P99 证据；不接受“列表会用到”之类无查询依据的索引。无 GIN、无全文、无 JSONB 列。 
+每个新索引须在实现阶段关联具体 query_id、真实 EXPLAIN 与 P99 证据；不接受“列表会用到”之类无查询依据的索引。无 GIN、无全文、无 JSONB 列。
 
 ### 6.3 GC、清理与对账计划/锁
 
 **清理候选/步骤：**
 
 1. **上传宽限：** worker 扫 `uploading` 且 `updated_at < now()-upload_grace`（默认建议 24h）：逐批锁定行、置 `deleting`；后续对象删除流程处理 staging（及误留 final/thumbnail）。正在 read 的上传不可能超过超时；最终一致性依赖上传 body 读取超时/取消。
-2. **未绑定/无引用 ready：** worker 扫 ready 且 `updated_at < now()-unbound/released_grace` 且无任何引用（F-09）；锁定行、置 `deleting`；对象删除成功后删行。`updated_at` 在 ready 时设置；引用释放后 F-08 重置。未绑定与已释放是否同一个宽限由配置/lead 冻结（建议不同，见 §9）；若只一个值也可通过同一 `updated_at` 表达。 
-3. **deleting 重试：** worker 取 `deleting` 批次；对每个 file 删除 thumbnail/original（及 staging 如果存在）；无论对象是否存在，删除幂等；全部完成后删除 DB 行；任何失败保持 deleting，下一次轮询重试；记录失败 code/指标。 
-4. **对象对账：** worker 按 continuation token 分页列 `staging/`、`original/`、`thumbnail/` 前缀（只本 bucket、有限 page size），解析 key 得到 file_id；批量查 Files DB（F-13）；对象无 DB 行且 LastModified 超过宽限 → 删除；DB `ready` 但对象缺失 → **不伪造存在、不自动删 DB 元数据**，记录告警/对账报告；DB 状态 `deleting` → 交由删除流程；`uploading` 且对象老 → 交由上传 GC；未知前缀不动。对账不读消息/无关服务。 
-5. **预留对账：** worker 取 stale reserved（R-08，超过 `reconcile_horizon`）→ 批量调 Collaboration verify（网络、DB 事务外）→ 对结果用短事务应用（确认或释放，版本守卫）；Collaboration 故障/超时 → 不释放，下一轮重试。 
+2. **未绑定/无引用 ready：** worker 扫 ready 且 `updated_at < now()-unbound/released_grace` 且无任何引用（F-09）；锁定行、置 `deleting`；对象删除成功后删行。`updated_at` 在 ready 时设置；引用释放后 F-08 重置。未绑定与已释放是否同一个宽限由配置/lead 冻结（建议不同，见 §9）；若只一个值也可通过同一 `updated_at` 表达。
+3. **deleting 重试：** worker 取 `deleting` 批次；对每个 file 删除 thumbnail/original（及 staging 如果存在）；无论对象是否存在，删除幂等；全部完成后删除 DB 行；任何失败保持 deleting，下一次轮询重试；记录失败 code/指标。
+4. **对象对账：** worker 按 continuation token 分页列 `staging/`、`original/`、`thumbnail/` 前缀（只本 bucket、有限 page size），解析 key 得到 file_id；批量查 Files DB（F-13）；对象无 DB 行且 LastModified 超过宽限 → 删除；DB `ready` 但对象缺失 → **不伪造存在、不自动删 DB 元数据**，记录告警/对账报告；DB 状态 `deleting` → 交由删除流程；`uploading` 且对象老 → 交由上传 GC；未知前缀不动。对账不读消息/无关服务。
+5. **预留对账：** worker 取 stale reserved（R-08，超过 `reconcile_horizon`）→ 批量调 Collaboration verify（网络、DB 事务外）→ 对结果用短事务应用（确认或释放，版本守卫）；Collaboration 故障/超时 → 不释放，下一轮重试。
 6. **不清理：** 有引用（无论 confirmed 或 reserved）的文件永不因时间删除；`sticker_favorite` 引用不因房间解散释放；`ready` 文件不因长期未访问删除（不存 last_access）；不删不属于 Files bucket 的对象。
 
 **GC/清理查询计划与锁要求：**
 
-- 所有候选查询必须 keyset/按索引顺序 + LIMIT，禁止 OFFSET；`FOR UPDATE SKIP LOCKED` 只锁有限行；一批提交后再下一批；无对象调用在事务内。 
-- `F-09` 在 10 万 files + 大量 refs 下要避免无界全表扫描/大排序；需要 EXPLAIN 检查 `files_gc_idx` 使用、反连接方式、shared buffers、temp sort；若 `NOT EXISTS` 被计划成对大 `file_references` 的哈希反连接，评估改写为两段（先按 `files_gc_idx` keyset 取候选，再对每行索引探查存在性，批内有限）或其它不改语义的查询；不得通过加“unreferenced 标志/计数”等无证据字段掩盖（如确需，独立设计/迁移/事务不变量/对账，先证收益）。 
-- GC/清理的并发与对象/DB 顺序见 §2.3；GC 与 reserve 的竞态测试必须包含（G-01..）。 
-- 大房间 `scope.released` 批处理：单条事件可能触发很多引用删除；必须按 R-06/R-07 有界批量、每批短事务、可重入；不把大批 SQL 放在单次 DB 事务/长锁；ACK 策略（progress/NAK）需真实测试；若大房间耗时超过 JetStream 窗口，需引入 Files 自己的进度/任务状态（当前未建表，作为已知风险/未决）。 
-- 对象对账可能全量列举 bucket（10 万对象）；必须分页、限速，保留对账进度/上次完成时间指标；测试真实对象缺失/多余/无 DB 行的处理。 
-- 锁顺序/等待：GC 只锁文件行；预留锁多文件按 id 排序；scope 批量按 file_id 排序；禁止跨服务网络在事务内；死锁/长事务需在代表性并发下观察 `pg_locks`/锁等待。 
+- 所有候选查询必须 keyset/按索引顺序 + LIMIT，禁止 OFFSET；`FOR UPDATE SKIP LOCKED` 只锁有限行；一批提交后再下一批；无对象调用在事务内。
+- `F-09` 在 10 万 files + 大量 refs 下要避免无界全表扫描/大排序；需要 EXPLAIN 检查 `files_gc_idx` 使用、反连接方式、shared buffers、temp sort；若 `NOT EXISTS` 被计划成对大 `file_references` 的哈希反连接，评估改写为两段（先按 `files_gc_idx` keyset 取候选，再对每行索引探查存在性，批内有限）或其它不改语义的查询；不得通过加“unreferenced 标志/计数”等无证据字段掩盖（如确需，独立设计/迁移/事务不变量/对账，先证收益）。
+- GC/清理的并发与对象/DB 顺序见 §2.3；GC 与 reserve 的竞态测试必须包含（G-01..）。
+- 大房间 `scope.released` 批处理：单条事件可能触发很多引用删除；必须按 R-06/R-07 有界批量、每批短事务、可重入；不把大批 SQL 放在单次 DB 事务/长锁；ACK 策略（progress/NAK）需真实测试；若大房间耗时超过 JetStream 窗口，需引入 Files 自己的进度/任务状态（当前未建表，作为已知风险/未决）。
+- 对象对账可能全量列举 bucket（10 万对象）；必须分页、限速，保留对账进度/上次完成时间指标；测试真实对象缺失/多余/无 DB 行的处理。
+- 锁顺序/等待：GC 只锁文件行；预留锁多文件按 id 排序；scope 批量按 file_id 排序；禁止跨服务网络在事务内；死锁/长事务需在代表性并发下观察 `pg_locks`/锁等待。
 
 ### 6.4 代表性种子、EXPLAIN 与接口 P99 方案
 
 **种子：** [执行计划 §6.1](../../wechat-im-parity-plan.md) 与 [07 调研 §5.1](../research/07-schema-perf.md) 的最低规模：5 万用户、2 万房间、100 万消息、30 万成员关系、25 万好友关系、**10 万文件**。Files 在独立 `syncwave_files` 库/独立 perf bucket 建立，至少：
 - 10 万 `files`：`ready` 为主，含 `uploading`/`deleting`；不同 owner/purpose/大小/内容类型；有/无缩略图；有/无引用；`bound_at` 空/非空；边界尺寸/图片元数据；对象真实存在（至少测试/性能文件），状态与 bucket 一致；ready 文件里含对象缺失的负向样本（单独桶/前缀或标记）；
-- `file_references`：活跃 message/room_avatar/sticker_favorite，混合 confirmed/预留、旧 created_at、高版本重绑定、大房间单一 scope、高引用数文件（热门 sticker）、无引用文件；与消息/成员/收藏数据联动的场景由团队 seed 脚本生成，但 Files 不跨库 JOIN；数量至少覆盖实际查询分布。100 万消息/30 万成员等由总 seed 提供，不在 Files 库复制消息内容。 
-- 生成方式遵守 07 §5：专用 perf 环境、从迁移重建、脚本/commit/hash 记录、真实 Snowflake 布局（预留 Test/perf namespace/instance，避免与在线写冲突，不使用 1..N 小整数）、VACUUM/ANALYZE 记录、清理/重建与复验；不向 dev/生产数据灌入。对象创建必须真实经 MinIO/S3，或经由真实服务上传生成（测试文件可用小对象；byte 性能用 1KiB/1MiB/10MiB 单独档）。 
+- `file_references`：活跃 message/room_avatar/sticker_favorite，混合 confirmed/预留、旧 created_at、高版本重绑定、大房间单一 scope、高引用数文件（热门 sticker）、无引用文件；与消息/成员/收藏数据联动的场景由团队 seed 脚本生成，但 Files 不跨库 JOIN；数量至少覆盖实际查询分布。100 万消息/30 万成员等由总 seed 提供，不在 Files 库复制消息内容。
+- 生成方式遵守 07 §5：专用 perf 环境、从迁移重建、脚本/commit/hash 记录、真实 Snowflake 布局（预留 Test/perf namespace/instance，避免与在线写冲突，不使用 1..N 小整数）、VACUUM/ANALYZE 记录、清理/重建与复验；不向 dev/生产数据灌入。对象创建必须真实经 MinIO/S3，或经由真实服务上传生成（测试文件可用小对象；byte 性能用 1KiB/1MiB/10MiB 单独档）。
 - 100k 文件是性能门槛最低值，不是最终容量承诺；种子/查询/环境/revision 证据写入证据目录。
 
-**EXPLAIN：** 对清单每条 SQL 使用真实参数在代表性数据执行 `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`；读查询只读，写查询只在隔离 perf 库事务中并回滚或真实执行；保存原始 JSON，记录 top-level Planning/Execution、节点类型/索引/loops/buffers/sort。大表 >1 万行不得有无审批的全表扫描/无界排序/大 OFFSET；新增索引必须有 query 关联与证据。GC 写路径的并发锁等待由真实并发 API/worker 测试和 `pg_stat_activity`/`pg_locks` 观察。当前无任何 Files EXPLAIN 结果。 
+**EXPLAIN：** 对清单每条 SQL 使用真实参数在代表性数据执行 `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`；读查询只读，写查询只在隔离 perf 库事务中并回滚或真实执行；保存原始 JSON，记录 top-level Planning/Execution、节点类型/索引/loops/buffers/sort。大表 >1 万行不得有无审批的全表扫描/无界排序/大 OFFSET；新增索引必须有 query 关联与证据。GC 写路径的并发锁等待由真实并发 API/worker 测试和 `pg_stat_activity`/`pg_locks` 观察。当前无任何 Files EXPLAIN 结果。
 
-**JSON 接口 P99：** 目标沿用计划：所有新增 JSON HTTP/内部接口 P99 <100ms，热点（若 lead 将 Files 元数据/预留归为热点）≤50ms；1/5/10 并发档、每档每接口≥1000 有效样本、预热、真实依赖（Identity 真实 sessions verify；reserve 真实 service token/DB/MinIO 不涉及；读 grant 通过真实 Collaboration 签发）。从请求发出到完整响应结束计时（包含序列化、Identity 调用），原始样本 JSONL；失败分母完整；不自动重试掩盖失败。SQL P99 另按 query_id 采集，目标点查/索引 ≤5ms、复杂列表/同步页 ≤10ms。Files 读取路径的 grant 验证是本地纯计算，Identity 调用是主要跨服务成本；需要单独测量 metadata/content headers（不含字节）与完整字节流的区别。 
+**JSON 接口 P99：** 目标沿用计划：所有新增 JSON HTTP/内部接口 P99 <100ms，热点（若 lead 将 Files 元数据/预留归为热点）≤50ms；1/5/10 并发档、每档每接口≥1000 有效样本、预热、真实依赖（Identity 真实 sessions verify；reserve 真实 service token/DB/MinIO 不涉及；读 grant 通过真实 Collaboration 签发）。从请求发出到完整响应结束计时（包含序列化、Identity 调用），原始样本 JSONL；失败分母完整；不自动重试掩盖失败。SQL P99 另按 query_id 采集，目标点查/索引 ≤5ms、复杂列表/同步页 ≤10ms。Files 读取路径的 grant 验证是本地纯计算，Identity 调用是主要跨服务成本；需要单独测量 metadata/content headers（不含字节）与完整字节流的区别。
 
-**字节传输：** 上传/下载不套 JSON 门槛；按 1KiB/1MiB/10MiB 有效样本测量首字节（下载 TTFB、上传首响应/完成时间）、总耗时/有效吞吐、取消/重连/失败率、大小边界/上限拒绝、并发 1/5/10（若适用），记录 MinIO/网络/硬件/缓存状态与内存峰值。禁止把字节传输时间混进“文件元数据 P99”作为通过/不通过依据；也不以“文件大”为 JSON 不达标借口。字节测试必须校验内容一致（SHA-256/字节比较）和 Range 正确性；不能只测成功响应。 
-- Files worker/GC 性能：GC 批处理吞吐/延迟、锁等待、对象删除失败率、对账吞吐；不是 JSON P99，单独报告；若大房间 release/AI 批处理超过预算，先优化批处理/索引而不是降低安全断言。 
+**字节传输：** 上传/下载不套 JSON 门槛；按 1KiB/1MiB/10MiB 有效样本测量首字节（下载 TTFB、上传首响应/完成时间）、总耗时/有效吞吐、取消/重连/失败率、大小边界/上限拒绝、并发 1/5/10（若适用），记录 MinIO/网络/硬件/缓存状态与内存峰值。禁止把字节传输时间混进“文件元数据 P99”作为通过/不通过依据；也不以“文件大”为 JSON 不达标借口。字节测试必须校验内容一致（SHA-256/字节比较）和 Range 正确性；不能只测成功响应。
+- Files worker/GC 性能：GC 批处理吞吐/延迟、锁等待、对象删除失败率、对账吞吐；不是 JSON P99，单独报告；若大房间 release/AI 批处理超过预算，先优化批处理/索引而不是降低安全断言。
 
 ### 6.5 需要复验/风险
 
-- 热点：对热门 sticker（同一 file_id 多消息/收藏）并发引用确认/释放、发布事件与 GC 的争用；文件行锁/`file_references` 插入/删除的锁等待；`bound_at` 首次设置只一次写。 
-- GC 反连接计划、`files_gc_idx` 选择性（大表上传/未绑定比例）、`file_references` 热点行删除、scope 大批量删除。 
-- `file_references_reserved_idx` 对账查询在大量预留时；`created_at` 重置/版本覆盖后索引更新。 
-- Files 元数据接口与 Identity 内部调用在同一主机 1/5/10 并发下的延迟；数据库连接池 max 5（平台现有常量）是否成为瓶颈；如测量不达标，先优化查询/事务/连接配置方案（平台参数变更需验收与 lead 决策），不能靠缓存替身/自动重试掩盖。 
-- 对象存储故障/网络延迟下的健康检查与 503 快速失败；大文件上传时 5s 退出超时对在途请求的影响；重启后 GC/恢复是否清干净。 
-- 所有旧性能证据（S2–S5 的 20 样本等）不能作为 Files Wave 3/4 的门槛证据；需要新 harness。 
+- 热点：对热门 sticker（同一 file_id 多消息/收藏）并发引用确认/释放、发布事件与 GC 的争用；文件行锁/`file_references` 插入/删除的锁等待；`bound_at` 首次设置只一次写。
+- GC 反连接计划、`files_gc_idx` 选择性（大表上传/未绑定比例）、`file_references` 热点行删除、scope 大批量删除。
+- `file_references_reserved_idx` 对账查询在大量预留时；`created_at` 重置/版本覆盖后索引更新。
+- Files 元数据接口与 Identity 内部调用在同一主机 1/5/10 并发下的延迟；数据库连接池 max 5（平台现有常量）是否成为瓶颈；如测量不达标，先优化查询/事务/连接配置方案（平台参数变更需验收与 lead 决策），不能靠缓存替身/自动重试掩盖。
+- 对象存储故障/网络延迟下的健康检查与 503 快速失败；大文件上传时 5s 退出超时对在途请求的影响；重启后 GC/恢复是否清干净。
+- 所有旧性能证据（S2–S5 的 20 样本等）不能作为 Files Wave 3/4 的门槛证据；需要新 harness。
 
 ---
 
@@ -937,26 +937,26 @@ COMMIT;
 1. **迁移/schema/角色：** fresh DB 迁移、重复迁移；FK 数为 0；PK/CHECK/索引；Files runtime 不能 DDL/TEMP/跨库；migrator 权限最小；数据库 URL/角色 metadata 错误安全失败；`_sqlx_migrations` 计数；无修改历史 0001。
 2. **真实 MinIO + HTTP 字节流：** 1KiB/1MiB/10MiB 与 0/上限/上限+1；真实上传→下载 SHA-256 一致；Range/ETag/If-None-Match/If-Range 的 200/206/304/416；缩略图存在/尺寸/格式/安全头；真实取消、慢客户端、连接断开；MinIO 故障/错误凭据/网络阻断与恢复；重启后对象/DB 一致性；上传响应丢失后重试产生新 ID 的清理。
 3. **授权负向：** 无 token/伪造 token/会话撤销；owner 未绑定预览 vs 绑定后无 grant（含 owner 无永久豁免）；跨账号 file_id；伪造/过期/错误 user/file/session/aud 的 grant；等待/超过 30s 的旧 grant；新 grant 在消息撤回/成员移除/群解散/消息撤回/收藏取消后立即拒绝；伪造 purpose 的 grant；被移除、重入 join_seq、撤回、解散、删除好友、头像替换、收藏取消；向 Files 直传伪造 context/grant 在 JSON 中的绕过；所有拒绝不读 MinIO。
-4. **发送/引用契约（与真实 Collaboration/NATS/Outbox）：** 文件消息发送前 reserve 成功/失败/超时；image/file 仅 owner、sticker owner/当前收藏；每条文件类消息恰好一个 file_id；预留后 GC 不删；同 client_msg_id 重试返回原 ACK 不新建；同键不同 file_id 409；确认事件/撤回释放/版本乱序/重复/投递延迟；Outbox `schema_version=2`、新 event_type/subject、`aggregate_type=user` 收藏事件；Router 不消费文件 stream；消息撤回后新 grant 拒绝、对象按引用/收藏留存；收藏保存/取消/跨端 grant；房间头像后续同房作用域/事件；大房间 scope release 批处理；事件丢失/重启/对账接口恢复；绝不把完整消息内容发布给 Files。 
+4. **发送/引用契约（与真实 Collaboration/NATS/Outbox）：** 文件消息发送前 reserve 成功/失败/超时；image/file 仅 owner、sticker owner/当前收藏；每条文件类消息恰好一个 file_id；预留后 GC 不删；同 client_msg_id 重试返回原 ACK 不新建；同键不同 file_id 409；确认事件/撤回释放/版本乱序/重复/投递延迟；Outbox `schema_version=2`、新 event_type/subject、`aggregate_type=user` 收藏事件；Router 不消费文件 stream；消息撤回后新 grant 拒绝、对象按引用/收藏留存；收藏保存/取消/跨端 grant；房间头像后续同房作用域/事件；大房间 scope release 批处理；事件丢失/重启/对账接口恢复；绝不把完整消息内容发布给 Files。
 5. **GC/对账/故障：** 未绑定超时、释放后的宽限、上传中断、finalize 中断、删除中断/重启、对象缺失/多余、两个 worker/锁竞争、与 reserve 并发、预留未确认超过阈值后核验失败不误删、核验接口不可用/超时；真实 PG 行锁/可见证据；不删收藏引用/不因解散删收藏。
-6. **字节/元数据性能：** 1/5/10 并发档，每档每接口 ≥1000 有效样本；JSON P99、SQL P99、EXPLAIN 原始证据、字节传输首字节/吞吐/取消/失败；在 seed 重建后复验；不把单次/小数据/缓存命中当门槛。环境、硬件、版本、seed hash、原始 JSONL 保存。 
+6. **字节/元数据性能：** 1/5/10 并发档，每档每接口 ≥1000 有效样本；JSON P99、SQL P99、EXPLAIN 原始证据、字节传输首字节/吞吐/取消/失败；在 seed 重建后复验；不把单次/小数据/缓存命中当门槛。环境、硬件、版本、seed hash、原始 JSONL 保存。
 7. **Node/HTTP/Electron 边界：** Node 真实 Files HTTP 预算/取消/重试/错误；Electron 真实打包应用加载真实 Files 图片/文件，Main/Preload token 边界、CSP/sandbox/contextIsolation、无任意 URL IPC、下载保存确认、账号切换清理、文件不可用状态、恶意类型不自动打开；真实后端全链路（Identity/Collaboration/NATS/MinIO/Files）。
 8. **无 mock 声明：** 上述测试依赖真实 PG/MinIO/Identity/Collaboration/NATS/Electron；仅在受控测试边界做进程停止/错误配置/时间参数等故障注入，不用内存替身/固定成功/伪造 grant 作为验收证据；lazy mock 只允许纯函数分支（如 grant 解析单元测试），不能替代集成证据。缺依赖时失败并记录 blocked。
 
 ### 7.3 浏览器预览、CSP 与附件策略
 
-- Files 的策略是“安全位图可 inline、其他一律 attachment + nosniff + CSP + no-store”。**客户端不得展示任何来自不可信 URL/HTML 的内容**；renderer 不把文件名/注释/文件内容当 HTML 注入（无 `dangerouslySetInnerHTML`、旧 Vue 的 contenteditable 插入/外链 DiceBear 等不得迁移）。 
+- Files 的策略是“安全位图可 inline、其他一律 attachment + nosniff + CSP + no-store”。**客户端不得展示任何来自不可信 URL/HTML 的内容**；renderer 不把文件名/注释/文件内容当 HTML 注入（无 `dangerouslySetInnerHTML`、旧 Vue 的 contenteditable 插入/外链 DiceBear 等不得迁移）。
 - Renderer 当前 CSP `img-src 'self' data:`（`syncwave-web/electron/main.ts:534`）不允许直接加载 Files HTTP 图片；**不能**为图省事把 CSP 放宽到任意 localhost/Internet。必须由 Web/Electron owner 设计一条受控通道：
   - 选项 A：Main 用受控 IPC 获取（由 Main 调 Collaboration 取 grant、Files 取字节），向 renderer 提供有限显示数据（如可控 blob/受控数据）；CSP 仅按审核结果调整；
   - 选项 B：Main 注册受控自定义 protocol/scheme，仅按 file_id/允许列表映射，Main 完成鉴权并流式返回；CSP 仅允许该 scheme；
   - 两者都必须拒绝任意 URL/路径/方法，token/grant 不进 renderer，禁止把文件字节塞进消息/WS/普通业务 JSON。
-- 下载/打开：Main 使用系统保存/打开对话框并需用户确认；`Content-Disposition: attachment` + 不自动打开不可信类型；不在 renderer 导航到文件 URL；不把 `file://` 或任意外部 URL 交给 shell.openExternal。是否允许打开取决于产品/安全策略，本轮不做病毒扫描，需明确提示用户；渲染层不得自行推断“安全”。 
-- 请求校验：Main IPC 仅接受窄参数（file_id、上下文、用户手势/选择器结果），对 renderer 输入做 schema/长度/ID 校验；不提供任意 URL fetch 代理；跨账号切换清除授权状态/临时对象；Preload 暴露最小 API；`contextIsolation`、`sandbox`、`nodeIntegration:false`、`webSecurity`、navigation/app window/permission 设置不可降级（现有 S1 安全基线）。 
-- 字节不通过 JSON：除 metadata（无字节）接口外，文件/缩略图字节仅走 `content`/`thumbnail` 的二进制流；不提供 base64/JSON 包装下载；不把对象存储 URL 放进消息/WS。 
+- 下载/打开：Main 使用系统保存/打开对话框并需用户确认；`Content-Disposition: attachment` + 不自动打开不可信类型；不在 renderer 导航到文件 URL；不把 `file://` 或任意外部 URL 交给 shell.openExternal。是否允许打开取决于产品/安全策略，本轮不做病毒扫描，需明确提示用户；渲染层不得自行推断“安全”。
+- 请求校验：Main IPC 仅接受窄参数（file_id、上下文、用户手势/选择器结果），对 renderer 输入做 schema/长度/ID 校验；不提供任意 URL fetch 代理；跨账号切换清除授权状态/临时对象；Preload 暴露最小 API；`contextIsolation`、`sandbox`、`nodeIntegration:false`、`webSecurity`、navigation/app window/permission 设置不可降级（现有 S1 安全基线）。
+- 字节不通过 JSON：除 metadata（无字节）接口外，文件/缩略图字节仅走 `content`/`thumbnail` 的二进制流；不提供 base64/JSON 包装下载；不把对象存储 URL 放进消息/WS。
 
 ### 7.4 证据与不可声称项
 
-- 证据目录沿用计划 `docs/engineering/evidence/wechat-im-parity/<wave>/<attempt>/`；实现阶段必须绑定最终 revision/工作树指纹/依赖版本/环境/seed hash/命令退出码/原始数据。未执行的项目写 `blocked`/未验证，不能以本设计、构建成功或 mock 代替。最终独立验收由未参与实现的新 Agent 按验收标准执行；`passed` 不自动授权提交/推送/归档/生产部署。 
+- 证据目录沿用计划 `docs/engineering/evidence/wechat-im-parity/<wave>/<attempt>/`；实现阶段必须绑定最终 revision/工作树指纹/依赖版本/环境/seed hash/命令退出码/原始数据。未执行的项目写 `blocked`/未验证，不能以本设计、构建成功或 mock 代替。最终独立验收由未参与实现的新 Agent 按验收标准执行；`passed` 不自动授权提交/推送/归档/生产部署。
 - 当前**没有** Files 实现、真实 MinIO 链路、SQL EXPLAIN、P99、字节吞吐、Electron 文件测试或独立验收；本文不声称任何测试通过。旧 Identity/Collaboration/Realtime 证据不覆盖 Files。
 
 ---
@@ -968,10 +968,10 @@ COMMIT;
 3. **Identity 前置**：Files caller token/allowlist（仅 sessions verify）；配置/权限负向测试；不新增用户资料表。
 4. **Collaboration 前置（按 Wave/切片）**：发送路径预生成 message ID + Files reserve 调用 + 本地事务最小文件确认事件（`schema_version=2`、message aggregate）；消息 content_type/JSON（`text/plain|image|file|sticker`、单 file_id）+ 撤回捕获 file IDs + 幂等重试不调用 Files；读 grant 签发接口与 HMAC 密钥（不回调；TTL≤30s；message/收藏/头像 purpose）；独立 Files 引用事件发布（新增 event_type/subject、aggregate_type 加 `user`）与 Files 内部核验接口；收藏 `favorite_version`/`removed_at` 与 reserve/confirm/release、同步 v4；群头像 `avatar_file_id`/profile_version 后续接入；全部查询/索引/EXPLAIN、WS v3/sync v3 由 Collaboration/Realtime/Web 规划；**不得实现 Files 消费消息事件/授权回调**。
 5. **Files Wave 3 实现建议顺序**：(a) `0001_files_init.sql` + 角色/迁移/schema 测试；(b) config/健康/MinIO adapter + 上传承载/失败清理；(c) metadata/content/thumbnail + Range/ETag/安全头 + 认证/grant；(d) reserve + 引用存储 + 事件消费者 + 版本/幂等/对账；(e) GC/对象对账；(f) 真实测试/seed/EXPLAIN/P99/字节测量；每个切片都要有真实依赖验证，不以占位接口/假数据推进。
-6. **依赖的切片**：Files 服务自身可先以 message purpose + 消息引用交付图像/文件消息与发送前预留；`room_avatar` 必须等 G2/独立群头像 OpenSpec 增加字段与权限（不得提前存不可用 URL/字段）；`sticker_favorite`/收藏流程进入 Wave 4 的表情包切片，但 schema/代码是否预置 ref_type 枚举由 lead 按“无行为不预建”决定（若分阶段启用，增加 Files 新迁移修改 CHECK 并重新验证，不改 0001）。 
+6. **依赖的切片**：Files 服务自身可先以 message purpose + 消息引用交付图像/文件消息与发送前预留；`room_avatar` 必须等 G2/独立群头像 OpenSpec 增加字段与权限（不得提前存不可用 URL/字段）；`sticker_favorite`/收藏流程进入 Wave 4 的表情包切片，但 schema/代码是否预置 ref_type 枚举由 lead 按“无行为不预建”决定（若分阶段启用，增加 Files 新迁移修改 CHECK 并重新验证，不改 0001）。
 7. **客户端联调**：新 content_type 的 HTTP/WS protocol v3/同步 v3/待发/渲染解析一起改；Electron Main 受控上传/下载/grant 获取；CSP 安全方案先设计/审核。HTTP 能发送但实时丢帧、或能预览但无法撤权、或新 grant 未在撤权后立即拒绝均不算完成；实际文件可用性/授权负向与普通消息回归一起验收。
-8. **无 FK/现有引擎依赖**：Files 库从出生无 FK；项目无外键基线（`im-no-foreign-keys`，Identity/Collaboration 的 `0002_remove_foreign_keys.sql` 已实现并自测，独立复核待最终统一进行）已完成至 FK=0；Files 不依赖该改动，也不得重新引入任何 FK、跨库查询或共享表。Outbox/Inbox/DLQ/durable consumer 在 Files 上有真实职责的实现并测试（引用事件消费者），不建空框架。 
-9. **兼容/回滚**：Files 为新服务；消息新 content_type/协议版本需协作式滚动（旧客户端/服务如何 reset/拒绝由 lead 冻结）；不能只回滚 Files 二进制或只改 HTTP 而让 WS/sync 继续丢新类型。Files 数据无破坏性 downgrade；若回滚到无 Files 的服务版本，文件消息不可用/应被门禁阻止而不是静默降级为假数据。生产部署/备份/恢复/多实例/版本升级不在本轮；未来若做用户/账户硬删除，Files 需新的引用清理契约（当前无级联，不能依赖 FK）。 
+8. **无 FK/现有引擎依赖**：Files 库从出生无 FK；项目无外键基线（`im-no-foreign-keys`，Identity/Collaboration 的 `0002_remove_foreign_keys.sql` 已实现并自测，独立复核待最终统一进行）已完成至 FK=0；Files 不依赖该改动，也不得重新引入任何 FK、跨库查询或共享表。Outbox/Inbox/DLQ/durable consumer 在 Files 上有真实职责的实现并测试（引用事件消费者），不建空框架。
+9. **兼容/回滚**：Files 为新服务；消息新 content_type/协议版本需协作式滚动（旧客户端/服务如何 reset/拒绝由 lead 冻结）；不能只回滚 Files 二进制或只改 HTTP 而让 WS/sync 继续丢新类型。Files 数据无破坏性 downgrade；若回滚到无 Files 的服务版本，文件消息不可用/应被门禁阻止而不是静默降级为假数据。生产部署/备份/恢复/多实例/版本升级不在本轮；未来若做用户/账户硬删除，Files 需新的引用清理契约（当前无级联，不能依赖 FK）。
 10. **验收与证据**：实现后每个 Wave 按计划做真实 PostgreSQL/Redis/NATS/MinIO/Electron 测试、权限/故障/重启/GC/性能与独立验收；不接受用本设计或候选值代替证据。
 
 ---
@@ -1022,10 +1022,10 @@ lead 2026-12-16 已就原跨服务冲突逐项裁决（总记录 §0.4）。**§
 
 **裁决后必须同步的事项：**
 
-- **Collaboration owner**：修订其并行草案——删除 Files 读回调/保存引用授权路径（§7.3/§7.4、U10 改 grant）；改为预生成 message ID + reserve + 本地事务 + 确认/释放事件；favorites 表加 `favorite_version`/`removed_at` 并改 reserve/confirm/release；Outbox 事件类型/subject 映射、`aggregate_type` CHECK 加 `user`、schema_version 保持 2；解散 scope release；消息类型/单文件/WS v3/sync v3、v4；room avatar 后置按同房作用域/事件；不得再规划 Files 消费 `message.created`/`message.updated` 或授权回调。 
-- **platform/lead/Identity**：按 §0.2 清单实现独立 Files 服务/库/角色、Service/Files 健康检查（MinIO）、Identity Files caller、独立 Files 引用 stream/consumer/DLQ、outbox 发布 ACL、MinIO provisioning；端口/资源名由 lead 实查后冻结；Realtime Router 不订阅文件 stream。 
-- **lead**：最终冻结具体大小/像素/帧/缩略图数值、依赖选型与许可、资源名/端口/实例号和 §9 其他待冻结项；本 Files 草案不代替 OpenSpec/验收计划。 
-- **Files owner**：按 §0.4 与 §9.1.1 更新设计（本节即记录）；不实现代码/配置/OpenSpec，不修改 collaboration-design.md。 
+- **Collaboration owner**：修订其并行草案——删除 Files 读回调/保存引用授权路径（§7.3/§7.4、U10 改 grant）；改为预生成 message ID + reserve + 本地事务 + 确认/释放事件；favorites 表加 `favorite_version`/`removed_at` 并改 reserve/confirm/release；Outbox 事件类型/subject 映射、`aggregate_type` CHECK 加 `user`、schema_version 保持 2；解散 scope release；消息类型/单文件/WS v3/sync v3、v4；room avatar 后置按同房作用域/事件；不得再规划 Files 消费 `message.created`/`message.updated` 或授权回调。
+- **platform/lead/Identity**：按 §0.2 清单实现独立 Files 服务/库/角色、Service/Files 健康检查（MinIO）、Identity Files caller、独立 Files 引用 stream/consumer/DLQ、outbox 发布 ACL、MinIO provisioning；端口/资源名由 lead 实查后冻结；Realtime Router 不订阅文件 stream。
+- **lead**：最终冻结具体大小/像素/帧/缩略图数值、依赖选型与许可、资源名/端口/实例号和 §9 其他待冻结项；本 Files 草案不代替 OpenSpec/验收计划。
+- **Files owner**：按 §0.4 与 §9.1.1 更新设计（本节即记录）；不实现代码/配置/OpenSpec，不修改 collaboration-design.md。
 
 #### 9.1.2 历史冲突对照（原文，已被 9.1.1 取代）
 
@@ -1054,7 +1054,7 @@ lead 2026-12-16 已就原跨服务冲突逐项裁决（总记录 §0.4）。**§
 - 既有认证/服务模式：[Identity http.rs:72-168,596-613](../../../../syncwave-rust/services/identity/src/http.rs)、[Identity config tokens](../../../../syncwave-rust/services/identity/src/config.rs)、[Collaboration http.rs:80-181](../../../../syncwave-rust/services/collaboration/src/http.rs)、[Collaboration service.rs:1249-1369](../../../../syncwave-rust/services/collaboration/src/service.rs)、[Collaboration outbox.rs:201-213,374-383](../../../../syncwave-rust/services/collaboration/src/outbox.rs)、[Collaboration recall update](../../../../syncwave-rust/services/collaboration/src/service.rs).
 - 同步/实时约束：`events.collaboration.>` Router filter 与 poison 行为见 [nats_p1_setup.rs:42-90](../../../../syncwave-rust/crates/platform/examples/nats_p1_setup.rs)、[realtime router.rs:81-109,382-409](../../../../syncwave-rust/services/realtime/src/router.rs)、[nats.conf:5-18](../../../../syncwave-rust/deploy/compose/nats.conf)；Web 仅接受 `text/plain` 的解析见 [protocol.ts](../../../../syncwave-web/src/shared/realtime/protocol.ts)；P1 sync/WS 版本/旧证据见 README。
 - 现有 compose/PG 角色配置：[docker-compose.dev.yml](../../../../syncwave-rust/deploy/compose/docker-compose.dev.yml)、[postgres-init.sql](../../../../syncwave-rust/deploy/compose/postgres-init.sql)、[provision-p1-roles.sql](../../../../syncwave-rust/deploy/compose/provision-p1-roles.sql)、[development.env.example](../../../../syncwave-rust/deploy/config/development.env.example)。当前没有 MinIO compose；这一点已由研究 04/08 指出。
-- 调研 briefs：[04-files-media.md](../research/04-files-media.md)（§2.1/2.2 采用拒绝、§3 表证据、§4 上传模式、§5 下载授权、§6 清理、§7 缩略图/头像、§8 内容安全、§9 最小方案、§11 未决问题）；[05-stickers-emoji.md](../research/05-stickers-emoji.md)（§0.2 最小范围、§4.2/6.9 收藏/文件引用、§5 未决）；[07-schema-perf.md](../research/07-schema-perf.md)（§3 schema/FK/查询审计、§4 无 FK 迁移、§5 种子/EXPLAIN/P99/门禁、§6 风险）；[08-environment-notes.md](../research/08-environment-notes.md)（Electron 真实运行方式）。 
+- 调研 briefs：[04-files-media.md](../research/04-files-media.md)（§2.1/2.2 采用拒绝、§3 表证据、§4 上传模式、§5 下载授权、§6 清理、§7 缩略图/头像、§8 内容安全、§9 最小方案、§11 未决问题）；[05-stickers-emoji.md](../research/05-stickers-emoji.md)（§0.2 最小范围、§4.2/6.9 收藏/文件引用、§5 未决）；[07-schema-perf.md](../research/07-schema-perf.md)（§3 schema/FK/查询审计、§4 无 FK 迁移、§5 种子/EXPLAIN/P99/门禁、§6 风险）；[08-environment-notes.md](../research/08-environment-notes.md)（Electron 真实运行方式）。
 - 使用的代码 commit 与路径见 §2.4 首段及研究 brief；引用行号对应 research 记录的固定 commit，不把文档/README 当实现证据。
 
 ### 10.2 本文明确未产生的证据

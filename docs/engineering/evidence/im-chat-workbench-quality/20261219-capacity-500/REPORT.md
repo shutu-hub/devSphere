@@ -77,13 +77,13 @@ Push 原路径按用户集合和连接租约发起独立 Redis 查询。候选�
 
 ## 通知意图与在线投递的耦合
 
-当前工作树的 Push 已集成 OpenIM 离线意图。隔离 NATS 使用当前 `nats_p1_setup` 补齐通知流和 Consumer，Push 使用单独 Snowflake 实例 ID。同一 Release 对照让 Seq、Persist、Push 通过一次拉取请求串行处理至多 16 条，三个 Consumer 的 `max_ack_pending=1` 与显式确认保持不变。旧的全量持续压测在接入离线意图前完成。
+当前工作树的 Push 已集成 离线通知意图。隔离 NATS 使用当前 `nats_p1_setup` 补齐通知流和 Consumer，Push 使用单独 Snowflake 实例 ID。同一 Release 对照让 Seq、Persist、Push 通过一次拉取请求串行处理至多 16 条，三个 Consumer 的 `max_ack_pending=1` 与显式确认保持不变。旧的全量持续压测在接入离线意图前完成。
 
-默认选项下，500 个真实桌面端都在线，Push 仍为每条消息产生 499 个用户的其他支持平台离线候选。每个候选单独等待 PubAck，成功后才确认原始 `to_push`。B1/B5/B10 共接受、落库 3,000/3,000 条，完整送达分别只观测到 481/1,000、0/1,000、0/1,000。采样时通知流 239,045 条待消费，已用 134,217,542 / 134,217,728 字节；`to_push` 剩 2,506 条，消息 DLQ 15 条。通知处理尚在 `openim-im-parity` 9.x 实施。默认候选判 `failed`。[默认参数原始数据](batch-pull-bursts.json) · [运行日志](batch-pull-bursts.log) · [真实流快照](batch-pull-default-stream-snapshot.jsonl) · [Push 计数与失败](batch-pull-offline-push-log.jsonl) · [产物哈希](batch-pull-binaries.json)
+默认选项下，500 个真实桌面端都在线，Push 仍为每条消息产生 499 个用户的其他支持平台离线候选。每个候选单独等待 PubAck，成功后才确认原始 `to_push`。B1/B5/B10 共接受、落库 3,000/3,000 条，完整送达分别只观测到 481/1,000、0/1,000、0/1,000。采样时通知流 239,045 条待消费，已用 134,217,542 / 134,217,728 字节；`to_push` 剩 2,506 条，消息 DLQ 15 条。通知处理尚在 `im-core-capabilities` 9.x 实施。默认候选判 `failed`。[默认参数原始数据](batch-pull-bursts.json) · [运行日志](batch-pull-bursts.log) · [真实流快照](batch-pull-default-stream-snapshot.jsonl) · [Push 计数与失败](batch-pull-offline-push-log.jsonl) · [产物哈希](batch-pull-binaries.json)
 
 同一候选和发送量，以最终协议 `metadata.not_offline_push=true` 做对照。三档全部落库、完整送达，每档 500,000 次逐端真实接收。B1 接受／在线尾／落库 P99 为 12.10／16.79／51.33 ms，B5 为 24.71／1,588.37／806.83 ms，B10 为 32.37／2,782.37／2,064.70 ms。两轮命令都退出 1。此对照帮助定位通知积压的影响，B10 在线和落库仍需改善。[对照原始数据](batch-pull-online-only-bursts.json) · [运行日志](batch-pull-online-only-bursts.log)
 
-按 50 条文本/秒计算，以每条 499 个候选跑 600 秒会产生 14,970,000 条离线意图。即使供应商完全健康，当前在线推送分片也要同步承担这部分发布开销。下一次设计复核应把按消息的持久通知事实与在线分片分开，由 Notifications 分页扩展用户/设备和复验权限，目标仍按现有消息、用户和设备身份去重。候选方案是在消息落库事务内写最小通知 Outbox，由独立发布者服务通知流；在线 Push 保持当前成员、租约与节点投递。该方案会改变 OpenIM 9.x 的意图信封、发布端、故障与顺序合同，须在其 OpenSpec 中修订和重新验收。当前工作树继续采用冻结的原合同。
+按 50 条文本/秒计算，以每条 499 个候选跑 600 秒会产生 14,970,000 条离线意图。即使供应商完全健康，当前在线推送分片也要同步承担这部分发布开销。下一次设计复核应把按消息的持久通知事实与在线分片分开，由 Notifications 分页扩展用户/设备和复验权限，目标仍按现有消息、用户和设备身份去重。候选方案是在消息落库事务内写最小通知 Outbox，由独立发布者服务通知流；在线 Push 保持当前成员、租约与节点投递。该方案会改变 通知模块 的意图信封、发布端、故障与顺序合同，须在其 OpenSpec 中修订和重新验收。当前工作树继续采用冻结的原合同。
 
 ## 落库快路径与慢接收端复验
 
@@ -159,7 +159,7 @@ Push 在真实 Windows Release 产物中分开记录用户连接索引 pipeline 
 
 保留原队列和夹具，用新群复跑。三档分别完成 1,000/1,000 条持久和全量投递，实际逐端收件分母各为 500,000。B1、B5、B10 的在线尾 P99 为 12.53、1,730.22、2,392.58 ms，B10 落库观察 P99 为 1,713.29 ms，整轮因在线尾上限仍为退出 1。采样区间累计 3,133 次租约目标读取，涵盖本轮 3,000 条测量事件和 133 条通知故障路径。平均总读取 3.620 ms，其中查询用户连接索引的 pipeline 为 2.492 ms，租约值 MGET 为 0.803 ms。其余约 0.325 ms 包含准备、解析、目标校验与逻辑开销。后续性能改动优先针对已定位的索引读，并复验跨 Gateway、成员失权和默认通知链路。原计划容量门槛继续适用。[复跑结果](reconciliation-lease-query-rerun.json) · [采样前](reconciliation-lease-rerun-before.jsonl) · [采样后](reconciliation-lease-rerun-after.jsonl) · [Release 构建](reconciliation-push-metrics-build.log) · [Push 产物哈希](reconciliation-push-metrics-sha256.json)
 
-此轮结束时复核 OpenIM 任务 9.9。该任务使用现有生产 Push 流程，自测覆盖三条消息和进入数据库 `retry_wait` 的通知任务，真实通知意图流已被 worker 读空。报告确认消息及在线投递在供应商连接失败时仍成功。默认热群压测仍须覆盖真实通知意图流的吞吐与饱和时的在线投递。[OpenIM 9.9 的三条消息实测](../../openim-im-parity/phase9/20261219-notifications-decoupling/REPORT.md)
+此轮结束时复核 通知任务 9.9。该任务使用现有生产 Push 流程，自测覆盖三条消息和进入数据库 `retry_wait` 的通知任务，真实通知意图流已被 worker 读空。报告确认消息及在线投递在供应商连接失败时仍成功。默认热群压测仍须覆盖真实通知意图流的吞吐与饱和时的在线投递。[同频 9.9 的三条消息实测](../../im-core-capabilities/phase9/20261219-notifications-decoupling/REPORT.md)
 
 ## 用户连接索引的同房间容量对照
 

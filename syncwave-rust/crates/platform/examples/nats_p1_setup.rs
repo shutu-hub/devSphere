@@ -27,7 +27,7 @@ fn stream_config(name: &str, subjects: Vec<String>, max_bytes: i64) -> StreamCon
     }
 }
 
-/// OpenIM-style message streams. WorkQueue retention removes an entry only after
+/// message streams. WorkQueue retention removes an entry only after
 /// an explicit consumer ack, and DiscardPolicy::New rejects new publishes when
 /// the stream is full instead of silently evicting accepted work.
 fn message_stream_config(

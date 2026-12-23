@@ -48,7 +48,7 @@ P1 交付一个在隔离本地环境中可运行、可恢复、可验证的核�
 - 时间使用 `timestamptz`/UTC，API 使用带时区 ISO 8601；`room_seq`、`last_change_seq`、`control_seq`、`membership_epoch` 都是 `bigint`/单调整数，不能互相替代。
 - `client_msg_id` 是客户端提供的业务幂等键，P1 长度 1–64 的安全标识字符串；同一 `(room_id,sender_id,client_msg_id)` 不可产生第二条消息；不同内容指纹必须冲突。
 - 密码只存 Argon2id 编码结果；access/refresh token 只存高熵秘密的 SHA-256 哈希；不在日志、响应、SQL 错误或前端产物中输出秘密值。
-- 旧系统参考：`dev_sphere.sql` 的 `dev_sphere_message`、`dev_sphere_room`、`dev_sphere_room_friend`、`dev_sphere_user_room_relate`、`dev_sphere_room_group` 等提供消息/房间/成员/已读/私聊对概念；开源参考 Tinode 的 users/devices/topics/subscriptions/messages、OpenIM/WuKongIM 的房间 seq/幂等/同步思路提供对照。**不照搬**旧 MySQL 列名/分片表、旧的通知/动态/系统菜单/面试表、旧 `temp_id` 语义或每成员消息复制；P1 通过新约束、请求指纹、日志和 Outbox 重建正确性。
+- 旧系统参考：`dev_sphere.sql` 的 `dev_sphere_message`、`dev_sphere_room`、`dev_sphere_room_friend`、`dev_sphere_user_room_relate`、`dev_sphere_room_group` 等提供消息/房间/成员/已读/私聊对概念；开源参考 Tinode 的 users/devices/topics/subscriptions/messages、WuKongIM 的房间 seq/幂等/同步思路提供对照。**不照搬**旧 MySQL 列名/分片表、旧的通知/动态/系统菜单/面试表、旧 `temp_id` 语义或每成员消息复制；P1 通过新约束、请求指纹、日志和 Outbox 重建正确性。
 
 ## 4. P1 合同基线（供各阶段 change 冻结）
 

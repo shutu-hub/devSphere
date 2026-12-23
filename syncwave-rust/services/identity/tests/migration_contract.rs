@@ -5,7 +5,7 @@ use url::Url;
 
 const MIGRATION_0001: &str = include_str!("../migrations/0001_identity_init.sql");
 const MIGRATION_0002: &str = include_str!("../migrations/0002_remove_foreign_keys.sql");
-const MIGRATION_0003: &str = include_str!("../migrations/0003_openim_identity_settings.sql");
+const MIGRATION_0003: &str = include_str!("../migrations/0003_identity_settings.sql");
 
 #[derive(Debug, PartialEq, sqlx::FromRow)]
 struct LegacyUserRow {
@@ -115,7 +115,7 @@ async fn expect_fail(tx: &mut Transaction<'_, Postgres>, sql: &str) {
 }
 
 #[tokio::test]
-async fn identity_migrations_apply_repeat_and_create_openim_identity_schema() {
+async fn identity_migrations_are_repeatable_and_create_settings_schema() {
     let migrate_url = required("SYNCWAVE_TEST_IDENTITY_MIGRATE_POSTGRES_URL");
     let runtime_url = required("SYNCWAVE_TEST_IDENTITY_POSTGRES_URL");
     let admin_base = admin_base_url(&migrate_url);

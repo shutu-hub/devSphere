@@ -28,7 +28,6 @@
 | 项目 | 本地目录 | HEAD commit | 备注 |
 | --- | --- | --- | --- |
 | Mattermost | `research/repos/mattermost` | `ce27e4da8945d784d206881b4c2b8a0807f8ec8b` | 2026-12-15；PostgreSQL 迁移与 sqlstore |
-| OpenIM | `research/repos/open-im-server` | `a101d85ec16cc21bec60005169725adc1ae5649a` | 2026-11-10；MongoDB 存储 |
 | Synapse | `research/repos/element-synapse` | `6ac8a08d0d47d9a09cbcdbda2b1f9d78bf4b9619` | 2026-12-14 的较新 Synapse 树；本地 `research/repos/synapse` 为 2023 年旧快照，未用于最新结论 |
 | Zulip | `research/repos/zulip` | `03386f8f584a1008ac816459200108138d2b923c` | 2026-12-15；Django/PostgreSQL |
 | Rocket.Chat | `research/repos/Rocket.Chat` | `ba1d9c409e0cdbcf538b7cc58ccf973ea3b0bbf9` | 2026-12-15；MongoDB |
@@ -55,18 +54,6 @@
 | MM-5 | 冗余计数与版本/派生字段 | `post_store.go:326-343`；`server/channels/store/sqlstore/reaction_store.go:374-404`；`post_store.go:575,792` | `Channels.TotalMsgCount/TotalMsgCountRoot` 在消息事务提交**之后**另起语句更新（失败只 warning），所以计数可漂移；`Posts.HasReactions` 在反应事务内维护；回复数则按需子查询计算，不落库。说明“可接受最终一致的展示计数”与“事务不变量”必须区分。 |
 | MM-6 | 搜索/排序索引 | `000020_create_posts.up.sql:23-32`；`post_store.go:1596-1598` | 消息按 channel/deleteat/createat 建组合索引，全文使用独立的 GIN `to_tsvector` 索引；业务查询不会用 `LIKE` 冒充搜索。 |
 | MM-7 | 跨服务/文件引用 | `000020_create_posts.up.sql:7,18,34` | `UserId`/`ChannelId` 按值引用，无 FK；`fileids` 为字符串列；文件元数据在独立实体中。显示跨域引用可以按 ID 值组合，而不把元数据复制进消息。 |
-
-### 2.2 OpenIM（MongoDB；HEAD `a101d85e…`）
-
-| # | 主题 | 代码证据 | 观察 |
-| --- | --- | --- | --- |
-| OI-1 | 主键/分桶模型 | `pkg/common/storage/model/msg.go:24-37,112-133`；`pkg/common/storage/database/mgo/msg.go:24-35` | 消息不是一条一个大文档，而是每个会话每 100 条一个 `MsgDocModel`（`doc_id = conversationID + ":" + (seq-1)/100` 的整数桶），`msgs` 数组按 seq 下标访问；数据库只给 `doc_id` 建唯一索引。序列到文档/下标的映射由应用计算。 |
-| OI-2 | 会话置顶/免打扰与用户态 | `pkg/common/storage/model/conversation.go:21-39`；`pkg/common/storage/database/mgo/conversation.go:34-56` | 每用户每个会话一行：唯一 `(owner_user_id, conversation_id)`；`IsPinned`、`RecvMsgOpt`、`MaxSeq`、`MinSeq` 都在用户态会话行。说明“置顶/免打扰是用户-会话状态”，不是群本身属性。 |
-| OI-3 | 好友/备注/置顶自然键 | `pkg/common/storage/model/friend.go:22-33`；`pkg/common/storage/database/mgo/friend.go:38-59,61-85` | 好友关系按 owner 存；唯一 `(owner_user_id, friend_user_id)`，`Remark`、`IsPinned` 在关系行；按 `is_pinned DESC, _id ASC` 排序；版本日志按 owner 增量写。这为私有备注、置顶和 owner 级同步提供了直接对照（拉黑在独立集合，未在此处引用）。注意该模型会让对等关系存两份，需在同一逻辑操作中一致维护。 |
-| OI-4 | 唯一键缺口与读改写的并发风险 | `pkg/common/storage/database/mgo/seq_user.go:14-25,117-125` | `seq_user` 的 `(user_id, conversation_id)` 索引**不是唯一**，而读取已读 seq 后再 upsert；`SetUserReadSeq` 先读后写、没有原子 `$max`，存在并发回退/重复风险。我们的 `last_read_seq` 用条件 `GREATEST` 更新，并且必须让自然键有 DB 唯一约束；不能照搬缺失唯一索引的模式。 |
-| OI-5 | 版本日志/无多文档事务 | `pkg/common/storage/database/mgo/version_log.go:20-40,60-76` | 每个 owner 一条版本日志，唯一 `d_id`；写日志用“更新失败→插入→遇重复键重试”的乐观流程。在 HEAD 的 Go 源码搜索 `WithTransaction`/`StartSession`/`StartTransaction`/`BeginTransaction` 无命中，多集合操作不是数据库事务。可借鉴“版本化变更”，但不能借鉴我们核心消息事务的弱化。 |
-| OI-6 | 批量写入与唯一索引 | `pkg/common/storage/database/mgo/group_member.go:33-53`；`pkg/common/storage/database/mgo/msg.go:232-254` | 群成员用唯一 `(group_id,user_id)`；已读标记用 `BulkWrite`；消息写入按 doc 批量。说明服务层批量可减少 round trip，但集合级唯一索引仍是并发底线。 |
-| OI-7 | 外键/引用 | 无 SQL 迁移；`pkg/common/storage/model/msg.go:54-77` 等模型 | MongoDB 不含 FK；用户、会话等按 ID 字符串在业务层关联；跨集合完整性依靠写入路径和版本日志。 |
 
 ### 2.3 Synapse（Matrix；HEAD `6ac8a08d…`）
 
@@ -107,9 +94,7 @@
 ### 2.6 对照结论
 
 1. **外键**：大型 IM 的 PostgreSQL 侧并不统一依赖 FK；Mattermost 明文反对以避免锁/长验证，Synapse 只在部分较新表加并付出 NOT VALID/删除顺序代价，Zulip 用 FK 但需要专门处理迁移锁和 `FOR KEY SHARE` 竞争。结论：无 FK 的方向与成熟实现一致，但必须把 FK 提供的完整性替换成显式约束/测试；不能“删了就算”。
-2. **主键/自然键**：通用做法是稳定 ID 主键 + 业务自然键唯一约束（idempotency key、room_seq、recipient/user 对、active membership）。MongoDB 项目同样通过唯一索引实现；OpenIM `seq_user` 缺少唯一索引的案例说明自然键不唯一会直接破坏并发正确性。
 3. **部分唯一/条件索引**：对“活跃、未停用、未归档、待处理、某种状态”的事实使用部分唯一/部分索引；对只读展示状态（置顶排序、会话列表）使用稀疏/部分索引。新增索引必须对应真实查询；没有证据时不应添加或删除。
-4. **分页**：以 token/锚点的键集分页为主（Mattermost、Synapse、Zulip、OpenIM 按 seq）；Rocket.Chat 的 `skip/offset` 是反面样本。我们的 rooms、messages、members、control 序列、outbox 已经使用 keyset；新功能必须延续，禁止无界 OFFSET、无限 `IN`/OR。
 5. **冗余计数/版本字段**：合法前提是“同一事务的派生更新 + 明确的单调版本/水位 + 可对账”。Mattermost/Rocket.Chat 的展示计数可容错/最终一致；Zulip `subscriber_count` 仍有每日校正；Synapse 有流序水位和聚合。我们的 `last_seq`、`last_change_seq`、`acl_version`、`membership_epoch`、`message.version`、Outbox `claim_generation` 承担事务/路由不变量，**不可当普通冗余字段删除**；新增物化计数/统计要么证明查询收益，要么不做。
 6. **批量/锁/事务**：核心事实必须在本地事务中一起写；批量写入可降低 round trip（Zulip），但批大小、锁范围和失败处理要明确。FK 检查带来的 `FOR KEY SHARE` 锁和级联行为在删 FK 后消失；我们的 room 行锁仍是消息序列化的核心，不因删 FK 而降级。
 7. **时间/软删除**：时间戳列（Mattermost bigint ms、我们 timestamptz）和状态时间（如 `left_at`）比通用布尔软删除更能表达事实；归档/保留应与正常查询分离（Zulip ArchiveTransaction）。新表的保留/删除策略要单独设计，不能默认加通用软删除列。

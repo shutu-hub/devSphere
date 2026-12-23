@@ -2,7 +2,7 @@
 //!
 //! Realtime is a separate service and must not depend on Collaboration's
 //! crate. These types therefore mirror the frozen wire contract in
-//! `docs/engineering/openim-ws-v5-protocol-contract.md` and validate the same
+//! `docs/engineering/im-ws-v5-protocol-contract.md` and validate the same
 //! bounded fields before Push builds a frame or a Gateway forwards one.
 //! Collaboration remains the writer of message metadata; this copy is only a
 //! transport check.

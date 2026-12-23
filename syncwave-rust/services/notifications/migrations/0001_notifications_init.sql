@@ -1,4 +1,4 @@
--- Notifications service initial schema for openim-im-parity task 9.2.
+-- Initialize the Notifications schema.
 -- Forward-only, no foreign keys, no UUIDs, no triggers. IDs are Snowflake
 -- bigints. The service owns token bindings, offline intents, provider tasks,
 -- attempts and dead letters; it never copies message bodies or file URLs.

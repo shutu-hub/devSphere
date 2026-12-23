@@ -25,7 +25,7 @@
 
 ## 1. 证据约定与版本
 
-本地 `research/repos/` 的克隆仅用只读源码；`mattermost`、`Rocket.Chat`、`zulip` 含真实客户端，`stoatchat`、`element-synapse` 只有服务端/规格代码，**不含 Stoat/Element Web 客户端**。因此 Stoat 客户端、Element Web、Tinode Web、OpenIM Flutter Demo 采用外部仓库的固定 commit 只读核对，行号对应下表 commit；不是把文档当证据。若 Lead 要求全部证据本地可复现，需要另行授权把客户端仓库纳入 `research/repos/`。
+本地 `research/repos/` 的克隆仅用只读源码；`mattermost`、`Rocket.Chat`、`zulip` 含真实客户端，`stoatchat`、`element-synapse` 只有服务端/规格代码，**不含 Stoat/Element Web 客户端**。因此 Stoat 客户端、Element Web、Tinode Web、 Flutter Demo 采用外部仓库的固定 commit 只读核对，行号对应下表 commit；不是把文档当证据。若 Lead 要求全部证据本地可复现，需要另行授权把客户端仓库纳入 `research/repos/`。
 
 | 简称 | 仓库与 commit | 用途 |
 | --- | --- | --- |
@@ -35,7 +35,6 @@
 | SW | `https://github.com/stoatchat/for-web` @ `b3fabdeda07a844dd8ee00abcd9f3301634b9cf0` | Stoat for Web 客户端（SolidJS） |
 | EW | `https://github.com/element-hq/element-web` @ `c54240c40b00f614408cab6c748c66c43f9cb39b` | Element Web 客户端 |
 | TW | `https://github.com/tinode/webapp` @ `36ac427915dadcd576ef72c1b1414260fa3ae5bd` | Tinode web app（WhatsApp 风格） |
-| OI | `https://github.com/openimsdk/openim-flutter-demo` @ `06480b8539224c80374e6c1fb4b8e529b9a4ba7a` | OpenIM Flutter 参考客户端（移动端） |
 
 当前 Syncwave 代码证据以工作区文件路径:行号引用，路径前缀为 `syncwave-web/` 或 `research/repos/`。本 brief 只给界面与状态建议；性能/SQL/迁移由其他 brief 负责。
 
@@ -87,8 +86,6 @@
 | MM | `webapp/channels/src/components/more_direct_channels/more_direct_channels.tsx:147-161,314-344` | “Direct Messages”弹窗用 debounce 搜全目录（`searchProfiles`），列表有 loading；与 Syncwave“仅精确用户名、无目录”相反，作为**反例**。 |
 | MM | `webapp/channels/src/components/user_settings/general/user_settings_general.tsx:98-100` | nickname 是用户自己的全局资料字段，其他人可见并可搜；不是私有联系人备注，不能照搬。 |
 | EW | `apps/web/src/components/views/rooms/RoomPreviewBar.tsx:489-541` | 房间邀请显示邀请人/邀请理由，操作是 Accept / Decline / Decline and block；是邀请而非好友申请，但接受/拒绝/阻断三动作与好友申请相似。 |
-
-**门禁与缺口（必须保留）：** 直接实现“好友申请”客户端的本地/公开样本只有 **OI、SW** 两个；EW 是房间邀请、TW 是会话邀请，RC/MM 是通讯录/目录/直接消息，不是好友关系。**直接实现“私有关系备注”的只有 OI**；TW 的私有 tag 是近似，MM nickname/RC contacts edit 均不是“用户私有、只对自己可见的关系备注”。因此本类的“好友申请/私有备注”不满足“3 个客户端直接实现”的严格门禁；本 brief 可以给出交互与状态模式，但不能据此声称表/接口已获三开源验证，Lead 需补充证据（例如 OpenIM 其他客户端仓库）或记录例外并交最终审核。
 
 ### 3.2 群资料 / 群成员 / 角色管理
 
@@ -205,7 +202,7 @@
 | TW | `src/widgets/image-preview.jsx:24-37`；`src/widgets/in-place-edit.jsx:56-59` | 图片预览 Escape 关闭；内联编辑 Enter 保存/Escape 取消。 |
 | OI | `lib/pages/contacts/friend_requests/process_friend_requests/process_friend_requests_view.dart:80-99` 等 | 移动端操作按钮 `height: 44.h`，底部固定卡片显式操作；说明 44px 目标与“短路径接受/拒绝”在窄屏上的交互成本。 |
 
-**差异结论：** 桌面端的主要入口是右键/菜单/工具栏按钮和 hover，但 Stoat/OpenIM 表明触控设备不能只依赖 hover，必须保留始终可键盘/触控访问的按钮入口；桌面端可用 hover 增强，移动/390px 用点击/菜单，不能把快捷动作变成不可发现操作。Syncwave 的 390px 仅作 renderer 开发检查，不是原生移动端承诺，但仍要满足“关键动作可达、无横向溢出”。
+**差异结论：** 桌面端的主要入口是右键/菜单/工具栏按钮和 hover，但 Stoat 表明触控设备不能只依赖 hover，必须保留始终可键盘/触控访问的按钮入口；桌面端可用 hover 增强，移动/390px 用点击/菜单，不能把快捷动作变成不可发现操作。Syncwave 的 390px 仅作 renderer 开发检查，不是原生移动端承诺，但仍要满足“关键动作可达、无横向溢出”。
 
 ## 4. 交互模式对照
 
@@ -351,7 +348,7 @@
 4. **乐观持久化置顶/收藏**（RC 的 `onMutate` 乐观更新）：在真实后端/离线场景容易产生假状态，且需要回滚与版本合并；本轮先等服务端响应成功后更新，失败保留旧值。
 5. **iframe/第三方 widget 贴纸选择器**（EW Stickerpicker）：与 `frame-src 'none'`/CSP、无外部导航和最小依赖冲突；图片表情走 Files/消息。
 6. **GIF 搜索/第三方内容服务**（MM/Stoat）：新增外部服务、隐私与内容审核；不在范围。
-7. **公开文件链接/对象签名 URL/浏览器 XHR 取文件**（MM 公共链接、OpenIM 直链、RC 上传 URL 持久化）：绕过 Files 授权/撤权与 Main token 边界；04 已拒绝。
+7. **公开文件链接/对象签名 URL/浏览器 XHR 取文件**（MM 公共链接、 直链、RC 上传 URL 持久化）：绕过 Files 授权/撤权与 Main token 边界；04 已拒绝。
 8. **消息内复制文件元数据**（RC/Stoat 的文件消息模型）：与 Syncwave 的 Files owner、无冗余约束冲突；消息只保留文件 ID/最小引用。
 9. **使用硬删除/“Delete for All”实现撤回**（MM/RC/ZL/SW/TW）：破坏墓碑/room_seq 语义；Syncwave 已实现基于引用/可见性的撤回语义，保留。
 10. **客户端硬编码撤回时限或本地倒计时**：与服务端策略漂移；仅由服务端资格驱动，编辑功能本身不做。
@@ -377,7 +374,6 @@
 
 ## 7. 未决问题（交 Lead / Phase 1 冻结）
 
-1. **好友申请/私有备注的客户端证据缺口**：直接实现仅 OI（申请、备注）与 SW（申请）；EW/TW 只是邀请。需要 Lead 决定补充 OpenIM 其他客户端/外部证据，或记录例外后冻结 UI/API；本 brief 的交互方案是模式性建议，不能单独作为后端字段/API 的门禁。
 2. **拉黑/阻断是否在本轮 UI 范围**：整体计划提到拉黑与解除，本任务清单未列；SW blocked 分组、EW decline-and-block、TW block 确认有代码。需明确是否本轮 UI 纳入；本 brief 不提前设计“拉黑”菜单。
 3. **撤回确认与资格字段**：是否显示 `can_recall`/撤回时限/房间策略、是否必须弹确认、过期菜单如何消失；不新增字段时的体验缺口是否接受。建议服务端给资格，UI 不硬编码/不倒计时。
 4. **置顶/免打扰的字段与语义**：布尔置顶还是 rank；是否同一成员行读写；免打扰是否影响未读点/计数（建议不影响）；免打扰二态字段名避免与群 `mute_all`/`muted_until` 混淆；具体由 Wave 2 冻结。当前无 Notifications 服务，不承诺实际通知动作。

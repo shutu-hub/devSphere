@@ -25,7 +25,7 @@ AI 面试暂不纳入本次重构；后续 AI 助手、机器人和智能能力�
 
 ## 2. 对标原则
 
-调研 Mattermost、Rocket.Chat、Zulip、Matrix Synapse、OpenIM、Stoat、VoceChat、Tinode 等公开项目后，采用以下原则，而不是按某个产品的服务数量照抄：
+调研 Mattermost、Rocket.Chat、Zulip、Matrix Synapse、Stoat、VoceChat、Tinode 等公开项目后，采用以下原则，而不是按某个产品的服务数量照抄：
 
 - 业务事实必须由数据库或持久日志保存；实时连接只是加速路径。
 - 按业务能力拆服务，不按数据表或页面数量拆服务。

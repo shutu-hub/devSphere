@@ -14,7 +14,7 @@
 
 1. **联系人、群、置顶、消息/撤回、个人表情收藏全部继续归 Collaboration 所有**，不新增联系人/群/收藏服务；Identity 只提供身份、公开资料和用户存在性；Files 拥有文件元数据、对象与字节、文件引用/保存能力；Realtime 不拥有业务库。
 2. **联系人表拆为四张事实表**：`friend_requests`、`friendships`、`contact_remarks`、`user_blocks`。每次新申请生成新雪花 ID；未处理申请用无序对部分唯一约束；关系用规范无序对 `(user_low,user_high)`；备注按 owner 私有；拉黑是独立方向事实。黑名单本轮纳入（lead 已定）。
-3. **保留 G2 的"反向待处理申请自动接受"**为产品策略；这只在 Stoat 有直接代码先例，OpenIM/Openfire 语义不同，Lead 已要求不得写成三家共识（见 §1.2）。
+3. **保留 G2 的"反向待处理申请自动接受"**为产品策略；这只在 Stoat 有直接代码先例，Openfire 语义不同，Lead 已要求不得写成三家共识（见 §1.2）。
 4. **拉黑采用"原子解除好友 + 清理双方备注 + 终结 pending 申请"的策略**；解除拉黑不恢复好友/备注/pending，必须重新申请。被拉黑方不获得"谁拉黑了我"的查询；**lead 已裁决采用通用失败码，不向被拉黑方暴露拉黑状态（U1）**。拉黑不影响既有单聊历史读取、消息历史、共同群成员关系或群消息。
 5. **单聊好友门禁、群创建初始成员仅好友、群邀请仅邀请人的好友**保持为产品策略；好友与拉黑门禁都在事务内读取当前持久事实，不能依赖客户端联系人缓存（证据缺口见 §1.2）。
 6. **群不建新表**：`rooms` 追加 `status`、`announcement`、`profile_version`、`mute_all`；`room_members.role` 扩展 `admin`；每个房间最多一个 active owner 用部分唯一索引；群头像继续后置，不保存假 URL、不预留不可用字段。`join_seq`/`membership_epoch` 保持。群创建、邀请、角色、禁言、转让、退出、解散全部由服务层统一校验。
@@ -79,10 +79,10 @@
 
 以下不是三开源代码共识，必须在 OpenSpec/验收中作为产品策略和风险披露：
 
-1. **单聊新消息/新建单聊要求好友**：只有 Stoat 的明确代码；OpenIM 仅可配置 `friendVerify` 且默认 false；Mattermost/Rocket.Chat/Openfire/Tinode 不做此检查（research/01 §2.6、§0.2）。
-2. **群创建初始成员与群邀请仅限邀请人的好友**：只有 Stoat 有部分先例；OpenIM/Mattermost/Rocket.Chat/Synapse 不限好友（research/01 §2.6；research/02 §0、§2.3）。
-3. **反向待处理申请自动接受**：明确代码只有 Stoat；OpenIM 是两条 pending 并存、接受一侧时把反向也标 accepted；Openfire 用 `ask/recv` 状态（research/01 §2.2、§0.2）。
-4. **拉黑同时解除好友/清备注/终结 pending**：Stoat 覆盖关系状态是直接先例；OpenIM/Openfire/Rocket.Chat 等保留好友/成员事实或房间级 flag（research/01 §2.5、§4.4）。本项目选择较严格且门禁最简的策略，属产品规则。
+1. **单聊新消息/新建单聊要求好友**：只有 Stoat 的明确代码； 仅可配置 `friendVerify` 且默认 false；Mattermost/Rocket.Chat/Openfire/Tinode 不做此检查（research/01 §2.6、§0.2）。
+2. **群创建初始成员与群邀请仅限邀请人的好友**：只有 Stoat 有部分先例；Mattermost/Rocket.Chat/Synapse 不限好友（research/01 §2.6；research/02 §0、§2.3）。
+3. **反向待处理申请自动接受**：明确代码只有 Stoat； 是两条 pending 并存、接受一侧时把反向也标 accepted；Openfire 用 `ask/recv` 状态（research/01 §2.2、§0.2）。
+4. **拉黑同时解除好友/清备注/终结 pending**：Stoat 覆盖关系状态是直接先例；Openfire/Rocket.Chat 等保留好友/成员事实或房间级 flag（research/01 §2.5、§4.4）。本项目选择较严格且门禁最简的策略，属产品规则。
 5. **群主转让旧主降为 member、owner 数据库唯一、profile_version、preferences_version**：分别是本地产品/加固选择，不是统一开源行为（research/02 §0；research/03 §0.2、§4.1）。
 6. **个人表情收藏归 Collaboration**：这是 lead 的归属决策；外部证据证明收藏是用户级持久关系（Signal Desktop、Telegram Web、TDLib），但没有现成服务端表可照搬（research/05 §6.9）。依赖 Files 的保存/授权能力，见 §7、§10。
 
@@ -994,8 +994,8 @@ Router 关键约束：
 | 决策点 | 备选 | 优点/代价 | 结论 |
 | --- | --- | --- | --- |
 | 联系人读路径 | 无版本 HTTP 分页 + `/sync` 完整枚举 | HTTP 方便，但无联系人版本时乱序/旧页会覆盖已删除联系人；需要额外版本/客户端串行化 | lead 已裁决只走 sync（U3）；HTTP 读取为被否决备选。 |
-| 反向申请 | 两条 pending 保留（OpenIM 式）/返回冲突不自动接受 | 无需自动接受语义，但破坏"无序对最多一条 pending"的协议简化并导致双方等待；冲突方案用户体验差 | 保留自动接受，披露证据。 |
-| 拉黑 | 保留好友但显式禁用申请/单聊/邀请（OpenIM/Rocket.Chat 式） | 联系人列表/消息权限判断复杂、可能出现"好友发不了消息"隐式状态 | 采用原子解除好友+清理备注/pending；若 lead 选保留好友，需加显式 block 门禁并重做测试/UI。 |
+| 反向申请 | 两条 pending 保留（ 式）/返回冲突不自动接受 | 无需自动接受语义，但破坏"无序对最多一条 pending"的协议简化并导致双方等待；冲突方案用户体验差 | 保留自动接受，披露证据。 |
+| 拉黑 | 保留好友但显式禁用申请/单聊/邀请（Rocket.Chat 式） | 联系人列表/消息权限判断复杂、可能出现"好友发不了消息"隐式状态 | 采用原子解除好友+清理备注/pending；若 lead 选保留好友，需加显式 block 门禁并重做测试/UI。 |
 | 群成员事件 | 每成员 `room.member.changed`（G2 原文）或每个角色/禁言写 Outbox | 未来消费者能看到细粒度事件，但写放大明显且当前 Router 不消费 | 采用房间级仅成员集合变化；未来真实消费者另立。 |
 | 群禁言/资料/角色 | 写系统消息/room_events/WS 帧 | 即时/可见性好，但伪造消息/推进 seq/破坏语义且无本轮通知链路 | 只走 sync/详情/操作响应。 |
 | 置顶存储 | 独立 `conversation_preferences` 表；客户端本地；rooms JSON | 独立表可保留跨重入；但本轮按 active 成员生命周期，增加 join/清理/孤儿责任；本地违反跨端 | 采用 room_members 两列；如未来要离群保留或会话删除，另设计表/迁移。 |

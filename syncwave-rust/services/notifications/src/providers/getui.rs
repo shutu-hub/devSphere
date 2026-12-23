@@ -1,8 +1,7 @@
 //! GeTui REST API v2 adapter (task 9.7).
 //!
 //! GeTui uses a daily auth token signed with SHA-256 and a per-CID push.
-//! This implementation follows the OpenIM baseline fields while keeping each
-//! target device/session independent (audience is the bounded CID).
+//! Each request targets one device session using its bounded CID as the audience.
 
 use super::config::{GetuiSettings, IosPushSettings};
 use super::delivery::{

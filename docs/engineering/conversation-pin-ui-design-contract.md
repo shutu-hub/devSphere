@@ -1,6 +1,6 @@
 # 同频会话置顶 UI Design Freeze
 
-> 实现状态注记（2026-12-18）：本文是 `im-conversation-pin` 的历史设计冻结。其 `PUT /v1/rooms/{room_id}/pin` 已在 `openim-im-parity` 任务 7.4 删除；当前最终写入入口为 `PATCH /v1/conversations/{room_id}`（见 [会话契约](openim-conversations-contract.md)），Web API/Main 白名单已迁移，完整会话 UI 由任务 11.7 对账。以下冻结内容仅作历史设计与 UI 交互依据保留。
+> 实现状态注记（2026-12-18）：本文是 `im-conversation-pin` 的历史设计冻结。其 `PUT /v1/rooms/{room_id}/pin` 已在 `im-core-capabilities` 任务 7.4 删除；当前最终写入入口为 `PATCH /v1/conversations/{room_id}`（见 [会话契约](im-conversations-contract.md)），Web API/Main 白名单已迁移，完整会话 UI 由任务 11.7 对账。以下冻结内容仅作历史设计与 UI 交互依据保留。
 
 日期：2026-12-16；适用：`im-conversation-pin`；状态：**设计冻结**。依据：[会话置顶设计](../../openspec/changes/im-conversation-pin/design.md)、[规格](../../openspec/changes/im-conversation-pin/specs/conversation-pin/spec.md)、[会话状态调研](../refactor/wechat-im-parity/research/03-conversation-actions.md)、[Lead 裁决](../refactor/wechat-im-parity/phase-1-decisions.md)、[Chat Design Freeze](chat-ui-design-contract.md) 与 [Web 设计](../refactor/wechat-im-parity/design-drafts/web-design.md)。本文件只冻结会话置顶 UI；DND/通知/置顶消息等不属于本切片。
 

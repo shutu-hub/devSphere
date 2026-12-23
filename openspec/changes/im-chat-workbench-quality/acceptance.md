@@ -1,6 +1,6 @@
 # 聊天工作台真实验收计划
 
-2026-12-19 冻结。此切片使用 `openim-im-parity` 的最终协议和现有 [消息主链验收预算](../../../docs/engineering/openim-message-pipeline-acceptance-plan.md) 的 A/B/S、失败、观测与资源要求，旧消息路径仅用于定位差异。完整 OpenIM 产品能力另按总体验收计划签核。
+2026-12-19 冻结。此切片使用 `im-core-capabilities` 的最终协议和现有 [消息主链验收预算](../../../docs/engineering/im-message-pipeline-acceptance-plan.md) 的 A/B/S、失败、观测与资源要求，旧消息路径仅用于定位差异。完整 同频 产品能力另按总体验收计划签核。
 
 针对实测 256 KiB 流上限，候选配置将三条消息流的单条上限对齐到 512 KiB，消息 DLQ 为 768 KiB（保留 Seq/Persist 的 Base64 原件），NATS 服务 1 MiB、每流总字节配额与历史保留期沿用原配置。旧上限实测保留原报告；需要独立栈实证新的上限、最大真实合法消息通过以及 DLQ/背压预算。
 

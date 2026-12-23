@@ -11,12 +11,12 @@ const MIGRATION_0004: &str = include_str!("../migrations/0004_group_management.s
 const MIGRATION_0005: &str = include_str!("../migrations/0005_conversation_pin.sql");
 const MIGRATION_0006: &str = include_str!("../migrations/0006_room_avatar.sql");
 const MIGRATION_0007: &str = include_str!("../migrations/0007_sticker_favorites.sql");
-const MIGRATION_0008: &str = include_str!("../migrations/0008_openim_message_metadata.sql");
+const MIGRATION_0008: &str = include_str!("../migrations/0008_message_metadata.sql");
 const MIGRATION_0009: &str = include_str!("../migrations/0009_relationship_changes.sql");
-const MIGRATION_0010: &str = include_str!("../migrations/0010_openim_groups.sql");
-const MIGRATION_0011: &str = include_str!("../migrations/0011_openim_conversations.sql");
-const MIGRATION_0012: &str = include_str!("../migrations/0012_openim_message_search_worker.sql");
-const MIGRATION_0013: &str = include_str!("../migrations/0013_openim_message_search_grams.sql");
+const MIGRATION_0010: &str = include_str!("../migrations/0010_group_management.sql");
+const MIGRATION_0011: &str = include_str!("../migrations/0011_conversation_settings.sql");
+const MIGRATION_0012: &str = include_str!("../migrations/0012_message_search_worker.sql");
+const MIGRATION_0013: &str = include_str!("../migrations/0013_message_search_grams.sql");
 
 #[derive(Debug, PartialEq, sqlx::FromRow)]
 struct MessageMetadataRow {
@@ -1053,7 +1053,7 @@ async fn fresh_database_migrates_all_thirteen_migrations_with_runtime_and_migrat
              'rooms_introduction_len','rooms_ex_len','rooms_group_type', \
              'rooms_need_verification','rooms_look_member_info', \
              'rooms_apply_member_friend','rooms_announcement_metadata_pair', \
-             'rooms_announcement_updated_by_positive','rooms_direct_openim_fields')",
+             'rooms_announcement_updated_by_positive','rooms_direct_group_policy_defaults')",
     )
     .fetch_one(&migrator)
     .await

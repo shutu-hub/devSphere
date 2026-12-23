@@ -8,7 +8,11 @@
 
 > Stickers 扩展（2026-12-17）：`im-stickers` 在既有 Files 通道上增加 `FileContext.kind='sticker_favorite'`、收藏 API 窄转发（仅 `POST/DELETE /v1/stickers/favorites...`）、composer 表情入口、静态 Unicode emoji、我的表情、来源 sticker 添加与按账号 IndexedDB 最近使用；详见 [im-stickers UI Design Freeze](im-stickers-ui-design-contract.md)。CSP/Preload 边界不另行放宽，WS 保持 v3，sync/room codec 升 v4。
 
-> Identity 扩展（2026-12-18）：任务 4.1 冻结了设置对话框内的身份资料、全局消息通知、登录设备，以及联系人/群成员资料卡的在线状态展示；详见 [Identity 契约](openim-identity-contract.md) 与 [Identity 验收计划](openim-identity-acceptance-plan.md)。本文件中 D05“设置只显示当前版本/健康信息”等历史范围在该扩展内以 Identity 合同为准；不新增导航，不新增官方 shadcn 控件或 UI 框架，不改变 Electron 安全边界；在线状态是连接级瞬态，不进入正式持久缓存。
+> Identity 扩展（2026-12-18）：任务 4.1 冻结了设置对话框内的身份资料、全局消息通知、登录设备，以及联系人/群成员资料卡的在线状态展示；详见 [Identity 契约](im-identity-contract.md) 与 [Identity 验收计划](im-identity-acceptance-plan.md)。本文件中 D05“设置只显示当前版本/健康信息”等历史范围在该扩展内以 Identity 合同为准；不新增导航，不新增官方 shadcn 控件或 UI 框架，不改变 Electron 安全边界；在线状态是连接级瞬态，不进入正式持久缓存。
+
+> RTC 扩展的通话入口、许可与播放以 [RTC 产品设计](../../openspec/changes/rtc-calling/design.md) 为准。群会话从现有标题栏发起语音或视频，成员选择、参与状态和通话管理沿用已有的 shadcn Dialog、Button 与主题 token。实测范围遵循 [RTC 验收计划](rtc-acceptance-plan.md)。
+> 2026-12-22 通话界面冻结。导航右侧的通话区域将媒体画面和操作区分开；收起后，当前工作区上方保留通话状态、展开和离开入口。来电不抢焦点，设备、共享和成员操作沿用本合同的键盘、尺寸和主题规则。[通话界面冻结](../../openspec/changes/rtc-calling/design.md#windows-通话界面设计冻结2026-12-22)
+> 通话终态在消息时间线中显示为居中的只读系统行，显示通话类别、结果或接通时长，并沿用会话预览和消息锚点。系统行使用现有 `muted` 背景和 `foreground` 文字，无头像、额外操作或动效。
 
 日期：2026-12-15（S1）；S6 扩展：2026-12-16。适用：`p1-project-skeleton` S0/S1 以及后续真实 auth/chat 能力；S6 的 Surface、状态、交互、消息合并、待发和恢复以 [Chat Design Freeze](chat-ui-design-contract.md) 为冻结合同。产品方向：Electron Windows 桌面壳 + React 单 SPA；布局借鉴微信桌面版，但使用原创同频标识、轻盈现代的颜色/留白，不复制素材或宣称微信兼容。
 

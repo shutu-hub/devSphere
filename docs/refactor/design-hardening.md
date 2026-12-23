@@ -149,7 +149,7 @@ P1 简单索引、poll、主库与单消息表足够作为起点。分区、LIST
 
 ## 8. 证据锚点与未决项
 
-外部项目证据仍见 [IM 源码级复核报告](im_source_research.md)：WuKongIM visibility floor/单写者/fence、Synapse/Dendrite 多 stream token/room persister、Zulip 快照与事件重叠/过期重注册支持相关方向；Centrifugo 有界连接、Mattermost 队列/重放、Stoat 每连接 subscriber 反例支持资源边界；Rocket.Chat 合并守卫、Zulip IdempotencyRequest、OpenIM/Tinode 读/送达差异是设计参考。没有任何引用替本项目证明 PG Outbox + `/sync` + Core NATS 链路，也不是完整安全/合规审计。
+外部项目证据仍见 [IM 源码级复核报告](im_source_research.md)：WuKongIM visibility floor/单写者/fence、Synapse/Dendrite 多 stream token/room persister、Zulip 快照与事件重叠/过期重注册支持相关方向；Centrifugo 有界连接、Mattermost 队列/重放、Stoat 每连接 subscriber 反例支持资源边界；Rocket.Chat 合并守卫、Zulip IdempotencyRequest、Tinode 读/送达差异是设计参考。没有任何引用替本项目证明 PG Outbox + `/sync` + Core NATS 链路，也不是完整安全/合规审计。
 
 待冻结：原 hash/ACK 规范及保留，控制 H 的提交安全算法，分页/guard/epoch/floor 精确字段，短快照 baseline，after_change/reset 合同，独立校准间隔与最大陈旧窗口/预算，token/撤销窗口，连接队列/关闭策略，PG 总连接池与安全清理阈值。只冻结即将实施的操作和直接消费者，不要求所有后续 schema 一次冻结。
 

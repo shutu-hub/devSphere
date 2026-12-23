@@ -1,13 +1,9 @@
-//! Frozen OpenIM-compatible message option classification.
+//! Frozen message option classification.
 //!
-//! See `docs/engineering/openim-message-options-disposition-contract.md` for
-//! the source derivation and the full client/notification matrix.
+//! See `docs/engineering/im-message-options-disposition-contract.md` for
+//! the full client and notification matrix.
 //!
-//! The values below are *effective* OpenIM option values: for normal user
-//! messages the OpenIM SDK sends an empty options map, and OpenIM's
-//! `GetSwitchFromOptions`/`Options.Is` treats missing keys as `true`. Keeping
-//! that rule here prevents a normal message from accidentally losing history,
-//! persistence or delivery flags.
+//! Normal user messages enable every option by default.
 
 use serde::{Deserialize, Serialize};
 
@@ -45,8 +41,7 @@ pub struct MessageOptions {
 }
 
 impl MessageOptions {
-    /// OpenIM effective values for a normal user message: the SDK sends an
-    /// empty map and every getter treats a missing key as true.
+    /// Default options for a normal user message.
     pub const fn user_message_defaults() -> Self {
         Self {
             is_not_notification: true,
@@ -63,7 +58,7 @@ impl MessageOptions {
         }
     }
 
-    /// OpenIM `msgprocessor.NewOptions()` baseline used by notifications:
+    /// Default options for notifications:
     /// all options are false except sender sync.
     pub const fn notification_defaults() -> Self {
         Self {
@@ -128,8 +123,7 @@ impl MessageOptions {
         options
     }
 
-    /// Mirrors the four lists produced by OpenIM
-    /// `OnlineHistoryRedisConsumerHandler.categorizeMessageLists`.
+    /// Classifies the message by notification and history flags.
     pub const fn bucket(&self) -> MessageBucket {
         match (self.is_not_notification, self.is_history) {
             (true, true) => MessageBucket::HistoryMessage,
@@ -157,7 +151,7 @@ impl MessageOptions {
     }
 
     /// Until a future matrix explicitly separates the two flags, every allowed
-    /// OpenIM combination keeps `history` and `persistent` equal. Consumers
+    /// supported combination keeps `history` and `persistent` equal. Consumers
     /// must reject a value that silently breaks that invariant.
     pub const fn history_and_persistence_agree(&self) -> bool {
         self.is_history == self.is_persistent
@@ -210,7 +204,7 @@ pub struct NotificationPolicy {
     pub offline_push: bool,
 }
 
-/// The OpenIM queue category selected by the recomputed options.
+/// The queue category selected by the computed options.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageBucket {
@@ -330,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn user_defaults_keep_openim_effective_missing_map_values() {
+    fn user_defaults_enable_all_message_options() {
         let options = MessageOptions::user_message_defaults();
         assert!(options.is_history);
         assert!(options.is_persistent);

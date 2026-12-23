@@ -69,7 +69,7 @@
 
 ### 4.1 方法
 
-- 只读本地 `research/repos/` 克隆（OpenIM、Mattermost、Rocket.Chat、Matrix Synapse、Openfire、Stoat/Revolt、Zulip、Tinode 等）及必要官方规格；每个被引用的克隆记录 `git rev-parse HEAD` 与路径；如仓库缺失所需实现，可补克隆/外部代码证据，仍需至少 3 个项目。
+- 只读本地 `research/repos/` 克隆（、Mattermost、Rocket.Chat、Matrix Synapse、Openfire、Stoat/Revolt、Zulip、Tinode 等）及必要官方规格；每个被引用的克隆记录 `git rev-parse HEAD` 与路径；如仓库缺失所需实现，可补克隆/外部代码证据，仍需至少 3 个项目。
 - 对每个功能，固定输出：3 项目代码对照表 → 表/字段/索引/约束 → 服务流程/API/事件/并发一致性 → 客户端行为与边界 → 可借鉴/不可照搬原因 → 适配方案（含现有表复用/最小新增/替代方案）→ 未决问题。
 - 研究产物放 `docs/refactor/wechat-im-parity/research/`，一个功能一份 brief，另有一个总索引。所有 brief 必须包含代码路径/行号或可复现定位、项目 commit、关键 SQL/结构摘录和明确结论。
 - **不能只看文档**：涉及表结构时必须看实际迁移/DDL/模型定义；涉及行为时必须看服务处理、校验和测试。
@@ -77,14 +77,14 @@
 
 | 功能族 | 候选开源代码 |
 | --- | --- |
-| 好友申请/关系/备注/拉黑 | OpenIM、Stoat、Openfire/Tinode；Mattermost/Synapse 的关系与私聊语义作对照 |
-| 群资料/角色/成员/禁言/转让/解散 | OpenIM、Mattermost、Matrix Synapse、Rocket.Chat、Stoat |
-| 会话置顶/免打扰/未读 | OpenIM、Mattermost、Rocket.Chat、Matrix Synapse |
-| 撤回/消息删除策略 | OpenIM、Mattermost、Rocket.Chat、Matrix Synapse、WuKongIM |
-| 图片/文件/上传下载/授权 | Mattermost、Rocket.Chat、Matrix Synapse、OpenIM、Zulip |
+| 好友申请/关系/备注/拉黑 | 、Stoat、Openfire/Tinode；Mattermost/Synapse 的关系与私聊语义作对照 |
+| 群资料/角色/成员/禁言/转让/解散 | 、Mattermost、Matrix Synapse、Rocket.Chat、Stoat |
+| 会话置顶/免打扰/未读 | 、Mattermost、Rocket.Chat、Matrix Synapse |
+| 撤回/消息删除策略 | 、Mattermost、Rocket.Chat、Matrix Synapse、WuKongIM |
+| 图片/文件/上传下载/授权 | Mattermost、Rocket.Chat、Matrix Synapse、Zulip |
 | 表情/自定义表情/表情包/收藏 | Mattermost、Rocket.Chat、Stoat、Zulip、Matrix/Element |
 | Electron/React 交互与边界 | Mattermost webapp、Rocket.Chat、Stoat 客户端；以真实代码与可访问性行为为准 |
-| no-FK/索引/查询与性能 | Mattermost、OpenIM、Matrix Synapse、Rocket.Chat 的迁移与查询代码 |
+| no-FK/索引/查询与性能 | Mattermost、Matrix Synapse、Rocket.Chat 的迁移与查询代码 |
 
 ### 4.2 Phase 0 必须回答的问题
 

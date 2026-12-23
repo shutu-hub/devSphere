@@ -1,4 +1,4 @@
-//! Offline-intent worker (openim-im-parity task 9.5).
+//! Offline-intent worker.
 //!
 //! The worker claims Redis shard ownership, consumes the durable intent
 //! stream, persists intents/tasks before ACKing, and rechecks Identity,

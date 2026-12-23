@@ -6,15 +6,9 @@
 
 ## 0. 结论摘要与采用/拒绝
 
-- **持久模型可以完全复用现有房间事实表，不新增群表。** 继续使用 `rooms` 保存群名/公告/状态/全员禁言/资料版本，使用 `room_members` 保存当前和历史的 role、join_seq、muted_until、membership_epoch。OpenIM 把角色、禁言、加入时间直接放在成员记录；Mattermost 放在 `channelmembers`；Rocket.Chat 放在 `subscriptions.roles`；Synapse 放在 `m.room.power_levels` 状态事件；Stoat 放在 server/channel 文档与 member 记录。没有项目为固定三角色建独立角色事实表。
 - **Wave 1 建议只追加 `rooms.status`、`rooms.announcement`、`rooms.profile_version`、`rooms.mute_all`；`room_members` 只扩展 role CHECK 并增加“每个房间最多一个 active owner”的部分唯一索引。** 不新增群资料表、群角色表、群禁言表或群成员表；不向 `room_events` 写非消息事件；不新增外键。
-- **`join_seq` 已经是本项目比多数开源实现更严格的“加入前不可见”实现，必须保留。** Synapse、Dendrite、Zulip 有真实的加入前历史可见性实现；OpenIM、Mattermost、Rocket.Chat、Stoat 的成员加入没有等价的按加入点的消息可见性边界。新成员或重入成员取 `join_seq = rooms.last_seq`、`last_read_seq = join_seq`，不可复用旧 epoch 的未读/加入边界。
-- **`profile_version` 与 `acl_version` 分开是对的，但这是本地增强，不是开源共识。** 所查项目普遍没有资料乐观版本：Mattermost `UpdateChannel` 是无条件更新；Rocket.Chat `saveRoomSettings` 是读后逐字段写；OpenIM/Stoat 也没有 expected-version 检查；Synapse 用状态事件/DAG 状态解析而不是客户端版本的 CAS。项目需要自己的版本冲突测试。
-- **“每个 active 群有且仅有一个 owner”的数据库保证超过所有对照项目。** Rocket.Chat 用“最后一个 owner 不能移除”的应用层计数，存在并发 TOCTOU 风险；OpenIM 没有 owner 唯一约束；Stoat 的 owner 是单个字段，但退出群时会自动把 owner 转给第一个成员或删除群。Syncwave 应用“至多一个”的 partial unique index 加事务内顺序更新（先降旧 owner、再升新 owner），并补测试保证“至少一个”。
-- **群主转让语义不要照抄 OpenIM 源码。** OpenIM 把旧 owner 的角色改成新 owner 转让前的角色（可能仍是 admin），G2 设计选择旧 owner 一律降为 member；本调研建议维持 G2 的产品选择，但把它明确标为产品规则而非行业默认。OpenIM 还在转让事务外先清除目标禁言，若转让失败会产生部分副作用。
-- **邀请方式建议保持 G2 的“active 成员直接邀请自己的当前好友，无审批、无邀请链接/二维码”。** 对照中直接加入/添加存在于 OpenIM（非验证群）、Mattermost、Rocket.Chat、Stoat group；审批/邀请码/链接存在于 OpenIM 验证群、Rocket.Chat join code、Stoat invite code、Matrix invite/join rules。**“必须邀请人好友”只有 Stoat 有部分代码先例（且其 `is_friends_with` 把 `Friend` 和 `User` 都视为可邀请），OpenIM/Mattermost/Rocket.Chat/Matrix 都不按好友关系限制群邀请。** 这是本项目的产品策略，需在规格中明确，不能宣称照搬了成熟实现。
-- **发送禁言与会话免打扰必须分开。** 发送禁言由 `room_members.muted_until`（个人）和 `rooms.mute_all`（全员）在发送事务内判定；通知免打扰是每个用户对某个会话的偏好（Mattermost 的 notify_props、OpenIM 的 conversation.recv_msg_opt、Stoat 的 NotificationSetting、Zulip 的 subscription.is_muted），不应写入 `muted_until`，且不属于本群管理切片的 schema。
-- **头像只保存文件引用，不复制文件元数据，也不保存可变 URL。** 最可借鉴的是 Rocket.Chat 的“房间只存 avatarETag、字节与元数据在单独上传/文件集合”，以及 Synapse 的“房间状态事件只放 mxc URL、媒体元数据另存”；Stoat 把完整 `File` 嵌进 server/channel 文档属于应拒绝的反例；OpenIM 的裸 `face_url` 字符串虽不复制元数据，但没有引用校验/生命周期。
+- **`join_seq` 已经是本项目比多数开源实现更严格的“加入前不可见”实现，必须保留。** Synapse、Dendrite、Zulip 有真实的加入前历史可见性实现；新成员或重入成员取 `join_seq = rooms.last_seq`、`last_read_seq = join_seq`，不可复用旧 epoch 的未读/加入边界。
+- **“每个 active 群有且仅有一个 owner”的数据库保证超过所有对照项目。** Rocket.Chat 用“最后一个 owner 不能移除”的应用层计数，存在并发 TOCTOU 风险；Stoat 的 owner 是单个字段，但退出群时会自动把 owner 转给第一个成员或删除群。Syncwave 应用“至多一个”的 partial unique index 加事务内顺序更新（先降旧 owner、再升新 owner），并补测试保证“至少一个”。
 - **群头像不在 G2 设计的当前范围内；它与用户执行计划中“群头像”目标冲突。** 建议 Wave 3 在 Files 服务真实可用时再追加 `rooms.avatar_file_id bigint NULL`（无 FK、无元数据），并以独立迁移和 Files 访问控制完成；Wave 1 不伪造群头像 API/URL。字段的最终时点由 lead 在 Phase 1 的 holistic schema 冻结时决定。
 - **同步/事件只扩展现有链路。** 成员增删继续写 `user_control_events(room.added/room.removed)` 和 `room.member.changed` Outbox；群资料、公告、角色、禁言、全员禁言、解散通过现有 `/sync` 房间目录/详情及 `acl_version`/`profile_version` 收敛，不新增第二步同步，不新增 WS 帧，不新增 Outbox 类型。解散必须至少写入一条能令 Router 重新读取权威成员快照的 `room.member.changed`（现有 Router 只看 `room_id` 与 `acl_version`）。G2 文案要求的逐成员 `room.member.changed` 会产生最多 500 条同义事件，建议重新评估，详见第 5、6 节。
 - **证据缺口明确。** (1) “仅好友可邀请”没有 3 个代码先例（仅 Stoat 部分支持）；(2) “数据库级唯一 owner”没有开源先例，是本项目加固；(3) 加入前隐藏历史只有 Synapse、Dendrite、Zulip 的代码证据；(4) Mattermost 没有频道头像、没有单用户发送禁言、没有频道 owner；(5) Synapse/Matrix 没有群主转让/群解散语义，只有 power levels 与管理员房间 shutdown。以上均不得用名称相近的功能硬凑。
@@ -41,7 +35,6 @@
 
 | 简称 | 仓库 | 分支 | HEAD commit | commit 日期 | 本地路径 |
 | --- | --- | --- | --- | --- | --- |
-| OpenIM | https://github.com/openimsdk/open-im-server.git | main | `a101d85ec16cc21bec60005169725adc1ae5649a` | 2026-11-10 | `research/repos/open-im-server` |
 | Mattermost | https://github.com/mattermost/mattermost.git | master | `ce27e4da8945d784d206881b4c2b8a0807f8ec8b` | 2026-12-15 | `research/repos/mattermost` |
 | Element-Synapse | https://github.com/element-hq/synapse.git | develop | `6ac8a08d0d47d9a09cbcdbda2b1f9d78bf4b9619` | 2026-12-14 | `research/repos/element-synapse` |
 | Synapse（旧克隆） | https://github.com/matrix-org/synapse.git | develop | `be65a8ec0195955c15fdb179c9158b187638e39a` | 2023-12-13 | `research/repos/synapse` |
@@ -63,9 +56,6 @@
 
 | 项目 | 文件:行号 | 观察 |
 | --- | --- | --- |
-| OpenIM `a101d85` | `pkg/common/storage/model/group.go:21-36` | 群文档直接持有 `group_name`、`notification`（公告）、`face_url`（头像 URL）、`status`、`need_verification` 等；没有资料版本字段。 |
-| OpenIM `a101d85` | `internal/rpc/group/group.go:1147-1204` | `SetGroupInfoEx` 只允许 owner/admin（或系统管理员）修改，`Notification/Name/FaceURL` 等直接写群文档；没有 expected version。 |
-| OpenIM `a101d85` | `internal/rpc/group/group.go:1054-1099` | 旧 `SetGroupInfo` 同样是 owner/admin 校验后 `UpdateGroup`；资料变化后通过通知发送，群字段更新没有乐观并发检查。 |
 | Mattermost `ce27e4da` | `server/channels/db/migrations/postgres/000049_create_channels.up.sql:1-17`；`server/public/model/channel.go:81-128` | `channels` 直接持有 `displayname/name/header/purpose` 和 `deleteat/updateat`；没有频道头像字段（`BannerInfo` 是文本/颜色，不是图像文件）。 |
 | Mattermost `ce27e4da` | `server/channels/api4/channel.go:362-440` | 修改公开/私有频道属性需要 `manage_*_channel_properties`；后续把请求字段合并进当前频道并调用 `UpdateChannel`，没有客户端版本参数。 |
 | Mattermost `ce27e4da` | `server/channels/store/sqlstore/channel_store.go:833-908` | `Update` 只做事务性整行更新并刷新 `UpdateAt`；WHERE 仅为 Id，没有 compare-and-swap。 |
@@ -77,16 +67,12 @@
 | Stoat `a44d87c` | `crates/core/database/src/models/servers/model.rs:17-69`；`crates/core/database/src/models/channels/model.rs:45-75` | server/group 文档直接持有 `name/description/icon`；owner 是单字段；没有资料版本。 |
 | Stoat `a44d87c` | `crates/delta/src/routes/servers/server_edit.rs:54-68,155-189`；`crates/delta/src/routes/channels/channel_edit.rs:36-40,144-147` | 资料字段要求 `ManageServer`/`ManageChannel` 或 owner；先读后 `update`，没有版本冲突检测。 |
 
-**对照结论：** 群名/公告放 `rooms`、头像只放引用是各家共同方向；版本字段是 Syncwave 自己的并发加固，不能用“3 个项目也这么做”来论证，但可以用 Mattermost/Rocket.Chat/OpenIM 的实际缺陷说明为什么需要本地 expected-version。
+**对照结论：** 群名/公告放 `rooms`、头像只放引用是各家共同方向；版本字段是 Syncwave 自己的并发加固，不能用“3 个项目也这么做”来论证，但可以用 Mattermost/Rocket.Chat/实际缺陷说明为什么需要本地 expected-version。
 
 ### 3.2 角色与管理员权限边界
 
 | 项目 | 文件:行号 | 观察 |
 | --- | --- | --- |
-| OpenIM `a101d85` | `internal/rpc/group/group.go:556-624` | owner 可移除任意非 owner；admin 只能移除普通成员，不能移除 owner 或其他 admin；普通成员不能移除（系统 admin 例外）。 |
-| OpenIM `a101d85` | `internal/rpc/group/group.go:1503-1535` | 禁言规则：owner 不可被禁言；admin 只能由 owner 禁言；普通成员可由 owner/admin 禁言。全员禁言由 `MuteGroup` 使用 `CheckGroupAdmin`，owner 和 admin 都可调用（`:1577-1596`）。 |
-| OpenIM `a101d85` | `internal/rpc/group/group.go:1261-1322` | 只有 owner 能转让；目标禁言在转让事务前被单独清除（`:1305-1311`）。 |
-| OpenIM `a101d85` | `internal/rpc/group/group.go:1599-1716` | 角色任免不能设置 owner（`:1612-1613`）；admin 不能改 owner/其他 admin，普通成员不能改他人；owner 不能改自己的角色；系统管理员可以绕过（`:1599-1608`）。 |
 | Mattermost `ce27e4da` | `server/public/model/role.go:965-1025` | 内置 `channel_user` 与 `channel_admin` 角色权限由字符串权限集合组成；`channel_admin` 有 `manage_channel_roles`，但没有单一 owner 角色，权限可按 scheme 调整。 |
 | Mattermost `ce27e4da` | `server/channels/app/channel.go:1564-1670`；`server/channels/api4/channel.go:423-425` | 修改成员角色需要 `manage_channel_roles`；角色集合以 scheme role 字段落库。 |
 | Mattermost `ce27e4da` | `server/public/model/channel.go:81-128` | 频道只有 `creator_id`，没有 owner 字段；创建者不天然拥有管理权，管理来自权限。 |
@@ -98,15 +84,12 @@
 | Stoat `a44d87c` | `crates/delta/src/routes/servers/member_edit.rs:167-198`；`crates/delta/src/routes/servers/member_remove.rs:31-53` | 角色和踢人都按“成员排名/角色排名必须更低”拒绝；owner 不能被踢（`member_id.id == server.owner`）。 |
 | Stoat `a44d87c` | `crates/delta/src/routes/servers/server_edit.rs:65-80` | owner 变更要求当前 owner（或 privileged）并使用 MFA/validated ticket；角色不是固定 owner/admin/member 三角色，而是任意 rank 的角色集合。 |
 
-**对照结论：** 所有成熟实现都把最终权限边界放在服务端；固定三角色是 Syncwave 的范围简化。多数实现（OpenIM、Rocket.Chat、Stoat、Mattermost 的 scheme、Synapse 的 server admin）存在“平台管理员/服务器管理员绕过房间权限”的路径；Syncwave 目前没有 G2 范围内的全局管理员契约，**不能在没有正式权限模型的情况下照搬这种绕过**，应由后续治理规格明确规定。
+**对照结论：** 所有成熟实现都把最终权限边界放在服务端；固定三角色是 Syncwave 的范围简化。多数实现（、Rocket.Chat、Stoat、Mattermost 的 scheme、Synapse 的 server admin）存在“平台管理员/服务器管理员绕过房间权限”的路径；Syncwave 目前没有 G2 范围内的全局管理员契约，**不能在没有正式权限模型的情况下照搬这种绕过**，应由后续治理规格明确规定。
 
 ### 3.3 邀请方式与邀请权限
 
 | 项目 | 文件:行号 | 观察 |
 | --- | --- | --- |
-| OpenIM `a101d85` | `internal/rpc/group/group.go:364-438` | 任何群成员（或系统管理员）可通过 `InviteUserToGroup` 邀请；若非 owner/admin 且群设为 `AllNeedVerification`，则创建 `GroupRequest` 等待审批；否则直接写成员。 |
-| OpenIM `a101d85` | `internal/rpc/group/group.go:441-478` | 直接加入时立即批量写成员，随后才 `setMemberJoinSeq`；本实现不对被邀请人做好友关系校验。 |
-| OpenIM `a101d85` | `internal/rpc/group/group.go:931-1006` | 可申请加入：`NeedVerification == Directly` 时直接写成员，否则写 `GroupRequest`；同样没有好友门禁。 |
 | Mattermost `ce27e4da` | `server/channels/api4/channel.go:2727-2856` | 添加成员：公开频道加自己需要 `join_public_channels`/读权限，添加他人需要 `manage_public_channel_members`；私有频道需要 `manage_private_channel_members`；不是好友关系。 |
 | Mattermost `ce27e4da` | `server/public/model/role.go:965-998` | 默认 `channel_user` 权限集里包含 `manage_public_channel_members` 与 `manage_private_channel_members`，说明邀请是权限位而非固定 owner 特权。 |
 | Mattermost `ce27e4da` | `server/channels/app/channel.go:2211-2268` | `AddChannelMember` 对已存在成员先返回已有成员（重复添加幂等），再写成员并产生 join 系统消息。 |
@@ -119,7 +102,7 @@
 | Stoat `a44d87c` | `crates/delta/src/routes/channels/group_create.rs:30-37` | 创建 group 时逐个检查目标与创建者的关系，仅接受 `Friend` 或 `User`；这是与 G2“初始成员必须都是创建者好友”最接近的代码，但同样不等同于严格好友。 |
 | Stoat `a44d87c` | `crates/delta/src/routes/channels/invite_create.rs:45-62`；`crates/delta/src/routes/invites/invite_join.rs:23-36` | 另一种邀请是带 max_uses/expires 的邀请码，join 时消耗一次；这是邀请链接模式，不属于本切片。 |
 
-**对照结论：** “群主/管理员邀请”“有权限的成员邀请”“任意成员邀请”“邀请码/审批”在各家有不同组合。Syncwave 选择“任何 active 成员可直接邀请自己的好友”，是 OpenIM 风格（普通成员可邀请）加 Stoat 式好友校验的产品组合；需要验收测试和明确文案，不能称为某个项目的默认行为。
+**对照结论：** “群主/管理员邀请”“有权限的成员邀请”“任意成员邀请”“邀请码/审批”在各家有不同组合。Syncwave 选择“任何 active 成员可直接邀请自己的好友”，是风格（普通成员可邀请）加 Stoat 式好友校验的产品组合；需要验收测试和明确文案，不能称为某个项目的默认行为。
 
 ### 3.4 加入前可见性与 `join_seq`
 
@@ -132,21 +115,17 @@
 | Zulip `03386f8f` | `zerver/lib/message.py:598-648` | `history_public_to_subscribers=false` 时，读取消息必须同时“有该消息的 UserMessage 行（加入前没有）”且“当前仍订阅”；不是 join_seq 截断，而是发送时为订阅者生成可见记录。 |
 | Zulip `03386f8f` | `zerver/lib/streams.py:1209-1243`；`zerver/lib/stream_subscription.py:232-254` | `can_access_stream_history` 按 web-public、realm-public、protected 分类；protected 历史只有订阅者可访问，`UserMessage` 历史查询另行限制。 |
 | Zulip `03386f8f` | `zerver/tests/test_subs.py:1330-1369` | 测试在 private、protected history 房间中，新订阅者看不到加入前上传的附件/消息。 |
-| OpenIM `a101d85` | `internal/rpc/group/group.go:1049-1052`；`internal/rpc/conversation/conversation.go:466-478` | 新成员加入时把会话 `max_seq` 置 0，移除时置为当前最大 seq；未见按加入时间过滤消息的成员可见性字段。与 Synapse/Zulip 的加入前隐藏不同。 |
 | Mattermost `ce27e4da` | `server/channels/app/channel.go:2137`；`server/channels/store/sqlstore/channel_member_history_store.go:42-80` | 加入/离开只写 `channelmemberhistory` 审计表；频道消息访问没有按 join time 的可见性过滤（该表用于合规/统计）。 |
 | Rocket.Chat `ba1d9c40` | `apps/meteor/server/lib/rooms/addUserToRoom.ts:102-127`；`packages/core-typings/src/ISubscription.ts:11-85` | 加入时新建 subscription，带 `ts` 和通知偏好；subscription 没有 history-cutoff/join_seq 字段，读取路径以当前房间访问权限为准。 |
 | Stoat `a44d87c` | `crates/core/database/src/models/channels/model.rs:339-390`；`crates/core/database/src/models/server_members/model.rs:20-54` | group 通过 recipients 加入，server member 记录 `joined_at`，但消息可见性没有加入时间/历史裁剪字段。 |
 | 现有 Syncwave | `syncwave-rust/services/collaboration/src/service.rs:1404-1438,1602-1604`；`migrations/0001_collaboration_init.sql:39-49` | 现有读取已强制 `room_seq > join_seq`；新成员加入取当前 `last_seq`，重入取新的 epoch 与加入边界。不要为群管理另造可见性机制。 |
 
-**对照结论：** 本项目已有 `join_seq` 是更强的持久化边界；Synapse/Dendrite/Zulip 是仅有的 3 个明确实现“加入前历史不可见”的代码来源，其中两个是 Matrix 实现。不要把它换成按时间戳/按成员状态事件查询的模型（会破坏现有无历史行扫描和稳定同步），也不要照 OpenIM/Mattermost/Rocket.Chat/Stoat 的“全历史可见”。
+**对照结论：** 本项目已有 `join_seq` 是更强的持久化边界；Synapse/Dendrite/Zulip 是仅有的 3 个明确实现“加入前历史不可见”的代码来源，其中两个是 Matrix 实现。不要把它换成按时间戳/按成员状态事件查询的模型（会破坏现有无历史行扫描和稳定同步），也不要照 Mattermost/Rocket.Chat/Stoat 的“全历史可见”。
 
 ### 3.5 退出、移除、重新加入与历史成员记录
 
 | 项目 | 文件:行号 | 观察 |
 | --- | --- | --- |
-| OpenIM `a101d85` | `internal/rpc/group/group.go:1009-1038` | owner 不能直接退出；非 owner 退出调用硬删除成员后发通知，并把该用户的会话 `max_seq` 设为当前最大 seq。 |
-| OpenIM `a101d85` | `internal/rpc/group/group.go:556-624` | 踢人入口包含 owner 不可被踢、操作者不能踢自己、admin 不能踢 owner/admin、普通成员不能踢；群成员集合从文档删除。 |
-| OpenIM `a101d85` | `pkg/common/storage/database/mgo/group_member.go:33-44,94-115` | `(group_id,user_id)` 建唯一索引；移除是删除文档（不是历史 epoch），重新加入是重新插入。 |
 | Mattermost `ce27e4da` | `server/channels/api4/channel.go:3163-3220`；`server/channels/app/channel.go:3393-3421` | 成员可自行退出；移除他人需要公开/私有频道管理权限；`RemoveUserFromChannel` 写离开历史并发布成员移除事件。 |
 | Mattermost `ce27e4da` | `server/channels/app/channel.go:2981-3036` | 公开频道可自行 join；私有频道走邀请/管理路径；成员表以 `(channelid,userid)` 为主键，无 epoch 历史。 |
 | Rocket.Chat `ba1d9c40` | `apps/meteor/server/meteor-methods/rooms/leaveRoom.ts:10-47` | 非最后 owner 可退出；最后 owner 必须先转让；实际移除委托给 `removeUserFromRoom`。 |
@@ -158,16 +137,12 @@
 | Synapse `6ac8a08d` | `synapse/handlers/room_member.py:983-1053` | 已有状态会区分 ban/leave/kick；ban 成员不能再被普通 invite/join，取消 ban 才可重新加入；重复的同类 membership 事件会返回原 event（`:1022-1033`）。 |
 | Synapse `6ac8a08d` | `synapse/event_auth.py:780-809` | kick 需要较高 power level，ban 需要 ban level 且高于目标；owner 等价物是最高 power level，可被更高/服务器管理员操作。 |
 
-**对照结论：** OpenIM 使用硬删除+重新插入，Mattermost/Rocket.Chat 用当前成员行，Stoat 有历史成员/软删除但没有 epoch；Syncwave 的 `membership_epoch` 历史行更严格，能正确支持“旧移除不清新重入、旧 epoch 不可复活”。保留现有模型，不为群管理再建一张成员历史表。
+**对照结论：**  使用硬删除+重新插入，Mattermost/Rocket.Chat 用当前成员行，Stoat 有历史成员/软删除但没有 epoch；Syncwave 的 `membership_epoch` 历史行更严格，能正确支持“旧移除不清新重入、旧 epoch 不可复活”。保留现有模型，不为群管理再建一张成员历史表。
 
 ### 3.6 单成员禁言、全员禁言、通知免打扰
 
 | 项目 | 文件:行号 | 观察 |
 | --- | --- | --- |
-| OpenIM `a101d85` | `pkg/common/storage/model/group_member.go:21-33` | 成员记录有 `mute_end_time`、`role_level`、`join_time`、`join_source`/`inviter`；禁言是成员字段，不是会话设置。 |
-| OpenIM `a101d85` | `internal/rpc/msg/verify.go:120-137` | 发送群消息时：owner 豁免；普通成员若 `MuteEndTime >= now` 拒绝；群 `GroupStatusMuted` 时除 admin 外的成员拒绝；全员禁言存储在群 `status`，与解散状态共用同一字段。 |
-| OpenIM `a101d85` | `internal/rpc/group/group.go:1503-1596` | 个人禁言按 owner/admin 边界执行，可设置秒数；全员禁言通过 `UpdateGroupStatusMap` 设置群状态，是独立发送限制路径。 |
-| OpenIM `a101d85` | `pkg/common/storage/model/conversation.go:21-34`；`internal/rpc/conversation/conversation.go:650-655` | `RecvMsgOpt` 属于每个用户会话（通知/接收偏好），与成员禁言不是同一事实；另外有 `is_pinned` 等会话状态。 |
 | Rocket.Chat `ba1d9c40` | `apps/meteor/server/meteor-methods/rooms/muteUserInRoom.ts:11-69`；`apps/meteor/server/lib/authorization/canSendMessage.ts:45-54` | 房间文档的 `muted` 用户名数组阻止发送，没有到期时间；只读房间另用 `ro`/`unmuted`。 |
 | Rocket.Chat `ba1d9c40` | `packages/models/src/models/Rooms.ts:1738-1789` | `$addToSet/$pull` 修改 `muted`/`unmuted` 数组；与订阅通知偏好分开存储。 |
 | Rocket.Chat `ba1d9c40` | `packages/core-typings/src/ISubscription.ts:55-65` | subscription 存 `desktopNotifications/mobilePushNotifications/emailNotifications/disableNotifications` 等通知偏好；这些是免打扰语义，不是禁止发送。 |
@@ -179,14 +154,12 @@
 | Mattermost `ce27e4da` | `server/public/model/permission.go:2730-2745`；`server/public/model/role.go:965-998` | 发送控制可通过频道 moderation 删除 `create_post` 权限，但这是角色级权限，不是按用户按时间的禁言。 |
 | Zulip `03386f8f` | `zerver/models/streams.py:368-424` | subscription 有 `is_muted` 和通知开关；这是每人/频道的免打扰配置，不是全群禁言。 |
 
-**对照结论：** “禁言”必须拆成三种不同事实：个人发送禁言（时间字段）、全员发送禁言（房间级开关）、每个用户的会话/群通知免打扰（Wave 2 的订阅或成员通知偏好）。Syncwave 继续使用 `room_members.muted_until` 表示个人发送禁言；新增 `rooms.mute_all` 表示全员发送禁言；不在本切片为免打扰加列。**OpenIM 的全员禁言复用了 group.status，不采用；Rocket.Chat 的永久 muted 数组缺少到期时间，也不采用。**
+**对照结论：** “禁言”必须拆成三种不同事实：个人发送禁言（时间字段）、全员发送禁言（房间级开关）、每个用户的会话/群通知免打扰（Wave 2 的订阅或成员通知偏好）。Syncwave 继续使用 `room_members.muted_until` 表示个人发送禁言；新增 `rooms.mute_all` 表示全员发送禁言；不在本切片为免打扰加列。Rocket.Chat 的永久 muted 数组缺少到期时间，也不采用。**
 
 ### 3.7 群主转让与唯一性
 
 | 项目 | 文件:行号 | 观察 |
 | --- | --- | --- |
-| OpenIM `a101d85` | `internal/rpc/group/group.go:1261-1322` | 校验 old owner 权限/目标成员后，若目标被禁言先调用 `CancelMuteGroupMember`（独立操作）；之后才调用 DB 转让。 |
-| OpenIM `a101d85` | `internal/rpc/group/group.go:1313`；`pkg/common/storage/controller/group.go:421-434`；`pkg/common/storage/database/mgo/group_member.go:125-139` | DB 事务内用两次 update 更新两人角色，旧 owner 的 new role 传入的是 `newOwner.RoleLevel`；没有唯一 owner 约束，也没有行锁防止并发双转让。 |
 | Rocket.Chat `ba1d9c40` | `apps/meteor/server/meteor-methods/rooms/addRoomOwner.ts:41-58`；`removeRoomOwner.ts:46-57` | 通过 subscription 角色增删实现多 owner；移除最后 owner 前先 `countUsersInRole('owner', rid)`，计数与写入不在同一个原子声明中，存在并发双移除风险。 |
 | Rocket.Chat `ba1d9c40` | `packages/core-typings/src/IRoom.ts:12-88` | 房间文档没有 owner 单字段；`u` 是创建者，房间 owner 来自 subscription 的角色集合，因此没有“转让”这一单事务操作。 |
 | Stoat `a44d87c` | `crates/delta/src/routes/channels/channel_edit.rs:70-108` | group owner 字段可由当前 owner 修改；目标必须在 recipients 中且不是 bot；更新后发 ownership system message；没有版本校验。 |
@@ -194,21 +167,19 @@
 | Mattermost `ce27e4da` | `server/public/model/channel.go:81-128` | 频道模型只有 `CreatorId`，无 owner 字段；没有群主转让概念。 |
 | Synapse `6ac8a08d` | `synapse/event_auth.py:973-1118` | 没有 owner 转让操作；可通过一次 `m.room.power_levels` 状态事件调整多个用户 power level，从状态事件层面是单一原子事件，但语义是权限级别而不是群主。 |
 
-**对照结论：** 三个相对可比的实现（OpenIM、Rocket.Chat、Stoat）都不能提供 Syncwave 所需的“单事务把唯一 owner 从 A 转给 B，旧 owner 必为 member，同时清除禁言且无并发空窗”的完整保证。本项目应把 partial unique index、锁顺序和失败原子性作为本地验收重点；旧 owner→member 属于 G2 产品规则，需明确记录与 OpenIM 角色继承的差异。
+**对照结论：** 三个相对可比的实现（、Rocket.Chat、Stoat）都不能提供 Syncwave 所需的“单事务把唯一 owner 从 A 转给 B，旧 owner 必为 member，同时清除禁言且无并发空窗”的完整保证。本项目应把 partial unique index、锁顺序和失败原子性作为本地验收重点；旧 owner→member 属于 G2 产品规则，需明确记录与角色继承的差异。
 
 ### 3.8 解散/删除与历史保留
 
 | 项目 | 文件:行号 | 观察 |
 | --- | --- | --- |
-| OpenIM `a101d85` | `internal/rpc/group/group.go:1449-1500`；`pkg/common/storage/controller/group.go:273-308` | `DismissGroup` 在事务内把 group.status 置 dismissed，可选择删除成员；成员的版本日志也更新；通知在事务后发出。发送校验 `msg/verify.go:92-100` 拒绝 dismissed 群。 |
-| OpenIM `a101d85` | `internal/rpc/group/group.go:1040-1047`；`internal/rpc/conversation/conversation.go:466-478` | 被移除成员的会话 seq 被设为当前最大；群消息/群文档未删除（可选择 `DeleteMember`），行为与硬删除不同。 |
 | Mattermost `ce27e4da` | `server/channels/app/channel.go:1900-2049`；`server/channels/store/sqlstore/channel_store.go:1091-1101` | 删除频道是把 `DeleteAt` 软置位并更新 `UpdateAt`，频道消息保留；有 RestoreChannel（`app/channel.go:1116`）可以恢复；成员行不会被统一关闭。 |
 | Mattermost `ce27e4da` | `server/channels/app/channel.go:1973-2048` | 软删除后发系统消息并广播删除事件；不是终态（可恢复），也没有 owner。 |
 | Rocket.Chat `ba1d9c40` | `apps/meteor/server/lib/eraseRoom.ts:25-49`；`apps/meteor/server/lib/rooms/deleteRoom.ts:8-28` | 删除房间权限通过 room directives，然后依次删除文件、消息、subscriptions、房间头像、房间文档；这些删除调用不在一个可见的数据库事务内，且是真正删除历史。 |
 | Stoat `a44d87c` | `crates/delta/src/routes/servers/server_delete.rs:28-66`；`crates/core/database/src/models/servers/model.rs:228-237`；`crates/core/database/src/models/servers/ops/mongodb.rs:76-80` | owner 删除 server（非 owner 则是 leave）；发送 `ServerDelete` 事件早于数据库删除；`delete_server` 先删关联对象再删 server，属于硬删除。 |
 | Synapse `6ac8a08d` | `synapse/handlers/room.py:2401-2534` | 只有房间 shutdown（管理员级别，可 block）才能批量踢本地用户；不是房主 disband，过程逐个用户踢出并以 result 记录失败，不是全或无。 |
 
-**对照结论：** OpenIM 的“状态置 dismissed + 保留数据 + 可保留成员”最接近本项目的解散方向；Mattermost 是软删除可恢复，Rocket.Chat/Stoat 是硬删除，Synapse 是管理员 shutdown。Syncwave 的“status=disbanded 为终态、关闭所有 active 成员、保留房间/消息但对业务接口关闭”没有完全相同的开源实现，需要以 G2 语义为准并强化事务/事件。
+**对照结论：** “状态置 dismissed + 保留数据 + 可保留成员”最接近本项目的解散方向；Mattermost 是软删除可恢复，Rocket.Chat/Stoat 是硬删除，Synapse 是管理员 shutdown。Syncwave 的“status=disbanded 为终态、关闭所有 active 成员、保留房间/消息但对业务接口关闭”没有完全相同的开源实现，需要以 G2 语义为准并强化事务/事件。
 
 ### 3.9 版本、并发与幂等
 
@@ -216,12 +187,11 @@
 | --- | --- | --- |
 | Synapse `6ac8a08d` | `synapse/handlers/room_member.py:662-695` | 成员变更用 `member_linearizer.queue(room_id)` 按房间串行化；这是少数明确处理同房间并发成员变更的实现。 |
 | Synapse `6ac8a08d` | `synapse/handlers/room_member.py:1022-1033` | 相同 sender、membership 和 content 的重复 membership 返回已有 event，不重复写；ban 状态下的转移有专门拒绝。 |
-| OpenIM `a101d85` | `pkg/common/storage/controller/group.go:261-271,421-434`；`internal/rpc/group/group.go:1261-1315` | 群资料/成员角色更新在 Mongo 事务内写并维护版本日志；但权限校验在事务外读取，转让前清禁言也是独立事务；版本日志主要服务缓存/同步，不是 CAS。 |
 | Mattermost `ce27e4da` | `server/channels/store/sqlstore/channel_store.go:833-908`；`server/channels/app/channel.go:2211-2218` | 频道更新无版本 CAS，但添加已有成员是幂等返回；成员当前行更新以主键定位。 |
 | Rocket.Chat `ba1d9c40` | `apps/meteor/server/meteor-methods/rooms/saveRoomSettings.ts:458-524`；`removeRoomOwner.ts:46-57` | 资料保存是读后写；owner 计数是读后写；成员角色增减在 subscription 上独立执行；没有事务/版本封装。 |
 | Stoat `a44d87c` | `crates/delta/src/routes/servers/server_edit.rs:167-189`；`crates/delta/src/routes/channels/channel_edit.rs:70-108` | 先计算/验证目标，再更新文档；没有 expected version；事件在数据库更新前后按路由代码发送，未与文档更新组成显式事务。 |
 
-**对照结论：** 成熟实现主要通过“房间级串行化 + 唯一约束 + 重复检测”处理并发，很少提供资料乐观版本。Syncwave 应采用：`rooms` 行 `FOR UPDATE` 作为房间写入口统一锁、`room_members` 活跃唯一索引和 owner 唯一索引作为数据库兜底、`membership_epoch` / `expected_acl_version` / `expected_profile_version` 做客户端并发校验。OpenIM 的 Mongo 事务不能直接当成 PostgreSQL 行锁实现来复制。
+**对照结论：** 成熟实现主要通过“房间级串行化 + 唯一约束 + 重复检测”处理并发，很少提供资料乐观版本。Syncwave 应采用：`rooms` 行 `FOR UPDATE` 作为房间写入口统一锁、`room_members` 活跃唯一索引和 owner 唯一索引作为数据库兜底、`membership_epoch` / `expected_acl_version` / `expected_profile_version` 做客户端并发校验。
 
 ### 3.10 群头像/文件引用
 
@@ -233,7 +203,6 @@
 | Synapse `6ac8a08d` | `synapse/api/constants.py:158-162`；`synapse/handlers/stats.py:303-310`；`synapse/storage/databases/main/stats.py:613-614` | `m.room.avatar` 是状态事件，content 中的 `url`（mxc）是引用；stats 只物化 URL 供查询；事件/room 表不嵌入媒体元数据。 |
 | Stoat `a44d87c` | `crates/core/database/src/models/servers/model.rs:49-55,73-105`；`crates/core/database/src/models/channels/model.rs:60-62,90-92` | server/group/text channel 的 `icon: Option<File>` 把完整 File 元数据嵌入 server/channel 文档；这是反例，不应照搬到 Syncwave。 |
 | Stoat `a44d87c` | `crates/core/database/src/models/files/model.rs:6-27,168-203`；`crates/delta/src/routes/servers/server_edit.rs:117-165` | File 记录有 tag/filename/hash/uploader/used_for 等元数据，`use_server_icon`/`use_channel_icon` 将文件绑定到父对象；移除图标时调用 `mark_attachment_as_deleted`。说明文件生命周期/引用应由文件 owner 管理。 |
-| OpenIM `a101d85` | `pkg/common/storage/model/group.go:24-25` | 只保存 `face_url` 字符串，不复制元数据，但没有引用完整性/所有权校验，也无法知道文件何时被删除。 |
 | Mattermost `ce27e4da` | `server/public/model/channel.go:49-55,81-128` | 频道没有头像字段；`BannerInfo` 只有 enabled/text/background_color/attribute 信息，不是图像引用。 |
 
 **对照结论：** Rocket.Chat/Synapse 支持“引用而不复制元数据”的方向；Syncwave 应保存 `avatar_file_id`（Files 服务存在后），不保存 URL/文件名/size/mime，也不把 File 对象嵌进 room/outbox/sync。文件字节、上传者、MIME、大小、引用清理都归 Files；Collaboration 只验证当前用户可引用该文件并保存业务引用。
@@ -244,7 +213,6 @@
 | --- | --- | --- |
 | Synapse `6ac8a08d` | `synapse/visibility.py:323-351`；`synapse/storage/schema/main/full_schemas/72/full.sql.postgres:106-112` | 成员/状态变化进入事件流；`current_state_events` 保存当前状态，`/sync` 通过流位置和状态过滤发送；历史可见性在发送给客户端时再次检查。 |
 | Mattermost `ce27e4da` | `server/channels/app/channel.go:903-909`；`server/channels/app/channel.go:1888-1897` | 频道更新/成员更新分别发 WebSocket `channel_updated`/`channel_member_updated`；没有本地 Outbox，数据库写完再广播。 |
-| OpenIM `a101d85` | `pkg/common/storage/controller/group.go:261-270,421-433`；`internal/rpc/group/notification.go:541` | 群资料更新后写 MongoDB 版本日志并在缓存失效后通知；群主转让后发转换通知；通知/同步与写事务分离。 |
 | Rocket.Chat `ba1d9c40` | `apps/meteor/server/lib/rooms/setRoomAvatar.ts:22,50`；`apps/meteor/server/meteor-methods/rooms/saveRoomSettings.ts:518` | 资料/头像变化通过系统消息或房间变更通知传播；有些传播是 setTimeout/`notifyOnRoomChangedById` 异步触发。 |
 | Stoat `a44d87c` | `crates/core/database/src/models/servers/model.rs:203-231`；`crates/delta/src/routes/channels/notifications_set.rs:12-30` | 更新后发 `EventV1::ServerUpdate`/`ServerMemberUpdate`；通知偏好单独保存，拥有独立事件。 |
 
@@ -254,35 +222,35 @@
 
 ### 4.1 数据模型、约束与生命周期
 
-| 维度 | OpenIM | Mattermost | Rocket.Chat | Synapse | Stoat |
-| --- | --- | --- | --- | --- | --- |
-| 群/组事实 | group 文档持有 name/notification/face_url/status | channels 行持有 name/header/purpose/deleteat | rooms 文档持有 name/announcement/topic/avatarETag/ro/muted | room 状态事件 + current_state_events + 物化 stats | server/group 文档持有 name/description/icon/owner |
-| 成员事实 | group_member 文档，唯一 `(group_id,user_id)`，硬删除 | channelmembers PK `(channelid,userid)`，角色字符串/通知 JSON | subscriptions 文档，`roles` 数组，无 epoch | room_memberships（按 eventId）；current_state_events | member 文档复合键；roles 数组，timeout；软删除 |
-| 成员历史 | 无 epoch；有 join_time | channelmemberhistory 仅审计 join/leave | subscription 删除后重建 | membership 事件/状态 | server/group 成员记录；部分软删除 |
-| 群资料版本 | 无 | 无（UpdateAt 不是 CAS） | 无 | 无（状态事件 DAG） | 无 |
-| owner 唯一性 | 无 DB 唯一 owner；权限校验 | 无 owner | 多 owner + 应用层最后 owner 检查 | 无 owner；power level | owner 单字段；退出自动转移/删除 |
-| 删除/解散 | status dismissed，可保留成员/消息 | 软删除可恢复；成员行保留 | 硬删除房间/消息/subscription/文件 | 管理员 shutdown 逐用户 | 硬删除 server/channel；group 最后成员删除 |
-| FK/索引特征 | Mongo 唯一索引，无跨文档 FK | PK + 索引，migration 不声明 REFERENCES | Mongo 关系在文档/数组，无 FK | 事件/状态存储，无传统 FK | Mongo 复合键/数组，无 FK |
+| 维度 | Mattermost | Rocket.Chat | Synapse | Stoat |
+| --- | --- | --- | --- | --- |
+| 群/组事实 | channels 行持有 name/header/purpose/deleteat | rooms 文档持有 name/announcement/topic/avatarETag/ro/muted | room 状态事件 + current_state_events + 物化 stats | server/group 文档持有 name/description/icon/owner |
+| 成员事实 | channelmembers PK `(channelid,userid)`，角色字符串/通知 JSON | subscriptions 文档，`roles` 数组，无 epoch | room_memberships（按 eventId）；current_state_events | member 文档复合键；roles 数组，timeout；软删除 |
+| 成员历史 | channelmemberhistory 仅审计 join/leave | subscription 删除后重建 | membership 事件/状态 | server/group 成员记录；部分软删除 |
+| 群资料版本 | 无（UpdateAt 不是 CAS） | 无 | 无（状态事件 DAG） | 无 |
+| owner 唯一性 | 无 owner | 多 owner + 应用层最后 owner 检查 | 无 owner；power level | owner 单字段；退出自动转移/删除 |
+| 删除/解散 | 软删除可恢复；成员行保留 | 硬删除房间/消息/subscription/文件 | 管理员 shutdown 逐用户 | 硬删除 server/channel；group 最后成员删除 |
+| FK/索引特征 | PK + 索引，migration 不声明 REFERENCES | Mongo 关系在文档/数组，无 FK | 事件/状态存储，无传统 FK | Mongo 复合键/数组，无 FK |
 
 ### 4.2 权限、邀请、可见性、禁言、转让、解散
 
-| 维度 | OpenIM | Mattermost | Rocket.Chat | Synapse | Stoat |
-| --- | --- | --- | --- | --- | --- |
-| 角色 | owner/admin/ordinary（role_level） | scheme 权限角色 channel_user/admin，无 owner | owner/moderator/user 角色；全局 admin 权限 | power levels，无固定三角色 | owner + 任意 rank 角色/权限 override |
-| 邀请 | 任意成员；按 need_verification 直接加入或申请 | 权限位 `manage_*_members`；公开可自加 | 权限 `add-user-to-joined-room`；join code | power level 邀请 + join rules；接受后才 join | group 需 friend + InviteOthers；支持邀请码 |
-| 好友门禁 | 群邀请无；私聊有 `FriendVerify` | 无 | 无 | 无（可选 restricted space） | group add 有 `is_friends_with`（Friend 或 User） |
-| 加入前历史 | 未见按 join 的过滤；max_seq 置 0 | 无，历史审计表不参与访问 | 无，subscription 无 cutoff | history_visibility（joined/invited/shared） | 无 |
-| 单用户发送禁言 | mute_end_time | 无，只有角色级 channel moderation | room.muted 用户名数组，无到期 | 无独立字段；用 power levels 调整 | member.timeout，权限层限制 |
-| 全员禁言 | group.status=Muted | 角色级 create_post 限制 | room.ro（所有非授权用户只读） | events_default/power levels | 角色/频道权限，无独立全员开关 |
-| 通知免打扰 | conversation.recv_msg_opt | notify_props（mark_unread 等） | subscription 通知偏好 | push rules/room account data（客户端配置） | NotificationSetting（channel/server/user） |
-| 转让 | old owner 权限；DB 事务两人更新；目标禁言事务外清除 | 无 | 多 owner 独立增删；最后 owner 检查 | 无 owner；power levels 单状态事件 | group owner 字段；server owner 需 MFA |
-| 解散 | owner 可解散；status+成员处理 | 权限删除，软删除可恢复 | 权限 erase，硬删除 | 管理员 shutdown；非 owner | owner 删除 server/group；硬删除 |
+| 维度 | Mattermost | Rocket.Chat | Synapse | Stoat |
+| --- | --- | --- | --- | --- |
+| 角色 | scheme 权限角色 channel_user/admin，无 owner | owner/moderator/user 角色；全局 admin 权限 | power levels，无固定三角色 | owner + 任意 rank 角色/权限 override |
+| 邀请 | 权限位 `manage_*_members`；公开可自加 | 权限 `add-user-to-joined-room`；join code | power level 邀请 + join rules；接受后才 join | group 需 friend + InviteOthers；支持邀请码 |
+| 好友门禁 | 无 | 无 | 无（可选 restricted space） | group add 有 `is_friends_with`（Friend 或 User） |
+| 加入前历史 | 无，历史审计表不参与访问 | 无，subscription 无 cutoff | history_visibility（joined/invited/shared） | 无 |
+| 单用户发送禁言 | 无，只有角色级 channel moderation | room.muted 用户名数组，无到期 | 无独立字段；用 power levels 调整 | member.timeout，权限层限制 |
+| 全员禁言 | 角色级 create_post 限制 | room.ro（所有非授权用户只读） | events_default/power levels | 角色/频道权限，无独立全员开关 |
+| 通知免打扰 | notify_props（mark_unread 等） | subscription 通知偏好 | push rules/room account data（客户端配置） | NotificationSetting（channel/server/user） |
+| 转让 | 无 | 多 owner 独立增删；最后 owner 检查 | 无 owner；power levels 单状态事件 | group owner 字段；server owner 需 MFA |
+| 解散 | 权限删除，软删除可恢复 | 权限 erase，硬删除 | 管理员 shutdown；非 owner | owner 删除 server/group；硬删除 |
 
 ### 4.3 客户端可观察语义与测试
 
-- **权限/状态来自服务端。** Synapse 在发送给客户端时再过滤历史（`visibility.py:379-510`）；Mattermost 的权限在 api4 handler 校验，但角色权限可由 scheme 修改；Rocket.Chat 在方法层校验；Stoat 在权限计算层校验；OpenIM 在 RPC 层校验并在发送消息时再次检查。Syncwave 的 HTTP、WS 内部发送和同步必须以服务端校验为准，不能沿用任何客户端缓存的角色。
+- **权限/状态来自服务端。** Synapse 在发送给客户端时再过滤历史（`visibility.py:379-510`）；Mattermost 的权限在 api4 handler 校验，但角色权限可由 scheme 修改；Rocket.Chat 在方法层校验；Stoat 在权限计算层校验；Syncwave 的 HTTP、WS 内部发送和同步必须以服务端校验为准，不能沿用任何客户端缓存的角色。
 - **推送与恢复分离。** 这些项目多数把实时事件/推送作为加速；Matrix `/sync` 是状态收敛路径。Syncwave 已有 `/sync` 恢复和 Outbox Router；本切片不应再给群资料/角色新增 WS 帧。
-- **测试样点。** Synapse `tests/test_visibility.py:673-719` 直接覆盖 joined 历史边界；Zulip `test_subs.py:1330-1369` 覆盖 protected history 附件；Stoat `server_members/model.rs:349-409` 明确了“被踢后重入仍保留 timeout”的边界行为（是反例）；Rocket.Chat `saveRoomSettings.test.ts` 覆盖头像/权限保存；Mattermost channel 测试覆盖加入历史记录；OpenIM 未见对应的加入前可见性测试。Syncwave 需要以真实 PostgreSQL 测试替代这些边界。
+- **测试样点。** Synapse `tests/test_visibility.py:673-719` 直接覆盖 joined 历史边界；Zulip `test_subs.py:1330-1369` 覆盖 protected history 附件；Stoat `server_members/model.rs:349-409` 明确了“被踢后重入仍保留 timeout”的边界行为（是反例）；Rocket.Chat `saveRoomSettings.test.ts` 覆盖头像/权限保存；Mattermost channel 测试覆盖加入历史记录；Syncwave 需要以真实 PostgreSQL 测试替代这些边界。
 
 ## 5. 最小适配方案与替代方案比较
 
@@ -361,7 +329,6 @@ CREATE UNIQUE INDEX room_members_active_owner
 | 移除成员 | 是（不能移除 owner/自己） | 仅普通成员 | 否 | 目标 epoch；owner 不能移除 owner；admin 不能移除 admin |
 | 单独禁言/解禁 | 是（不能禁言 owner） | 仅普通成员 | 否 | owner 可禁言 admin；admin 不能禁言 admin/owner |
 | 任免 admin | 是 | 否 | 否 | 目标是 active 非 owner；目标 epoch |
-| 全员禁言 | 是 | 否（OpenIM 允许 admin；G2 选择 owner-only） | 否 | 需确认产品选择；不改变成员集合 |
 | 转让群主 | 是 | 否 | 否 | 目标 active；旧 owner→member；清目标禁言；unique owner |
 | 退出 | 否（先转让/解散） | 是 | 是 | 退出的 owner 不能直接离开 |
 | 解散 | 是 | 否 | 否 | 仅 group；终态；关闭所有 active 成员 |
@@ -378,7 +345,6 @@ CREATE UNIQUE INDEX room_members_active_owner
 - **转让：** 锁房间 → 仅 owner → 目标 active 且非 owner → `expected_acl_version` 校验 → 先 `UPDATE old owner SET role='member'` → 再 `UPDATE target SET role='owner', muted_until=NULL` → `acl_version+1` → 写事件。这个顺序满足 partial unique index 的非延迟唯一检查；两行及版本、事件同一事务。若目标已在事务中被移除则失败且不改变任何角色。
 - **解散：** 锁房间 → 仅 group 且 owner → active 状态 → 按 user_id 顺序读取所有 active 成员 → 一次性置房间 `status='disbanded'`、`acl_version+1` → 更新所有 active 成员 `left_at=now()` → 为每个成员写 `room.removed` 控制事件/推进 `user_sync_counters` → 至少写一条 Router 可识别的成员变更 Outbox → 提交。不能半关闭后提交；房间/消息/成员历史保留，后续查询需 `status='active'` + active member 双重 fail-closed。
 - **好友校验的并发语义：** 群邀请/建房需要读 `friendships`（本服务表），但不取好友对锁。好友解除事务只做关系对锁、不取房间锁；因此邀请与解除并发时，按房间锁内的查询时点线性化是允许的（若解除先提交则邀请拒绝，若邀请查询先发生则邀请成功）。必须写并发测试证明无“半条关系”且不互相死锁；若规格要求“提交时仍为好友”，则需在群路径同时获取关系对锁（锁顺序 rooms → 好友对），这会引入额外锁顺序，需另行评审。不要在两个路径分别改锁顺序。
-- **禁止全局管理员绕过：** G2 没有全局管理员房间权限契约；不要在服务层加入类似 OpenIM `authverify.IsAdmin` 的隐式放行。若未来需要平台治理，由独立变更明确权限、审计和用户可见性。
 
 ### 5.4 事件、同步与 Realtime 边界
 
@@ -456,8 +422,7 @@ CREATE UNIQUE INDEX room_members_active_owner
 2. **群头像范围冲突：** 用户计划含群头像，G2 设计把群资料图片明确列为 Non-Goals。何时纳入（Wave 3 Files）、是否在 Wave 1 预留 nullable `avatar_file_id`、群头像的成员访问控制由 Files 还是 Collaboration 检查，都需要 lead 冻结；未解决前不得用裸 URL 或假头像占位。
 3. **解散 Outbox 扇出：** G2 文案要求按成员写 `room.member.changed`；Router 实际只需一条 room-level 事件。选择 N 条（最多 500，保留未来逐用户消费者）还是一条（减少写放大、Router 仍 fail-closed）需冻结并更新事件契约/测试；`user_control_events` 仍需逐用户 `room.removed`。
 4. **“成员/角色变化写控制事件”的规格歧义：** G2 group spec 提到角色/状态变化产生“控制事件”，但现有 `user_control_events` CHECK 只有 room.added/removed，且客户端目录以房间摘要收敛。建议明确角色/禁言不写控制事件；若确实需要逐用户控制通知，需新增类型/同步 token 语义和缓存，不能只放宽 CHECK。
-5. **owner 唯一性与全局管理员：** partial unique index 只能保证至多一个；至少一个靠事务和测试。是否允许平台管理员绕过群角色（OpenIM/Rocket.Chat/Stoat/Synapse 都有某种绕过）？G2 没有此契约，本调研建议不做；若要治理能力，应另立规格并审计。
-6. **管理员边界的产品选择：** OpenIM 允许 admin 调用全员禁言；G2 只允许 owner。管理员能否修改群名/公告（G2 能）、能否移除/禁言其他 admin（G2 不能）、admin 被单独禁言时仍受个人禁言还是拥有发送豁免（G2 仅全员禁言豁免），均需在权限矩阵测试中写死。
+6. **管理员边界的产品选择：**  允许 admin 调用全员禁言；G2 只允许 owner。管理员能否修改群名/公告（G2 能）、能否移除/禁言其他 admin（G2 不能）、admin 被单独禁言时仍受个人禁言还是拥有发送豁免（G2 仅全员禁言豁免），均需在权限矩阵测试中写死。
 7. **资料/角色/禁言的跨设备可见时延：** 本切片不加 WS 帧，客户端依赖下一轮 `/sync`/操作响应。UI 打开群信息或收到版本变化时如何刷新、多久内必须收敛、离线/慢客户端如何提示，需要与 UI/同步验收一起冻结；“即时通知”留给真实 Notifications 消费者，不要临时造帧。
 8. **头像文件生命周期：** 文件引用计数、旧头像替换后的清理、Files 故障时删除群/头像的行为、非成员读取群头像是否允许公开、历史消息中头像 URL 是否保留，均由 Files 服务设计决定；本切片只确定“存 ID、不存元数据”。
 9. **消息/系统提示与最后活动时间：** 群资料/角色/禁言/开关全员禁言不写系统消息、不改 `last_activity_at`、不推进消息序号；若产品要求“谁修改了群资料”的时间线，应另立系统消息能力，不能塞进本表/Outbox。
@@ -465,7 +430,6 @@ CREATE UNIQUE INDEX room_members_active_owner
 
 ### 6.2 不建议照搬的具体实现
 
-- **OpenIM：** 不要把角色/禁言清空放在转让 DB 事务外；不要保留“旧 owner 继承新 owner 原角色”的行为（G2 选择旧 owner→member）；不要用群 status 同时表示全员禁言和解散；不要用硬删除成员记录替代 epoch 历史。
 - **Rocket.Chat：** 不要用多 owner + 应用层最后一次 owner 计数；不要在可见数据库事务之外拆分删除文件/消息/订阅/房间；不要用永久 `muted` 用户名字符串代替有到期时间的禁言；不要在房间文档存可变资料而无版本；头像的延迟 setTimeout 更新也不能作为一致性模型。
 - **Mattermost：** 不要把通知免打扰（notify_props 的 mark unread）当作发送禁言；不要引入无 owner 的纯权限 scheme 作为固定三角色的替代；软删除可恢复不满足本切片“解散为终态”；频道没有头像，不要为它硬造证据。
 - **Stoat：** 不要把完整 File 元数据嵌入 server/channel 文档；不要照搬 owner 退出时自动转让/删除 group；不要让 timeout 在成员被踢后重入时继续生效；不要用 `is_friends_with` 的宽泛 Friend/User 关系直接实现“仅好友可邀请”的严格规则。
@@ -495,6 +459,5 @@ CREATE UNIQUE INDEX room_members_active_owner
 2. **权限：** 固定 owner/admin/member，服务端统一校验；admin 不能管理 owner/其他 admin；owner 不能退出、不能被移除/禁言；任何 active 成员可邀请自己的好友是产品策略而非普遍成熟实现；不设未定义的全局管理员绕过。
 3. **并发：** `rooms FOR UPDATE` + 成员 epoch + `acl_version`/`profile_version` + DB 唯一约束；转让先降后升，解散与所有写操作同一房间锁。
 4. **可见性：** 保留并复用现有 `join_seq`；成员加入/重入必须取新的加入边界；不要改成仅靠历史审计表或按房间全历史可见。
-5. **禁言：** 个人发送禁言用 `muted_until`，全员发送禁言用 `mute_all`；通知免打扰单独属于会话状态/Wave 2；OpenIM/Rocket.Chat/Stoat 等对“禁言”的定义各不相同，不能混用。
 6. **头像：** 只存 Files 文件 ID；Rocket.Chat/Synapse 是正面参照，Stoat 嵌入 File 是反例；Files 未就绪前不实现群头像。
 7. **同步/实时：** `/sync` 是恢复路径，Outbox 的 `room.member.changed` 只服务 Router 快照；不新增第二套同步或 WS 帧；解散至少一条 room-level 失效事件；资料/角色等无新增 Outbox 设计需要 lead 冻结。

@@ -1,4 +1,4 @@
-//! Shared, non-secret contract primitives for the OpenIM-style message
+//! Shared, non-secret contract primitives for the message
 //! pipeline. The same room hash/subject conventions are used by the accept
 //! path, both collaboration workers, and the external Push worker.
 
@@ -84,7 +84,7 @@ pub fn owner_key(stage: MessageStage, shard: u32) -> String {
 }
 
 /// Internal message events were extended in place under schema v1 during the
-/// OpenIM parity rollout. New producers emit v2; consumers accept both v1
+/// Message-envelope rollout. New producers emit v2; consumers accept both v1
 /// (queued before the cutover) and v2 while the old stages drain.
 pub fn supported_message_schema_version(version: u32) -> bool {
     matches!(version, MESSAGE_SCHEMA_VERSION_V1 | MESSAGE_SCHEMA_VERSION)

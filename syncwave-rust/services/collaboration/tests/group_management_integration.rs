@@ -1788,7 +1788,7 @@ async fn group_creation_invite_validation_concurrency_and_scale_are_real() {
 }
 
 #[tokio::test]
-async fn group_openim_profile_fields_versions_filters_and_invalid_input_are_real() {
+async fn group_profile_fields_versions_filters_and_invalid_input_are_real() {
     let (app, deps) = test_app(5036).await;
     let pool = db().await;
     let (a, a_token, a_second) = identity_user_two_sessions("gpa").await;

@@ -641,7 +641,7 @@ async fn file_message_content_validation_rejects_before_any_write() {
 }
 
 #[tokio::test]
-async fn group_creation_accepts_real_avatar_and_openim_profile_policies() {
+async fn group_creation_accepts_real_avatar_and_profile_policies() {
     let (app, deps) = test_app(6161).await;
     let pool = db().await;
     let (a, a_token) = identity_user("cga").await;

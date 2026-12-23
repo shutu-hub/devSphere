@@ -1,6 +1,6 @@
 //! Google Firebase Cloud Messaging HTTP v1 adapter (task 9.7).
 //!
-//! Credentials are loaded from an OpenIM-style service-account file or an
+//! Credentials are loaded from an service-account file or an
 //! auth URL. The service-account JWT is signed locally with RS256 and
 //! exchanged for a short-lived OAuth token. No credential or destination
 //! token is logged.

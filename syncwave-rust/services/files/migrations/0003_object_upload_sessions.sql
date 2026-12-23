@@ -1,4 +1,4 @@
--- Forward-only OpenIM-compatible object upload sessions.
+-- Add object upload sessions.
 -- Files owns upload identity, state and authorization; MinIO owns the multipart
 -- upload handle, parts, ETags and object bytes. No foreign keys, UUIDs, client
 -- URLs, object keys or triggers are stored here.

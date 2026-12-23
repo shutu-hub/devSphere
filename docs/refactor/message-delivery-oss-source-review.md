@@ -7,9 +7,7 @@
 1. **我们把 Outbox Worker 设计成“每 500ms 轮询、取 50 条、逐条 PubAck、每轮后固定休眠”的热路径，是不符合这些项目的做法的。** 500ms 不是 JetStream/NATS 的要求，而是我们自己的 `outbox.rs` 的轮询默认值；它让“实时推送加速路径”在最好的情况下也有约 0.5s 的尾部延迟，单 Worker 理想吞吐上限约 100 events/s。
 2. 但 **Outbox 本身不是错误**；它属于可靠事件中继模式。问题在于：这些高星 IM 项目**没有把“PG 事务写消息 + DB Outbox 轮询 + 单 Worker + 单 Router”当作唯一的实时投递主干**。它们大致分成三种模型：
    - **有序通道日志模型**：WuKongIM — 每个 Channel 有单写者/持久化追加日志，提交后做 best-effort 在线投递；无外部 MQ，无 DB Outbox 轮询。
-   - **MQ-first 模型**：OpenIM — Gateway → Msg RPC → Kafka（消息 MQ 入队即向发送方返回成功）→ msgtransfer 分配会话 seq/写 Redis → toPush / toMongo 异步分发和落库。
    - **DB-first + 提交后立即发事件/同步恢复**：Mattermost、Zulip、Synapse — 消息先提交到 PostgreSQL，提交后立即在进程内/集群总线/RabbitMQ 触发通知；WS/长轮询丢事件由历史补齐、事件队列重新注册或 `/sync` 从 DB 恢复。没有 DB Outbox 轮询。
-3. 我们的 `persisted` ACK 语义（PostgreSQL 事务提交后 ACK、不等收件人）与 WuKongIM/Mattermost/Zulip/Synapse 的“持久化成功后确认”方向一致，是正确的；OpenIM 是更弱的“MQ 入队即成功”，不应盲目复制。我们真正缺的是提交后的**可扩展、事件驱动的分发架构**。
 4. **因此不能把“LISTEN/NOTIFY/短轮询 + 分区 + 多 Worker + 多 Router”当作最终答案**。那只是把现有桥接层修到不荒谬，可作为迁移步骤，但不能解决“单 DB 写放大、单个 Router、单房间串行、O(N) 串行 Redis fanout、近 30s 的客户端补拉窗口”等根本问题。要支持大规模，需要先冻结目标语义，再在“有序通道日志”或“MQ-first”或“DB-first + 提交后事件 + 快速同步”三条路线中做架构选择。
 5. 下一轮如果只允许一个小步，我建议先做“移除固定 500ms 休眠 + 事件驱动唤醒 + 按房间分区”的止血；但设计文档和验收不能把它写成最终架构完成。真正的投递架构应另立 OpenSpec 变更。
 
@@ -17,33 +15,11 @@
 
 | 项目 | 类型 | Stars（2026-12-17） | 阅读提交 |
 | --- | --- | ---: | --- |
-| [openimsdk/open-im-server](https://github.com/openimsdk/open-im-server) | Go IM 服务端 | 16,819 | `a101d85ec16cc21bec60005169725adc1ae5649a` |
 | [WuKongIM/WuKongIM](https://github.com/WuKongIM/WuKongIM) | Go IM 引擎 | 5,058 | `1db90173645ebfb40b038370bf9f81a781072cd4` |
 | [mattermost/mattermost](https://github.com/mattermost/mattermost) | Go/TS 团队聊天 | 39,873 | `ce27e4da8945d784d206881b4c2b8a0807f8ec8b` |
 | [zulip/zulip](https://github.com/zulip/zulip) | Python/Django 团队聊天 | 26,462 | `03386f8f584a1008ac816459200108138d2b923c` |
 | [element-hq/synapse](https://github.com/element-hq/synapse) | Python Matrix homeserver | 4,886 | `6ac8a08d0d47d9a09cbcdbda2b1f9d78bf4b9619` |
 | [matrix-org/dendrite](https://github.com/matrix-org/dendrite) | Go Matrix（已归档，NATS 旁证） | 5,606 | `084181332b5c364e2442d3c98522ad8848bc4d36` |
-
-Mattermost/Zulip/Synapse 是团队协作/联邦消息系统，不是纯消费级 IM；OpenIM/WuKongIM 是 IM 专用。选取它们是为了覆盖“数据库优先、MQ 优先、专用通道日志”三种主流投递模型。
-
-## 2. OpenIM：Kafka MQ 优先，ACK 在 MQ 入队后
-
-**写入与 ACK**：
-
-- Gateway 收到客户端 SEND 后，调用 Msg RPC：`internal/msggateway/message_handler.go:161` → `g.msgClient.MsgClient.SendMsg`。
-- 单聊 RPC 在完成校验/权限后调用 `m.MsgDatabase.MsgToMQ(...)`，然后立即返回 `SendMsgResp{ServerMsgID, ClientMsgID, SendTime}`；不等待会话 seq、Redis 或 Mongo（`internal/rpc/msg/send.go:178-205`）。
-- `MsgToMQ` 只是把 protobuf 通过 producer 发送到 MQ（`pkg/common/storage/controller/msg.go:130-138`）。`MsgToMQ` 的 `key` 用会话 ID 生成。
-- 发送 RPC 当次不分配 `message_seq`；seq 和持久化在 msgtransfer 流水线里发生。
-
-**msgtransfer 与分发**：
-
-- `msgtransfer` 订阅 `topic:toRedis`，注释明确说明其消费消息、在 Redis 中递增 seq/存储，再送往 `toPush` 和 `toMongo`（`internal/msgtransfer/init.go:39-41`）。
-- `internal/msgtransfer/online_history_msg_handler.go:254-326`：从 `toRedis` 消费后，批量写入 Redis 缓存（`BatchInsertChat2Cache`）并对实际存储消息调用 `toPushTopic`；`toMongo` 由独立消费者异步写 MongoDB。
-- `internal/push/push.go:74` 消费 `toPush`，再经 `internal/push/push_handler.go:208` 调 online pusher；离线推送和通知是另一条异步路径。
-
-**语义结论**：OpenIM 的实时链路是“接入 → MQ → seq/Redis 缓存/推送 → 异步落库”，核心是可扩展的队列消费。发送方成功只证明 MQ 入队，不证明数据库提交；持久化/顺序/推送可能失败或延迟。这是性能/可扩展性换取了较弱 ACK 语义，不能直接搬到我们“PG commit 后 ACK”的约束下。
-
-源码定位：[send.go](https://github.com/openimsdk/open-im-server/blob/a101d85ec16cc21bec60005169725adc1ae5649a/internal/rpc/msg/send.go#L178-L205)、[msgtransfer/init.go](https://github.com/openimsdk/open-im-server/blob/a101d85ec16cc21bec60005169725adc1ae5649a/internal/msgtransfer/init.go#L36-L113)、[online_history_msg_handler.go](https://github.com/openimsdk/open-im-server/blob/a101d85ec16cc21bec60005169725adc1ae5649a/internal/msgtransfer/online_history_msg_handler.go#L254-L326)。
 
 ## 3. WuKongIM：每 Channel 单写者 + 持久通道日志，提交后在线投递
 
@@ -102,20 +78,19 @@ Dendrite 已归档，但它的 NATS 用法正好回答了“NATS 生产消费是
 
 ## 8. 横向对比
 
-| 维度 | OpenIM | WuKongIM | Mattermost | Zulip | Synapse | 我们当前 |
-| --- | --- | --- | --- | --- | --- | --- |
-| 消息事实/首落点 | Kafka MQ 入队；Redis seq/缓存；Mongo 异步 | 每 Channel 追加日志/复制 | PostgreSQL | PostgreSQL 事务 | PostgreSQL | PostgreSQL 事务 |
-| 发送 ACK 时机 | MQ 入队后 | durable append/提交后 | DB Save 后 | DB commit 后 | 持久化后 | DB commit 后（正确） |
-| 实时加速主干 | MQ consumers → push service | Channel 提交后 delivery runtime | 本地 hub + 集群总线 | RabbitMQ on-commit → Tornado | notifier 唤醒 `/sync` | DB Outbox 轮询 500ms → JetStream → 单 Router → Core NATS |
-| 收件方顺序 | 会在 MQ/Redis 侧分配 seq；具体由下游 | Channel 单写者/通道日志 | 无 per-room 严格 seq（时间/ID） | 全局消息 ID，无 per-room seq | per-room stream 顺序；sync token | per-room `room_seq`（事务内） |
-| 丢失/过期恢复 | 客户端按会话 seq 拉取；MQ/落库异步 | 通道日志拉取/同步 | REST 历史/重连补拉 | 事件队列过期重注册 + 重新同步 | `/sync` 从 DB 计算 | 30s 校准/after_change + 重连 |
-| 适合借鉴 | MQ 解耦消费者/扇出 | 有序通道日志、分区写者、提交后投递 | DB 后立即发布、每连接有界队列 | on-commit 事件、事件队列过期重置、快照+事件重叠 | DB 事实 + sync 恢复、notifier 唤醒 | 仅持久化与 ACK 语义正确 |
+| 维度 | WuKongIM | Mattermost | Zulip | Synapse | 我们当前 |
+| --- | --- | --- | --- | --- | --- |
+| 消息事实/首落点 | 每 Channel 追加日志/复制 | PostgreSQL | PostgreSQL 事务 | PostgreSQL | PostgreSQL 事务 |
+| 发送 ACK 时机 | durable append/提交后 | DB Save 后 | DB commit 后 | 持久化后 | DB commit 后（正确） |
+| 实时加速主干 | Channel 提交后 delivery runtime | 本地 hub + 集群总线 | RabbitMQ on-commit → Tornado | notifier 唤醒 `/sync` | DB Outbox 轮询 500ms → JetStream → 单 Router → Core NATS |
+| 收件方顺序 | Channel 单写者/通道日志 | 无 per-room 严格 seq（时间/ID） | 全局消息 ID，无 per-room seq | per-room stream 顺序；sync token | per-room `room_seq`（事务内） |
+| 丢失/过期恢复 | 通道日志拉取/同步 | REST 历史/重连补拉 | 事件队列过期重注册 + 重新同步 | `/sync` 从 DB 计算 | 30s 校准/after_change + 重连 |
+| 适合借鉴 | 有序通道日志、分区写者、提交后投递 | DB 后立即发布、每连接有界队列 | on-commit 事件、事件队列过期重置、快照+事件重叠 | DB 事实 + sync 恢复、notifier 唤醒 | 仅持久化与 ACK 语义正确 |
 
 **关键观察：**
 
 - 没有样本在消息主链上采用“数据库事务 Outbox + 单个 Worker 每 500ms 轮询 + 单 Router”的组合。
 - 所有样本都把“实时通知”定义为加速/可恢复路径，不等待每个终端 ACK；差异在于谁是实时分发主干：MQ、通道日志、集群总线、RabbitMQ 或 sync notifier。
-- ACK 语义不是统一的：OpenIM 愿意用 MQ 入队确认换取解耦，WuKongIM 用通道日志 commit 确认，Mattermost/Zulip/Synapse 用数据库提交确认。我们必须明确选哪种，而不是把“Outbox 轮询”当成默认方案。
 - JetStream/NATS 天然支持事件驱动消费（Dendrite 的 per-room durable consumers）。我们的 500ms 延迟来自 `collaboration::outbox` 的 DB 轮询/固定休眠，不来自 JetStream。
 
 ## 9. 对我们链路的判断与建议
@@ -140,7 +115,6 @@ Dendrite 已归档，但它的 NATS 用法正好回答了“NATS 生产消费是
 ### 9.3 建议的架构选择（必须先冻结语义与规模）
 
 1. **WuKongIM 路线（最接近高并发 IM，改动最大）**：每房间/Channel 单写者、有序持久日志（可复制/分区），提交后生成 recipient plans，独立投递 runtime 做 fanout；放弃以 DB Outbox 轮询作为实时主干。适合“ PG/PG-like 事务 ACK + per-room 顺序 + 大群 fanout”作为硬要求，但需要新的存储/顺序模型。
-2. **OpenIM 路线（扩展性最好，语义变弱）**：接入→MQ→下游 seq/持久化/推送，ACK 在 MQ 入队后。实现简单、吞吐高，但发送成功不等于写入数据库，和当前验收里“PG 事务提交后才有 persisted ACK”冲突，须重新定义产品语义。
 3. **Mattermost/Zulip/Synapse 路线（改动最小，语义需接受）**：PostgreSQL 事实 + 提交后立即在进程/集群/RabbitMQ 发送事件，客户端通过历史/重新注册/`/sync` 补齐；没有持久 Outbox。它不保证每个实时事件跨崩溃存活，但主流团队聊天/联邦系统都这样做，且客户端恢复协议更强。若选择这条，必须保证“快照+事件重叠”、可检测缺口，并让客户端快速重新同步。
 4. **过渡选项**：保留当前 Outbox 作为临时可靠性桥，但将其改为事件驱动/分区；同时启动第 1 或第 3 条路线的架构设计。不要把过渡选项当作最终方案。
 

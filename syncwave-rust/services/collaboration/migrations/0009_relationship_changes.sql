@@ -1,4 +1,4 @@
--- OpenIM relationship query/incremental support.
+-- Add relationship queries and incremental sync.
 -- Forward-only; no foreign keys, no UUIDs, BIGINT snowflake identifiers.
 -- Existing friends, requests, remarks, blocks and direct-room data are preserved.
 

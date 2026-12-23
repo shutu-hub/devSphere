@@ -390,10 +390,10 @@ PG 连接预算 = 所有服务实例连接池之和 + Worker + 运维通道，�
 ## 11. 对标结论
 
 - **连接接入**：Stoat 的 `bonfire`、Rocket.Chat 的 `ddp-streamer`、Synapse 的 sync worker 都说明连接层应独立于业务核心；我们的 Realtime Gateway + Router 方向正确。
-- **消息写入**：OpenIM 的 gateway/msgtransfer/Kafka 展示高吞吐解耦，但我们的 PostgreSQL 事务 + Outbox 更符合“提交后 ACK”的明确语义；不要为了模仿而把 ACK 提前到 MQ 写入。
-- **事件分发**：Zulip 的 RabbitMQ + Tornado、OpenIM 的 Kafka、Stoat 的 RabbitMQ/Redis 都证明事件总线应独立于连接管理；项目已确定为 NATS JetStream + Core NATS，关键是按本文冻结 Stream 和故障恢复规则。
+- **消息写入**： gateway/msgtransfer/Kafka 展示高吞吐解耦，但我们的 PostgreSQL 事务 + Outbox 更符合“提交后 ACK”的明确语义；不要为了模仿而把 ACK 提前到 MQ 写入。
+- **事件分发**：Zulip 的 RabbitMQ + Tornado、 Kafka、Stoat 的 RabbitMQ/Redis 都证明事件总线应独立于连接管理；项目已确定为 NATS JetStream + Core NATS，关键是按本文冻结 Stream 和故障恢复规则。
 - **增量同步**：Matrix `/sync`、Zulip `last_event_id` 是生产级 IM 的强模式；client 侧只暴露一个同步接口比暴露五个服务游标更稳定。
-- **服务粒度**：Mattermost、Zulip、Synapse 先保持逻辑核心，再按瓶颈拆 Worker；OpenIM、Stoat 更接近全面拆服务。同频 保留六类服务职责，但 P1 不必把所有服务都作为重集群独立上线。
+- **服务粒度**：Mattermost、Zulip、Synapse 先保持逻辑核心，再按瓶颈拆 Worker；、Stoat 更接近全面拆服务。同频 保留六类服务职责，但 P1 不必把所有服务都作为重集群独立上线。
 
 ## 12. 最终建议
 

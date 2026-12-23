@@ -10,14 +10,6 @@
 
 ## 1. Go 生态项目
 
-### 1.1 OpenIM：微服务 + Kafka 消息管线
-
-OpenIM 是 Go 的 IM 框架，公开模块包含 `openim-api`、`openim-msggateway`、`openim-msgtransfer`、`openim-push`、`openim-crontask`，以及 auth/user/friend/group/msg/conversation 等 RPC 服务；依赖 Kafka、Redis、MongoDB、MinIO、Etcd 等。消息链路公开描述为客户端接入网关/API，通过消息 RPC/Kafka，由 `msgtransfer` 消费并处理会话 seq、缓存、持久化和推送，离线推送与通知分开。OpenIM SDK 使用本地存储和会话 seq 与服务端增量同步，公开架构文章把按用户记录同步变化的做法称为 write-diffusion sync。
-
-架构启示：业务接入和消息后处理分阶段，网关与消息处理/推送可独立扩容；seq 是客户端增量同步的核心；MQ 用于解耦持久化、缓存、推送和离线下发，但这不等于 MQ 可以作为业务事务真相。OpenIM 的公开链路把“消息进入 MQ”作为发送成功点之一，而 Syncwave 必须坚持 PostgreSQL 提交后才返回 `persisted` ACK。
-
-资料：[OpenIM Go module README](https://pkg.go.dev/github.com/openimsdk/open-im-server/v3)、[OpenIM 架构公开文章](https://cloud.tencent.cn/developer/article/1853605)、[OpenIM Write Diffusion Sync](https://doc.rentsoft.cn/blog/golang/architectural/7)。
-
 ### 1.2 WuKongIM：Channel + Slot Raft + 内置消息日志
 
 WuKongIM 是 Go 编写的分布式实时通信服务，业务概念以消息、频道（Channel）、用户、设备、会话为核心。它当前公开文档/README 描述：新版集群以 Controller、Slot、Channel 为核心；Slot Raft Group 对用户、频道、成员关系、会话、插件绑定和 Channel 运行时元数据进行分片，默认通过 256 个逻辑 Hash Slot 路由；Channel 维护有序消息日志、副本、提交进度和保留边界；存储使用 Pebble 作为本地持久化的一部分，Controller/Slot/Channel 使用多节点复制模型；Proxy Node 客户端接入与 Data Node 存储处理分离。
@@ -90,7 +82,6 @@ Rust WebSocket 实现可选用 `axum::extract::ws`（与 Axum 集成，使用方
 | 关系型消息表 + 按用户状态表 | Zulip、Mattermost | `message` 存消息；`user_message`/成员状态存每个用户的未读/已读/标星等；频道/房间作为关联 | 查询灵活、约束/事务强、适合关系业务 | 大群每成员行会膨胀；大表需要索引、分区、读写分离 |
 | 关系型消息表 + 房间/用户序号 | Syncwave、部分现代系统 | `messages` 一行一条，`room_seq` 顺序，`room_members` 存 last_read/可见边界；大群不复制每成员消息 | 少写放大、强事务、易恢复、适合按房间分片 | 房间热点写入需锁/分片；跨房间列表需索引/目录 |
 | 每频道消息日志/片段存储 | WuKongIM、部分专门 IM 引擎 | Channel 维护有序日志/副本/保留边界，独立于外置数据库 | 顺序和分区天然，扩展/复制模型清晰 | 引入自定义存储/复制能力，和关系业务/事务的集成成本高 |
-| 文档/集合存储 | OpenIM、部分 Mongo IM | 会话/消息文档，seq、时间、会话索引；Redis 缓存 | 模型灵活、水平分片简单 | 约束/事务/复杂关系弱，应用需补一致性 |
 | 内存连接 + 持久存储 | goim/网关系统 | 连接只在接入节点内存，路由/订阅按 bucket；消息靠 DB/MQ/历史 | 接入层轻、连接扩展直接 | 连接节点无业务真相；节点丢失、重连和同步要独立处理 |
 
 ### 3.1 Zulip 的 Message + UserMessage
@@ -135,7 +126,6 @@ Java/Netty 用 EventLoop 线程亲和、Pipeline、watermark、IdleStateHandler 
 |---|---|---|---|---|
 | Matrix Synapse | `/sync?since=token` | 房间事件、状态、设备/账户数据增量 | 每设备独立 token | 初始同步昂贵，需隔离/分页 |
 | Zulip | 事件队列 + `last_event_id` | 在线事件、消息/状态更新 | 客户端队列表 | RabbitMQ/Tornado 推送 |
-| OpenIM | 会话 seq + 本地 SDK 游标 | 会话消息/离线同步 | 客户端本地存储 | 公开资料强调 write-diffusion sync |
 | Tinode | topic seq + 历史拉取 | topic 消息/状态 | 多 session | 多端一致性需按版本核验 |
 | WuKongIM | 频道消息 seq + 会话/设备模型 | 消息、离线同步 | 设备/会话概念 | 新版本自建 Pebble/Raft 存储 |
 | Mattermost/Rocket.Chat/Stoat | 业务数据库 + 实时事件 + 历史接口 | 历史/未读/实时 | 多会话/多设备 | 公开架构不一定承诺统一持久用户游标 |
@@ -147,7 +137,7 @@ Syncwave 采用比“只保存 room_seq”更完整的同步模型：`room_seq` 
 ### 6.1 传输与应用层协议
 
 - **客户端 ↔ 服务端**：首选 **WebSocket over TLS**（RFC 6455）；REST/查询使用 HTTP/JSON。WebSocket 是经过长期验证的双向长连接标准，浏览器、移动端和 Rust/TypeScript 生态支持完整。SSE 适合服务端单向事件流，但客户端发送命令、已读、心跳等仍需 HTTP，不适合作为主双向连接替代品。
-- **应用层协议**：IM 没有必须采用的唯一应用层协议。OpenIM/WuKongIM 等通常定义自己的帧/消息格式；Mattermost 使用 JSON WSS；Stoat 使用 JSON（公开资料还提到 MessagePack）。Syncwave 可以采用版本化 envelope：`version`/`type`/`request_id`/`event_id` + 业务 payload。高并发/移动流量优先时用 **Protobuf 二进制 WebSocket 帧**（Rust `prost`/`tonic-build`、前端生成代码）；首期以快速落地为目标也可以用严格 schema 的 JSON，但必须版本化并预留向二进制兼容迁移的窗口。不要自创 TCP 二进制协议，除非有明确的移动网络/性能需求和长期协议团队。
+- **应用层协议**：IM 没有必须采用的唯一应用层协议。Mattermost 使用 JSON WSS；Stoat 使用 JSON（公开资料还提到 MessagePack）。Syncwave 可以采用版本化 envelope：`version`/`type`/`request_id`/`event_id` + 业务 payload。高并发/移动流量优先时用 **Protobuf 二进制 WebSocket 帧**（Rust `prost`/`tonic-build`、前端生成代码）；首期以快速落地为目标也可以用严格 schema 的 JSON，但必须版本化并预留向二进制兼容迁移的窗口。不要自创 TCP 二进制协议，除非有明确的移动网络/性能需求和长期协议团队。
 - **内部服务**：同步命令/查询优先版本化 HTTP/JSON 或 gRPC/Tonic（有明确性能和 schema 收益时）；异步事件用 NATS JetStream；节点瞬时推送用 Core NATS；文件上传下载用 HTTPS 预签名/S3 协议。
 - **其他成熟标准**：gRPC/HTTP2 适合内部 RPC，Tonic 是 Rust 的 gRPC over HTTP/2 实现；QUIC/Quinn 适合移动网络改善连接迁移/多路复用，但可采用性取决于客户端、网络中间盒和团队运维，不能因为它“新”就替换 WebSocket；MQTT 适合 IoT/推送受限设备，不是通用多人 IM 的首选；XMPP/Matrix 适合需要开放联邦互操作的产品，但协议/联邦/状态复杂度不属于 Syncwave 首期。
 
@@ -161,7 +151,6 @@ Syncwave 采用比“只保存 room_seq”更完整的同步模型：`room_seq` 
 
 ## 7. 对 Syncwave 的落地结论
 
-1. **保持现有核心选择**：Collaboration PostgreSQL 本地事务 + `room_seq` + 同步日志 + Outbox；JetStream 持久事件；Redis 租约；Core NATS 瞬时节点推送；Realtime Gateway/Router 分离。参考 WuKongIM 的房间/频道顺序与分片思想，但不自研 Raft 存储；参考 OpenIM 的网关/msgtransfer/push 分离，但不把 MQ 写入当作业务提交完成。
 2. **消息表先收敛为关系模型**：`rooms` + `room_members` + `messages` + 同步日志 + `outbox_events`；不在首期为大群复制每成员消息行。后续按房间/时间分区、归档、分片，热点房间独立分片；具体容量由压测冻结。
 3. **连接管理层采用 Rust 组合栈**：Tokio/Axum 或独立网关 + WebSocket 库 + 有界 mpsc + 连接注册表 + Redis 租约；不需要寻找 Netty 单体替代品，也不用引入复杂 actor 框架作为默认。若自定义帧/超高性能需求，评估 `tokio-tungstenite`、`fastwebsockets` 和 `tokio_util::codec` 的压测结果。
 4. **多端同步以统一 `/sync` 为对外协议**：内部组合房间序号、变更日志、用户控制日志和通知游标；游标不透明、版本化、可过期重置；实时推送永远只是加速。
@@ -170,10 +159,6 @@ Syncwave 采用比“只保存 room_seq”更完整的同步模型：`room_seq` 
 
 ## 8. 参考链接
 
-- [OpenIM Go module](https://pkg.go.dev/github.com/openimsdk/open-im-server/v3)
-- [OpenIM GitHub](https://github.com/openimsdk/open-im-server)
-- [OpenIM architecture article](https://cloud.tencent.cn/developer/article/1853605)
-- [OpenIM Write Diffusion Sync](https://doc.rentsoft.cn/blog/golang/architectural/7)
 - [WuKongIM GitHub](https://github.com/WuKongIM/WuKongIM)
 - [WuKongIM 核心概念](https://origin-docs.githubim.com/zh/guide/core-concepts/)
 - [WuKongIM 文档](https://origin-docs.githubim.com/zh/)
