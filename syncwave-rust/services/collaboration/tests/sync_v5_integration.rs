@@ -114,6 +114,35 @@ async fn identity_user(prefix: &str) -> (SnowflakeId, String) {
     (user_id, body["access_token"].as_str().unwrap().to_string())
 }
 
+async fn identity_rest(
+    method: &str,
+    path: &str,
+    access_token: &str,
+    body: Option<Value>,
+) -> (reqwest::StatusCode, Value) {
+    let base = env("SYNCWAVE_IDENTITY_INTERNAL_URL");
+    let client = reqwest::Client::new();
+    let method = reqwest::Method::from_bytes(method.as_bytes()).expect("valid HTTP method");
+    let mut request = client
+        .request(method, format!("{base}{path}"))
+        .bearer_auth(access_token);
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    let response = request.send().await.expect("real Identity HTTP request");
+    let status = response.status();
+    let text = response
+        .text()
+        .await
+        .expect("real Identity HTTP response body");
+    let value = if text.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_str(&text).expect("real Identity HTTP JSON response")
+    };
+    (status, value)
+}
+
 fn snowflake_id(value: &Value) -> SnowflakeId {
     value
         .as_str()
@@ -186,9 +215,13 @@ fn items(page: &Value, segment: &str) -> Vec<Value> {
     page[segment]["items"].as_array().unwrap().clone()
 }
 
-const SYNC_V5_SEGMENTS: [&str; 9] = [
+const SYNC_V5_SEGMENTS: [&str; 13] = [
     "control",
     "rooms",
+    "conversations",
+    "profile",
+    "user_commands",
+    "client_configs",
     "groups",
     "group_members",
     "group_join_requests",
@@ -211,6 +244,16 @@ async fn sync_full_round(
     let mut groups = Vec::new();
     let mut group_members = Vec::new();
     let mut group_join_requests = Vec::new();
+    let mut profile = Vec::new();
+    let mut user_commands = Vec::new();
+    let mut client_configs = Vec::new();
+    let mut control = Vec::new();
+    let mut rooms = Vec::new();
+    let mut conversations = Vec::new();
+    let mut contacts = Vec::new();
+    let mut friend_requests = Vec::new();
+    let mut blocks = Vec::new();
+    let mut sticker_favorites = Vec::new();
     let mut pages = 0usize;
     loop {
         let (status, page) = sync_call(
@@ -224,9 +267,33 @@ async fn sync_full_round(
         )
         .await;
         assert_eq!(status, StatusCode::OK, "sync v5 page: {page}");
+        let mut segment_keys: Vec<&str> = page
+            .as_object()
+            .expect("sync page object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        segment_keys.sort_unstable();
+        let mut expected_keys = SYNC_V5_SEGMENTS.to_vec();
+        expected_keys.push("token");
+        expected_keys.sort_unstable();
+        assert_eq!(
+            segment_keys, expected_keys,
+            "only the final sync segments may be emitted"
+        );
         groups.extend(items(&page, "groups"));
         group_members.extend(items(&page, "group_members"));
         group_join_requests.extend(items(&page, "group_join_requests"));
+        profile.extend(items(&page, "profile"));
+        user_commands.extend(items(&page, "user_commands"));
+        client_configs.extend(items(&page, "client_configs"));
+        control.extend(items(&page, "control"));
+        rooms.extend(items(&page, "rooms"));
+        conversations.extend(items(&page, "conversations"));
+        contacts.extend(items(&page, "contacts"));
+        friend_requests.extend(items(&page, "friend_requests"));
+        blocks.extend(items(&page, "blocks"));
+        sticker_favorites.extend(items(&page, "sticker_favorites"));
         current = Some(page["token"].as_str().expect("sync token").to_string());
         pages += 1;
         let round_complete = SYNC_V5_SEGMENTS
@@ -245,6 +312,16 @@ async fn sync_full_round(
             "groups": groups,
             "group_members": group_members,
             "group_join_requests": group_join_requests,
+            "profile": profile,
+            "user_commands": user_commands,
+            "client_configs": client_configs,
+            "control": control,
+            "rooms": rooms,
+            "conversations": conversations,
+            "contacts": contacts,
+            "friend_requests": friend_requests,
+            "blocks": blocks,
+            "sticker_favorites": sticker_favorites,
         }),
         current.expect("completed sync token"),
         pages,
@@ -638,6 +715,350 @@ async fn sync_v5_enumerates_contacts_requests_blocks_with_pagination() {
     pool.close().await;
 }
 
+#[tokio::test]
+async fn sync_v5_final_authority_round_covers_every_final_fragment() {
+    let (app, pool) = test_app(5401).await;
+    let service_token = env("SYNCWAVE_COLLABORATION_SERVICE_REALTIME_TOKEN");
+    let (a, a_token) = identity_user("synfa").await;
+    let (b, b_token) = identity_user("synfb").await;
+    let (c, c_token) = identity_user("synfc").await;
+    let (d, d_token) = identity_user("synfd").await;
+    let (e, _e_token) = identity_user("synfe").await;
+    let (_f, f_token) = identity_user("synff").await;
+    let (g, _g_token) = identity_user("synfg").await;
+    make_friends(&app, &a_token, &b_token, b).await;
+    make_friends(&app, &a_token, &c_token, c).await;
+    make_friends(&app, &a_token, &d_token, d).await;
+
+    let (status, outgoing) = call(
+        &app,
+        "POST",
+        "/v1/contacts/requests",
+        Some(&a_token),
+        &[],
+        Some(json!({"target_id": e, "message": "outgoing e"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "outgoing request: {outgoing}");
+    let outgoing_id = snowflake_id(&outgoing["request"]["id"]);
+    let (status, incoming) = call(
+        &app,
+        "POST",
+        "/v1/contacts/requests",
+        Some(&f_token),
+        &[],
+        Some(json!({"target_id": a, "message": "incoming a"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "incoming request: {incoming}");
+    let incoming_id = snowflake_id(&incoming["request"]["id"]);
+    let (status, _) = call(
+        &app,
+        "PUT",
+        &format!("/v1/contacts/blocks/{g}"),
+        Some(&a_token),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let group1 = create_sync_group(&app, &a_token, &unique("synf-g1-"), &[b], 1).await;
+    let group2 = create_sync_group(&app, &a_token, &unique("synf-g2-"), &[c], 0).await;
+    let group1_id = snowflake_id(&group1["id"]);
+    let group2_id = snowflake_id(&group2["id"]);
+    let (status, direct) = call(
+        &app,
+        "POST",
+        "/v1/rooms",
+        Some(&a_token),
+        &[],
+        Some(json!({"type": "direct", "member_ids": [b]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "direct room: {direct}");
+    let direct_id = snowflake_id(&direct["id"]);
+    let (status, join_request) = call(
+        &app,
+        "POST",
+        &format!("/v1/rooms/{group1_id}/join-requests"),
+        Some(&c_token),
+        &[],
+        Some(json!({"message": "join final sync group"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "join request: {join_request}");
+    let join_request_id = snowflake_id(&join_request["request"]["id"]);
+    let (status, patched_conversation) = call(
+        &app,
+        "PATCH",
+        &format!("/v1/conversations/{group1_id}"),
+        Some(&a_token),
+        &[],
+        Some(json!({"recv_msg_opt": 1})),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "conversation receive setting: {patched_conversation}"
+    );
+    assert_eq!(patched_conversation["recv_msg_opt"], 1);
+
+    let (status, _) = identity_rest(
+        "PATCH",
+        "/v1/users/me",
+        &a_token,
+        Some(json!({
+            "display_name": "Final Sync A",
+            "bio": "final sync composite",
+            "avatar_url": "https://avatar.example.test/final.png",
+            "ex": "final-sync-ex",
+        })),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    let (status, _) = identity_rest(
+        "PUT",
+        &format!("/v1/users/{a}/global-recv-opt"),
+        &a_token,
+        Some(json!({"global_recv_msg_opt": 1})),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    for (command_type, uuid) in [(2, "alpha"), (7, "beta")] {
+        let (status, command) = identity_rest(
+            "POST",
+            &format!("/v1/users/{a}/commands"),
+            &a_token,
+            Some(json!({
+                "type": command_type,
+                "uuid": uuid,
+                "value": format!("value-{uuid}"),
+            })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            reqwest::StatusCode::CREATED,
+            "command {uuid}: {command}"
+        );
+    }
+    let (status, _) = identity_rest(
+        "PUT",
+        &format!("/v1/users/{a}/client-config"),
+        &a_token,
+        Some(json!({"configs": {"cfg_a": "va", "cfg_b": "vb"}})),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::NO_CONTENT);
+    let sticker_file = next_test_id(5410);
+    let favorite_version: i64 =
+        sqlx::query_scalar("SELECT nextval('user_sticker_favorite_version_seq')")
+            .fetch_one(&pool)
+            .await
+            .expect("sticker favorite version");
+    sqlx::query(
+        "INSERT INTO user_sticker_favorites (user_id, file_id, favorite_version) \
+         VALUES ($1, $2, $3)",
+    )
+    .bind(a)
+    .bind(sticker_file)
+    .bind(favorite_version)
+    .execute(&pool)
+    .await
+    .expect("seed real sticker favorite");
+
+    let (status, profile) = identity_rest("GET", "/v1/users/me", &a_token, None).await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(profile["global_recv_msg_opt"], 1);
+    let (status, commands) =
+        identity_rest("GET", &format!("/v1/users/{a}/commands"), &a_token, None).await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    let expected_commands = commands["commands"].as_array().expect("commands").clone();
+    let (status, configs) = identity_rest(
+        "GET",
+        &format!("/v1/users/{a}/client-config/page?limit=100"),
+        &a_token,
+        None,
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    let expected_configs = configs["configs"].as_array().expect("configs").clone();
+
+    let device1 = next_test_id(5402);
+    let session1 = next_test_id(5403);
+    let (round1, token1, pages1) =
+        sync_full_round(&app, &service_token, a, device1, session1, None, 1).await;
+    assert!(pages1 > 1, "final round must paginate with limit=1");
+    assert!(token1.starts_with("v5."));
+    let profile_items = round1["profile"].as_array().expect("profile");
+    assert_eq!(profile_items.len(), 1, "profile is emitted once per round");
+    assert_eq!(&profile_items[0], &profile);
+    assert_eq!(round1["user_commands"], json!(expected_commands));
+    assert_eq!(round1["client_configs"], json!(expected_configs));
+
+    let mut contact_ids: Vec<SnowflakeId> = round1["contacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| snowflake_id(&item["user_id"]))
+        .collect();
+    let mut expected_contacts = vec![b, c, d];
+    contact_ids.sort();
+    expected_contacts.sort();
+    assert_eq!(contact_ids, expected_contacts);
+    let mut request_ids: Vec<SnowflakeId> = round1["friend_requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| snowflake_id(&item["id"]))
+        .collect();
+    let mut expected_requests = vec![outgoing_id, incoming_id];
+    request_ids.sort();
+    expected_requests.sort();
+    assert_eq!(request_ids, expected_requests);
+    assert_eq!(
+        round1["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| snowflake_id(&item["user_id"]))
+            .collect::<Vec<_>>(),
+        vec![g]
+    );
+    assert_eq!(
+        round1["sticker_favorites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| snowflake_id(&item["file_id"]))
+            .collect::<Vec<_>>(),
+        vec![sticker_file]
+    );
+    let mut group_ids: Vec<SnowflakeId> = round1["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| snowflake_id(&item["id"]))
+        .collect();
+    let mut expected_groups = vec![group1_id, group2_id];
+    group_ids.sort();
+    expected_groups.sort();
+    assert_eq!(group_ids, expected_groups);
+    let member_pairs: Vec<(SnowflakeId, SnowflakeId)> = round1["group_members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            (
+                snowflake_id(&item["room_id"]),
+                snowflake_id(&item["user_id"]),
+            )
+        })
+        .collect();
+    assert_eq!(member_pairs.len(), 4);
+    for expected in [
+        (group1_id, a),
+        (group1_id, b),
+        (group2_id, a),
+        (group2_id, c),
+    ] {
+        assert!(member_pairs.contains(&expected));
+    }
+    let requests = round1["group_join_requests"].as_array().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["id"], join_request_id.to_string());
+    assert_eq!(requests[0]["room_id"], group1_id.to_string());
+    assert_eq!(requests[0]["user_id"], c.to_string());
+    assert_eq!(requests[0]["direction"], "incoming");
+    assert_eq!(requests[0]["status"], "pending");
+
+    let mut room_ids: Vec<SnowflakeId> = round1["rooms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| snowflake_id(&item["id"]))
+        .collect();
+    let mut expected_rooms = vec![group1_id, group2_id, direct_id];
+    room_ids.sort();
+    expected_rooms.sort();
+    assert_eq!(room_ids, expected_rooms);
+    let conversations = round1["conversations"].as_array().unwrap();
+    assert_eq!(conversations.len(), 3);
+    for conversation in conversations {
+        let room_id = snowflake_id(&conversation["room_id"]);
+        if room_id == group1_id {
+            assert_eq!(
+                conversation["recv_msg_opt"], 1,
+                "conversation-level notification receive setting must be authoritative"
+            );
+        }
+        let (status, over_http) = call(
+            &app,
+            "GET",
+            &format!("/v1/conversations/{room_id}"),
+            Some(&a_token),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "HTTP conversation {room_id}");
+        assert_eq!(conversation, &over_http);
+    }
+    assert!(round1["control"].as_array().unwrap().iter().all(|item| {
+        matches!(
+            item["event_type"].as_str(),
+            Some("room.added") | Some("room.removed")
+        )
+    }));
+
+    let device2 = next_test_id(5404);
+    let session2 = next_test_id(5405);
+    let (round2, token2, _) =
+        sync_full_round(&app, &service_token, a, device2, session2, None, 1).await;
+    assert!(token2.starts_with("v5."));
+    for segment in SYNC_V5_SEGMENTS {
+        assert_eq!(
+            round1[segment], round2[segment],
+            "two devices must converge on final segment {segment}"
+        );
+    }
+
+    let (status, _) = identity_rest(
+        "PATCH",
+        "/v1/users/me",
+        &a_token,
+        Some(json!({"display_name": "Final Sync A Updated"})),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    let (status, _) = identity_rest(
+        "POST",
+        &format!("/v1/users/{a}/commands"),
+        &a_token,
+        Some(json!({"type": 9, "uuid": "gamma", "value": "value-gamma"})),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::CREATED);
+    let (status, updated_profile) = identity_rest("GET", "/v1/users/me", &a_token, None).await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    let (status, updated_commands) =
+        identity_rest("GET", &format!("/v1/users/{a}/commands"), &a_token, None).await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    let expected_updated_commands = updated_commands["commands"].as_array().unwrap().clone();
+    let (replayed, replay_token, _) =
+        sync_full_round(&app, &service_token, a, device1, session1, Some(&token1), 1).await;
+    assert!(replay_token.starts_with("v5."));
+    assert_eq!(
+        replayed["profile"].as_array().unwrap(),
+        &vec![updated_profile]
+    );
+    assert_eq!(replayed["user_commands"], json!(expected_updated_commands));
+    assert!(replayed["profile"].as_array().unwrap().len() == 1);
+
+    pool.close().await;
+}
 #[tokio::test]
 async fn sync_v5_rooms_include_group_fields_and_membership_muted_until() {
     let (app, pool) = test_app(5055).await;
@@ -1244,5 +1665,651 @@ async fn group_ids_and_group_changes_are_snapshot_paginated_and_reset_safe() {
     assert_eq!(error["error"]["reset_scope"], "group_changes");
 
     let _ = (a, a_token, initial_cursor);
+    pool.close().await;
+}
+
+async fn set_room_sequence(room_id: SnowflakeId, sequence: i64) {
+    let client =
+        redis::Client::open(env("SYNCWAVE_MESSAGE_REDIS_URL").as_str()).expect("real Redis client");
+    let mut connection = client
+        .get_multiplexed_async_connection()
+        .await
+        .expect("real Redis connection");
+    let _: () = redis::cmd("SET")
+        .arg(format!("syncwave:message:room:{room_id}:seq"))
+        .arg(sequence)
+        .query_async(&mut connection)
+        .await
+        .expect("set real Redis room sequence");
+}
+
+async fn delete_room_sequence(room_id: SnowflakeId) {
+    let client =
+        redis::Client::open(env("SYNCWAVE_MESSAGE_REDIS_URL").as_str()).expect("real Redis client");
+    let mut connection = client
+        .get_multiplexed_async_connection()
+        .await
+        .expect("real Redis connection");
+    let _: () = redis::cmd("DEL")
+        .arg(format!("syncwave:message:room:{room_id}:seq"))
+        .query_async(&mut connection)
+        .await
+        .expect("delete real Redis room sequence");
+}
+
+fn sorted_conversations(page: &Value) -> Vec<Value> {
+    let mut conversations = items(page, "conversations");
+    conversations.sort_by_key(|item| snowflake_id(&item["room_id"]));
+    conversations
+}
+
+#[tokio::test]
+async fn sync_v5_conversations_match_http_dual_device_and_fail_closed() {
+    let (app, pool) = test_app(5060).await;
+    let service_token = env("SYNCWAVE_COLLABORATION_SERVICE_REALTIME_TOKEN");
+    let (a, a_token) = identity_user("syncva").await;
+    let (b, b_token) = identity_user("syncvb").await;
+    make_friends(&app, &a_token, &b_token, b).await;
+    let group1 = create_sync_group(&app, &a_token, &unique("sync-conv-1-"), &[b], 0).await;
+    let group2 = create_sync_group(&app, &a_token, &unique("sync-conv-2-"), &[b], 0).await;
+    let group3 = create_sync_group(&app, &a_token, &unique("sync-conv-3-"), &[b], 0).await;
+    let room1 = snowflake_id(&group1["id"]);
+    let room2 = snowflake_id(&group2["id"]);
+    let room3 = snowflake_id(&group3["id"]);
+
+    let (status, patched) = call(
+        &app,
+        "PATCH",
+        &format!("/v1/conversations/{room1}"),
+        Some(&a_token),
+        &[],
+        Some(json!({
+            "pinned": true,
+            "recv_msg_opt": 1,
+            "is_msg_destruct": true,
+            "msg_destruct_time": 300
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "patch conversation: {patched}");
+    assert_eq!(patched["pinned"], true);
+    assert_eq!(patched["recv_msg_opt"], 1);
+    assert_eq!(patched["is_msg_destruct"], true);
+    assert_eq!(patched["msg_destruct_time"], 300);
+    let (status, hidden) = call(
+        &app,
+        "DELETE",
+        &format!("/v1/conversations/{room2}"),
+        Some(&a_token),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "hide conversation: {hidden}");
+    assert_eq!(hidden["hidden"], true);
+
+    let mut expected_views = Vec::new();
+    for room_id in [room1, room2, room3] {
+        let (status, view) = call(
+            &app,
+            "GET",
+            &format!("/v1/conversations/{room_id}"),
+            Some(&a_token),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "HTTP conversation {room_id}: {view}"
+        );
+        expected_views.push(view);
+    }
+    expected_views.sort_by_key(|item| snowflake_id(&item["room_id"]));
+
+    let device1 = next_test_id(5071);
+    let session1 = next_test_id(5072);
+    let (status, page1) = sync_call(&app, &service_token, a, device1, session1, None, 100).await;
+    assert_eq!(status, StatusCode::OK, "conversation sync: {page1}");
+    assert_eq!(
+        page1["conversations"]["items"]
+            .as_array()
+            .expect("conversations items")
+            .len(),
+        3
+    );
+    assert_eq!(page1["conversations"]["has_more"], false);
+    assert_eq!(
+        sorted_conversations(&page1),
+        expected_views,
+        "sync conversations must be the same ConversationView facts as HTTP"
+    );
+    let control_items = items(&page1, "control");
+    assert!(
+        !control_items.is_empty(),
+        "room.added control events must remain present"
+    );
+    assert!(
+        control_items.iter().all(|item| {
+            matches!(
+                item["event_type"].as_str(),
+                Some("room.added") | Some("room.removed")
+            )
+        }),
+        "conversation.changed must not be projected into the room control page"
+    );
+    let synced_room1 = sorted_conversations(&page1)
+        .into_iter()
+        .find(|item| snowflake_id(&item["room_id"]) == room1)
+        .expect("room1 conversation in sync");
+    assert_eq!(synced_room1["pinned"], true);
+    assert_eq!(synced_room1["recv_msg_opt"], 1);
+    assert_eq!(synced_room1["is_msg_destruct"], true);
+    let synced_room2 = sorted_conversations(&page1)
+        .into_iter()
+        .find(|item| snowflake_id(&item["room_id"]) == room2)
+        .expect("hidden room2 conversation in sync");
+    assert_eq!(synced_room2["hidden"], true);
+
+    let (status, changes) = call(
+        &app,
+        "GET",
+        "/v1/conversations/changes?limit=50",
+        Some(&a_token),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "conversation changes: {changes}");
+    let changed_items = changes["items"].as_array().expect("changed items");
+    assert_eq!(changed_items.len(), 3);
+
+    let device_b = next_test_id(5073);
+    let session_b = next_test_id(5074);
+    let (status, b_page) = sync_call(&app, &service_token, b, device_b, session_b, None, 100).await;
+    assert_eq!(status, StatusCode::OK, "B conversation sync: {b_page}");
+    let b_room1 = items(&b_page, "conversations")
+        .into_iter()
+        .find(|item| snowflake_id(&item["room_id"]) == room1)
+        .expect("B sees room1");
+    assert_eq!(b_room1["pinned"], false);
+    assert_eq!(b_room1["recv_msg_opt"], 0);
+    let b_room2 = items(&b_page, "conversations")
+        .into_iter()
+        .find(|item| snowflake_id(&item["room_id"]) == room2)
+        .expect("B sees room2");
+    assert_eq!(b_room2["hidden"], false);
+
+    let device2 = next_test_id(5075);
+    let session2 = next_test_id(5076);
+    let (status, page2) = sync_call(&app, &service_token, a, device2, session2, None, 100).await;
+    assert_eq!(status, StatusCode::OK, "second device: {page2}");
+    assert_eq!(
+        page2["conversations"]["items"], page1["conversations"]["items"],
+        "two devices must converge on the same conversation authority set"
+    );
+
+    let device3 = next_test_id(5077);
+    let session3 = next_test_id(5078);
+    let mut since: Option<String> = None;
+    let mut paginated = Vec::new();
+    let mut pages = 0usize;
+    let mut saw_more = false;
+    loop {
+        let (status, page) = sync_call(
+            &app,
+            &service_token,
+            a,
+            device3,
+            session3,
+            since.as_deref(),
+            1,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "conversation page: {page}");
+        let has_more = page["conversations"]["has_more"]
+            .as_bool()
+            .expect("conversations has_more");
+        saw_more |= has_more;
+        paginated.extend(items(&page, "conversations"));
+        since = Some(page["token"].as_str().expect("token").to_string());
+        pages += 1;
+        if !has_more {
+            break;
+        }
+        assert!(pages < 100, "conversation sync did not complete");
+    }
+    assert!(
+        saw_more,
+        "limit=1 must paginate the conversation collection"
+    );
+    assert!(pages > 1);
+    paginated.sort_by_key(|item| snowflake_id(&item["room_id"]));
+    assert_eq!(
+        paginated, expected_views,
+        "pagination must return the complete conversation set exactly once"
+    );
+
+    let last_token = since.expect("last sync token");
+    let tampered = format!("{last_token}x");
+    let (status, error) = sync_call(
+        &app,
+        &service_token,
+        a,
+        device3,
+        session3,
+        Some(&tampered),
+        1,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["error"]["code"], "invalid_cursor");
+    assert!(
+        error.get("token").is_none(),
+        "failed sync must not issue a token"
+    );
+
+    let (restarted_app, restarted_pool) = test_app(5069).await;
+    let device_restart = next_test_id(5079);
+    let session_restart = next_test_id(5080);
+    let (status, restarted) = sync_call(
+        &restarted_app,
+        &service_token,
+        a,
+        device_restart,
+        session_restart,
+        None,
+        100,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "restarted service: {restarted}");
+    let mut restarted_views = sorted_conversations(&restarted);
+    restarted_views.sort_by_key(|item| snowflake_id(&item["room_id"]));
+    assert_eq!(restarted_views, expected_views);
+
+    let last_seq: i64 = sqlx::query_scalar("SELECT last_seq FROM rooms WHERE id = $1")
+        .bind(room1)
+        .fetch_one(&pool)
+        .await
+        .expect("read room1 last_seq");
+    delete_room_sequence(room1).await;
+    let device_fail = next_test_id(5081);
+    let session_fail = next_test_id(5082);
+    let (status, failed) = sync_call(
+        &app,
+        &service_token,
+        a,
+        device_fail,
+        session_fail,
+        None,
+        100,
+    )
+    .await;
+    set_room_sequence(room1, last_seq).await;
+    assert_eq!(
+        status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "missing sequence must fail closed: {failed}"
+    );
+    assert_eq!(failed["error"]["code"], "message_state_unavailable");
+    assert!(
+        failed.get("token").is_none(),
+        "failed sync must not issue a token"
+    );
+
+    let (status, retried) = sync_call(
+        &app,
+        &service_token,
+        a,
+        device_fail,
+        session_fail,
+        None,
+        100,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "retry after state recovery: {retried}"
+    );
+    assert_eq!(sorted_conversations(&retried), expected_views);
+
+    restarted_pool.close().await;
+    pool.close().await;
+}
+
+fn assert_identity_round(
+    round: &Value,
+    expected_profile: &Value,
+    expected_commands: &[Value],
+    expected_configs: &[Value],
+) {
+    let profiles = round["profile"].as_array().expect("profile sync items");
+    assert_eq!(
+        profiles.len(),
+        1,
+        "the profile authority must be emitted exactly once per sync round"
+    );
+    assert_eq!(&profiles[0], expected_profile);
+    assert_eq!(
+        round["user_commands"]
+            .as_array()
+            .expect("user command sync items")
+            .as_slice(),
+        expected_commands
+    );
+    assert_eq!(
+        round["client_configs"]
+            .as_array()
+            .expect("client config sync items")
+            .as_slice(),
+        expected_configs
+    );
+}
+
+#[tokio::test]
+async fn sync_v5_identity_profile_settings_and_permissions_are_authoritative_across_devices() {
+    let (app, pool) = test_app(5083).await;
+    let service_token = env("SYNCWAVE_COLLABORATION_SERVICE_REALTIME_TOKEN");
+    let (user, access) = identity_user("syncid").await;
+
+    for (command_type, uuid, value, ex) in [
+        (2, "alpha", "v2a", "e2a"),
+        (7, "beta", "v7b", ""),
+        (7, "zeta", "v7z", "e7z"),
+    ] {
+        let (status, created) = identity_rest(
+            "POST",
+            &format!("/v1/users/{user}/commands"),
+            &access,
+            Some(json!({
+                "type": command_type,
+                "uuid": uuid,
+                "value": value,
+                "ex": ex,
+            })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            reqwest::StatusCode::CREATED,
+            "create command: {created}"
+        );
+    }
+    let (status, _) = identity_rest(
+        "PUT",
+        &format!("/v1/users/{user}/client-config"),
+        &access,
+        Some(json!({"configs": {"cfg_a": "va", "cfg_b": "vb", "cfg_c": "vc"}})),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::NO_CONTENT);
+    let (status, profile) = identity_rest(
+        "PATCH",
+        "/v1/users/me",
+        &access,
+        Some(json!({
+            "display_name": "Sync Identity A",
+            "bio": "identity sync profile",
+            "avatar_url": "https://avatar.example.test/a.png",
+            "ex": "identity-ex",
+        })),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "patch profile: {profile}");
+    let (status, _) = identity_rest(
+        "PUT",
+        &format!("/v1/users/{user}/global-recv-opt"),
+        &access,
+        Some(json!({"global_recv_msg_opt": 1})),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+
+    let fetch_expected = || async {
+        let (status, profile) = identity_rest("GET", "/v1/users/me", &access, None).await;
+        assert_eq!(status, reqwest::StatusCode::OK);
+        let (status, commands) =
+            identity_rest("GET", &format!("/v1/users/{user}/commands"), &access, None).await;
+        assert_eq!(status, reqwest::StatusCode::OK);
+        let (status, configs) = identity_rest(
+            "GET",
+            &format!("/v1/users/{user}/client-config/page?limit=100"),
+            &access,
+            None,
+        )
+        .await;
+        assert_eq!(status, reqwest::StatusCode::OK);
+        (
+            profile,
+            commands["commands"]
+                .as_array()
+                .expect("public commands")
+                .clone(),
+            configs["configs"]
+                .as_array()
+                .expect("public client configs")
+                .clone(),
+        )
+    };
+    let (expected_profile, expected_commands, expected_configs) = fetch_expected().await;
+    assert_eq!(expected_profile["global_recv_msg_opt"], 1);
+    assert_eq!(expected_profile["app_manager_level"], 0);
+    assert_eq!(expected_commands.len(), 3);
+    assert_eq!(expected_configs.len(), 3);
+
+    let device1 = next_test_id(5084);
+    let session1 = next_test_id(5085);
+    let device2 = next_test_id(5086);
+    let session2 = next_test_id(5087);
+    let (round1, token1, _) =
+        sync_full_round(&app, &service_token, user, device1, session1, None, 100).await;
+    let (round2, token2, _) =
+        sync_full_round(&app, &service_token, user, device2, session2, None, 100).await;
+    assert_identity_round(
+        &round1,
+        &expected_profile,
+        &expected_commands,
+        &expected_configs,
+    );
+    assert_identity_round(
+        &round2,
+        &expected_profile,
+        &expected_commands,
+        &expected_configs,
+    );
+
+    let (status, profile) = identity_rest(
+        "PATCH",
+        "/v1/users/me",
+        &access,
+        Some(json!({
+            "display_name": "Sync Identity A Updated",
+            "bio": "identity sync profile 2",
+            "avatar_url": null,
+            "ex": "identity-ex-2",
+        })),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "patch profile: {profile}");
+    let (status, _) = identity_rest(
+        "PUT",
+        &format!("/v1/users/{user}/global-recv-opt"),
+        &access,
+        Some(json!({"global_recv_msg_opt": 2})),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    let (status, _) = identity_rest(
+        "DELETE",
+        &format!("/v1/users/{user}/commands/7/beta"),
+        &access,
+        None,
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::NO_CONTENT);
+    let (status, _) = identity_rest(
+        "POST",
+        &format!("/v1/users/{user}/commands"),
+        &access,
+        Some(json!({"type": 9, "uuid": "delta", "value": "v9d"})),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::CREATED);
+    let (status, _) = identity_rest(
+        "PUT",
+        &format!("/v1/users/{user}/client-config"),
+        &access,
+        Some(json!({"configs": {"cfg_a": "va2", "cfg_d": "vd"}})),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::NO_CONTENT);
+    let (status, _) = identity_rest(
+        "DELETE",
+        &format!("/v1/users/{user}/client-config"),
+        &access,
+        Some(json!({"keys": ["cfg_b"]})),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::NO_CONTENT);
+
+    let (updated_profile, updated_commands, updated_configs) = fetch_expected().await;
+    assert_eq!(updated_profile["display_name"], "Sync Identity A Updated");
+    assert_eq!(updated_profile["avatar_url"], Value::Null);
+    assert_eq!(updated_profile["global_recv_msg_opt"], 2);
+    assert_eq!(updated_commands.len(), 3);
+    assert_eq!(updated_configs.len(), 3);
+
+    let (round1_after, _, _) = sync_full_round(
+        &app,
+        &service_token,
+        user,
+        device1,
+        session1,
+        Some(&token1),
+        100,
+    )
+    .await;
+    let (round2_after, _, _) = sync_full_round(
+        &app,
+        &service_token,
+        user,
+        device2,
+        session2,
+        Some(&token2),
+        100,
+    )
+    .await;
+    assert_identity_round(
+        &round1_after,
+        &updated_profile,
+        &updated_commands,
+        &updated_configs,
+    );
+    assert_identity_round(
+        &round2_after,
+        &updated_profile,
+        &updated_commands,
+        &updated_configs,
+    );
+
+    let device3 = next_test_id(5088);
+    let session3 = next_test_id(5089);
+    let (paged, _, pages) =
+        sync_full_round(&app, &service_token, user, device3, session3, None, 1).await;
+    assert!(pages > 1, "limit=1 must paginate identity collections");
+    assert_identity_round(
+        &paged,
+        &updated_profile,
+        &updated_commands,
+        &updated_configs,
+    );
+
+    let (status, invalid) = sync_call(
+        &app,
+        &service_token,
+        user,
+        device2,
+        session2,
+        Some(&token1),
+        1,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(invalid["error"]["code"], "invalid_cursor");
+    assert!(invalid.get("token").is_none());
+
+    let (status, non_sync_token) = sync_call(
+        &app,
+        &service_token,
+        user,
+        device3,
+        session3,
+        Some(&access),
+        1,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(non_sync_token["error"]["code"], "invalid_cursor");
+    assert!(non_sync_token.get("token").is_none());
+
+    let missing = next_test_id(5090);
+    let (status, unavailable) = sync_call(
+        &app,
+        &service_token,
+        missing,
+        next_test_id(5091),
+        next_test_id(5092),
+        None,
+        10,
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(unavailable["error"]["code"], "dependency_unavailable");
+    assert!(unavailable.get("token").is_none());
+
+    let (peer, peer_access) = identity_user("syncib").await;
+    make_friends(&app, &access, &peer_access, peer).await;
+    let _group = create_sync_group(&app, &access, &unique("sync-id-reset-"), &[peer], 0).await;
+    let (status, before_reset) = sync_call(
+        &app,
+        &service_token,
+        user,
+        device1,
+        session1,
+        Some(&token1),
+        100,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "sync before reset: {before_reset}");
+    let reset_token = before_reset["token"]
+        .as_str()
+        .expect("token before reset")
+        .to_string();
+    sqlx::query("UPDATE user_sync_counters SET last_control_seq = 0 WHERE user_id = $1")
+        .bind(user)
+        .execute(&pool)
+        .await
+        .expect("simulate lost sync control counter");
+    let (status, reset) = sync_call(
+        &app,
+        &service_token,
+        user,
+        device1,
+        session1,
+        Some(&reset_token),
+        100,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "stale upper must reset: {reset}"
+    );
+    assert_eq!(reset["error"]["code"], "reset_required");
+    assert_eq!(reset["error"]["reset_scope"], "sync");
+    assert!(reset.get("token").is_none());
+
     pool.close().await;
 }

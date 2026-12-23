@@ -168,6 +168,10 @@ required-features = ["integration"]
 name = "message_search_performance_e2e"
 required-features = ["integration"]
 
+[[test]]
+name = "conversation_retention_e2e"
+required-features = ["integration"]
+
 [dependencies]
 syncwave-platform.workspace = true
 tokio.workspace = true

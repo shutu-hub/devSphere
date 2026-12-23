@@ -5,7 +5,11 @@ use axum::{
 };
 use serde_json::{json, Value};
 use sqlx::{postgres::PgPoolOptions, PgPool};
-use std::{sync::Arc, time::Duration as StdDuration};
+use std::{
+    process::{Child, Command, Stdio},
+    sync::Arc,
+    time::{Duration as StdDuration, Instant},
+};
 use syncwave_collaboration::build_router_with_generator;
 use syncwave_platform::{
     health::Dependencies,
@@ -47,6 +51,66 @@ async fn db() -> PgPool {
         .connect(&env("SYNCWAVE_POSTGRES_URL"))
         .await
         .expect("inspect through real collaboration runtime PostgreSQL role")
+}
+
+struct TestWorker {
+    label: &'static str,
+    child: Option<Child>,
+}
+
+impl TestWorker {
+    fn spawn(label: &'static str, binary: &str, extra_env: &[(&str, &str)]) -> Self {
+        let mut command = Command::new(binary);
+        command.env_clear();
+        for key in ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL"] {
+            if let Ok(value) = std::env::var(key) {
+                command.env(key, value);
+            }
+        }
+        command
+            .env("SYNCWAVE_POSTGRES_URL", env("SYNCWAVE_POSTGRES_URL"))
+            .env("RUST_LOG", "info")
+            .stdin(Stdio::null())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit());
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
+        let child = command
+            .spawn()
+            .unwrap_or_else(|error| panic!("spawn {label} failed: {error}"));
+        Self {
+            label,
+            child: Some(child),
+        }
+    }
+
+    fn assert_running(&mut self) {
+        let Some(child) = self.child.as_mut() else {
+            return;
+        };
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                self.child = None;
+                panic!("{} exited before the test completed: {status}", self.label);
+            }
+            Ok(None) => {}
+            Err(error) => panic!("waiting for {} failed: {error}", self.label),
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for TestWorker {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 async fn call(
@@ -2306,5 +2370,846 @@ async fn conversation_message_max_seq_and_by_seq_reads_are_real() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(b_by_seq["messages"].as_array().unwrap().len(), 2);
     assert_eq!(b_by_seq["omitted_seqs"].as_array().unwrap().len(), 0);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn conversation_preference_read_paths_are_real() {
+    let (app, _deps) = test_app(7420).await;
+    let pool = db().await;
+    let service_token = env("SYNCWAVE_COLLABORATION_SERVICE_REALTIME_TOKEN");
+
+    let (a, _a_username, a_token) = register_account("prefa", "preference a").await;
+    let (b, b_token) = identity_user("prefb").await;
+    let (c, c_token) = identity_user("prefc").await;
+    let (d, _d_token) = identity_user("prefd").await;
+
+    make_friends(&app, &a_token, &b_token, b).await;
+    make_friends(&app, &a_token, &c_token, c).await;
+    let direct_ab = create_direct(&app, &a_token, b).await;
+    let group_abc = create_group(
+        &app,
+        &a_token,
+        &format!("Preference test {}", next_test_id(7421)),
+        &[b, c],
+    )
+    .await;
+
+    for (response, label) in [
+        (
+            call(
+                &app,
+                "PATCH",
+                &format!("/v1/conversations/{direct_ab}"),
+                Some(&b_token),
+                &[],
+                Some(json!({"pinned": true})),
+            )
+            .await,
+            "pin direct conversation",
+        ),
+        (
+            call(
+                &app,
+                "PATCH",
+                &format!("/v1/conversations/{group_abc}"),
+                Some(&b_token),
+                &[],
+                Some(json!({"recv_msg_opt": 1})),
+            )
+            .await,
+            "set b group receive option",
+        ),
+        (
+            call(
+                &app,
+                "PATCH",
+                &format!("/v1/conversations/{group_abc}"),
+                Some(&c_token),
+                &[],
+                Some(json!({"recv_msg_opt": 2})),
+            )
+            .await,
+            "set c group receive option",
+        ),
+    ] {
+        let (status, body) = response;
+        assert_eq!(status, StatusCode::OK, "{label}: {body}");
+    }
+
+    // Service credentials are required; user tokens are not an internal
+    // caller identity and cannot read an arbitrary owner's sets.
+    for (uri, bearer) in [
+        (
+            format!("/internal/v1/users/{b}/conversations/pinned-ids"),
+            None,
+        ),
+        (
+            format!("/internal/v1/users/{b}/conversations/pinned-ids"),
+            Some(b_token.as_str()),
+        ),
+        (
+            format!("/internal/v1/users/{b}/conversations/not-notify-ids"),
+            Some(b_token.as_str()),
+        ),
+    ] {
+        let (status, _) = call(&app, "GET", &uri, bearer, &[], None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+    }
+    let (status, _) = call(
+        &app,
+        "POST",
+        "/internal/v1/conversations/offline-push-candidates",
+        Some(&b_token),
+        &[],
+        Some(json!({"room_id": group_abc, "user_ids": [a, b, c]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, pinned) = call(
+        &app,
+        "GET",
+        &format!("/internal/v1/users/{b}/conversations/pinned-ids"),
+        Some(&service_token),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "pinned ids: {pinned}");
+    assert_eq!(
+        pinned["room_ids"]
+            .as_array()
+            .expect("pinned room ids")
+            .iter()
+            .map(|value| snowflake_id(value))
+            .collect::<Vec<_>>(),
+        vec![direct_ab]
+    );
+    assert!(pinned["snapshot_at"].as_str().is_some());
+
+    let (status, not_notify) = call(
+        &app,
+        "GET",
+        &format!("/internal/v1/users/{b}/conversations/not-notify-ids"),
+        Some(&service_token),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "not-notify ids: {not_notify}");
+    assert_eq!(
+        not_notify["room_ids"]
+            .as_array()
+            .expect("not-notify room ids")
+            .iter()
+            .map(|value| snowflake_id(value))
+            .collect::<Vec<_>>(),
+        vec![group_abc]
+    );
+
+    let (status, candidates) = call(
+        &app,
+        "POST",
+        "/internal/v1/conversations/offline-push-candidates",
+        Some(&service_token),
+        &[],
+        Some(json!({"room_id": group_abc, "user_ids": [a, b, c, d]})),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "offline push candidates: {candidates}"
+    );
+    assert_eq!(
+        candidates["user_ids"]
+            .as_array()
+            .expect("candidate user ids")
+            .iter()
+            .map(|value| snowflake_id(value))
+            .collect::<Vec<_>>(),
+        vec![a]
+    );
+
+    // The session receive option is also the current input to Notifications'
+    // final authorization endpoint: both 1 and 2 are rejected for the same
+    // active room while the account-level check remains a separate caller step.
+    let notifications_token = env("SYNCWAVE_COLLABORATION_SERVICE_NOTIFICATIONS_TOKEN");
+    let eligibility_message = next_test_id(7422);
+    let (status, eligibility) = call(
+        &app,
+        "POST",
+        "/internal/v1/notifications/push-eligibility",
+        Some(&notifications_token),
+        &[],
+        Some(json!({"items": [
+            {
+                "intent_id": next_test_id(7423),
+                "message_id": eligibility_message,
+                "room_id": group_abc,
+                "room_seq": 1,
+                "target_user_id": b
+            },
+            {
+                "intent_id": next_test_id(7424),
+                "message_id": eligibility_message,
+                "room_id": group_abc,
+                "room_seq": 1,
+                "target_user_id": c
+            }
+        ]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "eligibility: {eligibility}");
+    for item in eligibility["items"].as_array().expect("eligibility items") {
+        assert_eq!(item["status"], "ineligible");
+        assert_eq!(item["reason"], "recv_opt_blocked");
+    }
+
+    let (status, _) = call(
+        &app,
+        "PATCH",
+        &format!("/v1/conversations/{group_abc}"),
+        Some(&b_token),
+        &[],
+        Some(json!({"recv_msg_opt": 0})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, candidates) = call(
+        &app,
+        "POST",
+        "/internal/v1/conversations/offline-push-candidates",
+        Some(&service_token),
+        &[],
+        Some(json!({"room_id": group_abc, "user_ids": [c, b, a, d]})),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "offline push candidates after setting change: {candidates}"
+    );
+    assert_eq!(
+        candidates["user_ids"]
+            .as_array()
+            .expect("candidate user ids")
+            .iter()
+            .map(|value| snowflake_id(value))
+            .collect::<Vec<_>>(),
+        vec![b, a]
+    );
+    let (status, eligibility) = call(
+        &app,
+        "POST",
+        "/internal/v1/notifications/push-eligibility",
+        Some(&notifications_token),
+        &[],
+        Some(json!({"items": [{
+            "intent_id": next_test_id(7425),
+            "message_id": eligibility_message,
+            "room_id": group_abc,
+            "room_seq": 1,
+            "target_user_id": b
+        }]})),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "eligibility after reset: {eligibility}"
+    );
+    assert_ne!(
+        eligibility["items"][0]["reason"], "recv_opt_blocked",
+        "the current receive option is no longer blocking this target"
+    );
+    let (status, not_notify) = call(
+        &app,
+        "GET",
+        &format!("/internal/v1/users/{b}/conversations/not-notify-ids"),
+        Some(&service_token),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "not-notify ids after reset: {not_notify}"
+    );
+    assert!(not_notify["room_ids"].as_array().unwrap().is_empty());
+
+    let (status, pinned) = call(
+        &app,
+        "GET",
+        &format!("/internal/v1/users/{b}/conversations/pinned-ids"),
+        Some(&service_token),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        pinned["room_ids"].as_array().unwrap().len(),
+        1,
+        "direct conversation remains pinned"
+    );
+
+    let (status, _) = call(
+        &app,
+        "PATCH",
+        &format!("/v1/conversations/{group_abc}"),
+        Some(&b_token),
+        &[],
+        Some(json!({"pinned": true, "recv_msg_opt": 1})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let membership_epoch: i64 = sqlx::query_scalar(
+        "SELECT membership_epoch FROM room_members \
+         WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL",
+    )
+    .bind(group_abc)
+    .bind(b)
+    .fetch_one(&pool)
+    .await
+    .expect("active membership epoch");
+    let (status, removed) = call(
+        &app,
+        "DELETE",
+        &format!("/v1/rooms/{group_abc}/members/{b}?expected_epoch={membership_epoch}"),
+        Some(&a_token),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "remove b: {removed}");
+
+    let (status, pinned) = call(
+        &app,
+        "GET",
+        &format!("/internal/v1/users/{b}/conversations/pinned-ids"),
+        Some(&service_token),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "pinned ids after removal: {pinned}");
+    assert_eq!(
+        pinned["room_ids"]
+            .as_array()
+            .expect("pinned room ids")
+            .iter()
+            .map(|value| snowflake_id(value))
+            .collect::<Vec<_>>(),
+        vec![direct_ab]
+    );
+    let (status, not_notify) = call(
+        &app,
+        "GET",
+        &format!("/internal/v1/users/{b}/conversations/not-notify-ids"),
+        Some(&service_token),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        not_notify["room_ids"].as_array().unwrap().is_empty(),
+        "removed membership is not an active not-notify conversation"
+    );
+
+    for (body, label) in [
+        (json!({"room_id": group_abc, "user_ids": []}), "empty"),
+        (
+            json!({"room_id": group_abc, "user_ids": [a, a]}),
+            "duplicate",
+        ),
+        (
+            json!({"room_id": group_abc, "user_ids": vec![a; 1001]}),
+            "too many",
+        ),
+        (
+            json!({"room_id": group_abc, "user_ids": [a], "extra": true}),
+            "unknown field",
+        ),
+    ] {
+        let (status, error) = call(
+            &app,
+            "POST",
+            "/internal/v1/conversations/offline-push-candidates",
+            Some(&service_token),
+            &[],
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{label}: {error}");
+        assert_eq!(error["error"]["code"], "invalid_request", "{label}");
+    }
+
+    pool.close().await;
+}
+
+fn spawn_retention_worker() -> TestWorker {
+    TestWorker::spawn(
+        "conversation-retention",
+        env!("CARGO_BIN_EXE_collaboration-conversation-retention"),
+        &[
+            ("SYNCWAVE_RETENTION_POLL_MS", "25"),
+            ("SYNCWAVE_RETENTION_BATCH_SIZE", "100"),
+        ],
+    )
+}
+
+fn spawn_search_worker() -> TestWorker {
+    TestWorker::spawn(
+        "search-worker",
+        env!("CARGO_BIN_EXE_collaboration-search-worker"),
+        &[
+            ("SYNCWAVE_SEARCH_POLL_MS", "25"),
+            ("SYNCWAVE_SEARCH_RETRY_BASE_MS", "100"),
+        ],
+    )
+}
+
+async fn wait_retention_min_seq(
+    pool: &PgPool,
+    worker: &mut TestWorker,
+    room_id: SnowflakeId,
+    user_id: SnowflakeId,
+    expected: i64,
+) {
+    let deadline = Instant::now() + StdDuration::from_secs(20);
+    loop {
+        worker.assert_running();
+        let min_seq: i64 = sqlx::query_scalar(
+            "SELECT min_seq FROM room_members \
+             WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL",
+        )
+        .bind(room_id)
+        .bind(user_id)
+        .fetch_one(pool)
+        .await
+        .expect("read retention min_seq");
+        if min_seq >= expected {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "retention min_seq for {user_id} in {room_id} did not reach {expected}"
+        );
+        tokio::time::sleep(StdDuration::from_millis(20)).await;
+    }
+}
+
+async fn wait_search_documents(
+    pool: &PgPool,
+    worker: &mut TestWorker,
+    room_id: SnowflakeId,
+    expected: i64,
+) {
+    let deadline = Instant::now() + StdDuration::from_secs(20);
+    loop {
+        worker.assert_running();
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM message_search_documents WHERE room_id = $1")
+                .bind(room_id)
+                .fetch_one(pool)
+                .await
+                .expect("count search documents");
+        if count >= expected {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "search documents for {room_id} did not reach {expected}"
+        );
+        tokio::time::sleep(StdDuration::from_millis(20)).await;
+    }
+}
+
+async fn seed_retention_file_message(
+    pool: &PgPool,
+    message_id: SnowflakeId,
+    room_id: SnowflakeId,
+    room_seq: i64,
+    sender: SnowflakeId,
+    file_id: SnowflakeId,
+    age_seconds: i64,
+) {
+    let content = format!("{{\"file_id\":\"{file_id}\"}}");
+    sqlx::query(
+        "INSERT INTO messages \
+         (id, room_id, room_seq, sender_id, client_msg_id, request_hash, \
+          content_type, content, created_at) \
+         VALUES ($1, $2, $3, $4, $5, decode(repeat('ab', 32), 'hex'), \
+                 'file', $6, now() - make_interval(secs => $7::double precision))",
+    )
+    .bind(message_id)
+    .bind(room_id)
+    .bind(room_seq)
+    .bind(sender)
+    .bind(format!("retention-file-{message_id}"))
+    .bind(content)
+    .bind(age_seconds)
+    .execute(pool)
+    .await
+    .expect("seed retention file message");
+}
+
+#[tokio::test]
+async fn retention_cleanup_is_consistent_across_conversation_history_search_file_and_push_paths() {
+    let (app, _deps) = test_app(7430).await;
+    let pool = db().await;
+    let (a, _a_username, a_token) = register_account("reta", "retention a").await;
+    let (b, _b_username, b_token) = register_account("retb", "retention b").await;
+    let (c, _c_username, _c_token) = register_account("retc", "retention c").await;
+    let generator = IdGenerator::new(IdNamespace::Test, 7432).expect("retention test IDs");
+    let room_id = generator.next().expect("room id");
+    let message_old_text = generator.next().expect("old text id");
+    let message_old_file = generator.next().expect("old file id");
+    let message_recent_text = generator.next().expect("recent text id");
+    let file_id = generator.next().expect("file id");
+    let intent_a = generator.next().expect("intent a");
+    let intent_b = generator.next().expect("intent b");
+
+    sqlx::query("INSERT INTO rooms (id, type, name, created_by) VALUES ($1, 'group', $2, $3)")
+        .bind(room_id)
+        .bind(format!("retention-api-{room_id}"))
+        .bind(a)
+        .execute(&pool)
+        .await
+        .expect("seed retention room");
+    for (user_id, role) in [(a, "owner"), (b, "member"), (c, "member")] {
+        sqlx::query(
+            "INSERT INTO room_members \
+             (room_id, user_id, membership_epoch, role, join_seq, last_read_seq) \
+             VALUES ($1, $2, 1, $3, 0, 0)",
+        )
+        .bind(room_id)
+        .bind(user_id)
+        .bind(role)
+        .execute(&pool)
+        .await
+        .expect("seed retention member");
+    }
+
+    seed_read_message(
+        &pool,
+        message_old_text,
+        room_id,
+        1,
+        c,
+        "retentionoldtoken old text",
+        "{}",
+        false,
+    )
+    .await;
+    sqlx::query("UPDATE messages SET created_at = now() - interval '10 minutes' WHERE id = $1")
+        .bind(message_old_text)
+        .execute(&pool)
+        .await
+        .expect("age old text message");
+    seed_retention_file_message(&pool, message_old_file, room_id, 2, c, file_id, 600).await;
+    seed_read_message(
+        &pool,
+        message_recent_text,
+        room_id,
+        3,
+        c,
+        "retentionrecenttoken recent text",
+        "{}",
+        false,
+    )
+    .await;
+    sqlx::query("UPDATE rooms SET last_seq = 3, last_activity_at = now() WHERE id = $1")
+        .bind(room_id)
+        .execute(&pool)
+        .await
+        .expect("set retention room sequence");
+    set_room_sequence(room_id, 3).await;
+    let (status, policy) = call(
+        &app,
+        "PATCH",
+        &format!("/v1/conversations/{room_id}"),
+        Some(&a_token),
+        &[],
+        Some(json!({"is_msg_destruct": true, "msg_destruct_time": 300})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "set retention policy: {policy}");
+    assert_eq!(policy["preferences_version"], 2);
+
+    for message_id in [message_old_text, message_old_file, message_recent_text] {
+        sqlx::query(
+            "INSERT INTO message_search_tasks (message_id, message_version, operation) \
+             VALUES ($1, 1, 'upsert') ON CONFLICT (message_id, message_version, operation) DO NOTHING",
+        )
+        .bind(message_id)
+        .execute(&pool)
+        .await
+        .expect("insert retention search task");
+    }
+
+    let mut search_worker = spawn_search_worker();
+    wait_search_documents(&pool, &mut search_worker, room_id, 3).await;
+    let mut retention_worker = spawn_retention_worker();
+    wait_retention_min_seq(&pool, &mut retention_worker, room_id, a, 2).await;
+    retention_worker.assert_running();
+
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT min_seq FROM room_members \
+             WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL",
+        )
+        .bind(room_id)
+        .bind(b)
+        .fetch_one(&pool)
+        .await
+        .expect("read B min_seq"),
+        0,
+        "B is not subject to A's retention"
+    );
+    assert_eq!(
+        conversation_changed_count(&pool, a, room_id).await,
+        2,
+        "PATCH plus one retention advance"
+    );
+    assert_eq!(conversation_changed_count(&pool, b, room_id).await, 0);
+
+    let (status, a_view) = call(
+        &app,
+        "GET",
+        &format!("/v1/conversations/{room_id}"),
+        Some(&a_token),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "A conversation view: {a_view}");
+    assert_eq!(a_view["min_seq"], 2);
+    assert_eq!(a_view["last_read_seq"], 2);
+    assert_eq!(a_view["unread_count"], 1);
+    assert_eq!(a_view["latest_message"]["room_seq"], 3);
+    assert!(a_view["latest_msg_destruct_time"].is_string());
+    assert_eq!(a_view["preferences_version"], 3);
+    let (status, b_view) = call(
+        &app,
+        "GET",
+        &format!("/v1/conversations/{room_id}"),
+        Some(&b_token),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "B conversation view: {b_view}");
+    assert_eq!(b_view["min_seq"], 0);
+    assert_eq!(b_view["unread_count"], 3);
+    assert_eq!(b_view["latest_message"]["room_seq"], 3);
+    assert!(b_view["latest_msg_destruct_time"].is_null());
+
+    let (status, a_history) = call(
+        &app,
+        "GET",
+        &format!("/v1/rooms/{room_id}/messages?limit=10"),
+        Some(&a_token),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "A history: {a_history}");
+    let (status, b_history) = call(
+        &app,
+        "GET",
+        &format!("/v1/rooms/{room_id}/messages?limit=10"),
+        Some(&b_token),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "B history: {b_history}");
+    let history_seqs = |response: &Value| {
+        let mut seqs = response["items"]
+            .as_array()
+            .expect("history items")
+            .iter()
+            .map(|item| item["room_seq"].as_i64().expect("history room_seq"))
+            .collect::<Vec<_>>();
+        seqs.sort_unstable();
+        seqs
+    };
+    assert_eq!(history_seqs(&a_history), vec![3]);
+    assert_eq!(history_seqs(&b_history), vec![1, 2, 3]);
+
+    let search_body = json!({
+        "query": "retentionold",
+        "room_ids": [room_id.to_string()],
+        "content_types": ["text/plain"]
+    });
+    let (status, a_search) = call(
+        &app,
+        "POST",
+        "/v1/messages/search",
+        Some(&a_token),
+        &[],
+        Some(search_body.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "A search: {a_search}");
+    let (status, b_search) = call(
+        &app,
+        "POST",
+        "/v1/messages/search",
+        Some(&b_token),
+        &[],
+        Some(search_body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "B search: {b_search}");
+    assert!(a_search["messages"].as_array().unwrap().is_empty());
+    let b_matches = b_search["messages"].as_array().unwrap();
+    assert_eq!(b_matches.len(), 1);
+    assert_eq!(b_matches[0]["id"], message_old_text.to_string());
+
+    let grant_body = json!({
+        "items": [{
+            "file_id": file_id.to_string(),
+            "context": {"kind": "message", "message_id": message_old_file.to_string()}
+        }]
+    });
+    let (status, a_grants) = call(
+        &app,
+        "POST",
+        "/v1/file-grants",
+        Some(&a_token),
+        &[],
+        Some(grant_body.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "A file grants: {a_grants}");
+    assert!(a_grants["grants"].as_array().unwrap().is_empty());
+    let (status, b_grants) = call(
+        &app,
+        "POST",
+        "/v1/file-grants",
+        Some(&b_token),
+        &[],
+        Some(grant_body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "B file grants: {b_grants}");
+    let b_grants = b_grants["grants"].as_array().unwrap();
+    assert_eq!(b_grants.len(), 1);
+    assert_eq!(b_grants[0]["file_id"], file_id.to_string());
+
+    let notifications_token = env("SYNCWAVE_COLLABORATION_SERVICE_NOTIFICATIONS_TOKEN");
+    let eligibility_body = json!({
+        "items": [
+            {
+                "intent_id": intent_a.to_string(),
+                "message_id": message_old_text.to_string(),
+                "room_id": room_id.to_string(),
+                "room_seq": 1,
+                "target_user_id": a.to_string()
+            },
+            {
+                "intent_id": intent_b.to_string(),
+                "message_id": message_old_text.to_string(),
+                "room_id": room_id.to_string(),
+                "room_seq": 1,
+                "target_user_id": b.to_string()
+            }
+        ]
+    });
+    let (status, eligibility) = call(
+        &app,
+        "POST",
+        "/internal/v1/notifications/push-eligibility",
+        Some(&notifications_token),
+        &[],
+        Some(eligibility_body),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "push eligibility after retention: {eligibility}"
+    );
+    let items = eligibility["items"].as_array().expect("eligibility items");
+    assert_eq!(items[0]["status"], "ineligible");
+    assert_eq!(items[0]["reason"], "conversation_cleared");
+    assert_eq!(items[1]["status"], "eligible");
+    assert_eq!(items[1]["reason"], "eligible");
+
+    let realtime_token = env("SYNCWAVE_COLLABORATION_SERVICE_REALTIME_TOKEN");
+    let a_device = next_test_id(7438).to_string();
+    let a_session = next_test_id(7439).to_string();
+    let a_id = a.to_string();
+    let (status, a_sync) = call(
+        &app,
+        "GET",
+        "/internal/v1/sync?limit=100",
+        Some(&realtime_token),
+        &[
+            ("x-syncwave-user-id", a_id.as_str()),
+            ("x-syncwave-device-id", a_device.as_str()),
+            ("x-syncwave-session-id", a_session.as_str()),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "A conversation sync after retention: {a_sync}"
+    );
+    let a_sync_items = a_sync["conversations"]["items"]
+        .as_array()
+        .expect("A sync conversations");
+    let a_sync_room = a_sync_items
+        .iter()
+        .find(|item| item["room_id"] == room_id.to_string())
+        .expect("A's retained room in sync");
+    assert_eq!(
+        a_sync_room, &a_view,
+        "sync conversation view must match the HTTP ConversationView after retention"
+    );
+    assert_eq!(a_sync_room["min_seq"], 2);
+    assert_eq!(a_sync_room["max_seq"], 3);
+    assert_eq!(a_sync_room["latest_msg_destruct_time"].is_string(), true);
+    let b_device = next_test_id(7440).to_string();
+    let b_session = next_test_id(7441).to_string();
+    let b_id = b.to_string();
+    let (status, b_sync) = call(
+        &app,
+        "GET",
+        "/internal/v1/sync?limit=100",
+        Some(&realtime_token),
+        &[
+            ("x-syncwave-user-id", b_id.as_str()),
+            ("x-syncwave-device-id", b_device.as_str()),
+            ("x-syncwave-session-id", b_session.as_str()),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "B conversation sync after A retention: {b_sync}"
+    );
+    let b_sync_room = b_sync["conversations"]["items"]
+        .as_array()
+        .expect("B sync conversations")
+        .iter()
+        .find(|item| item["room_id"] == room_id.to_string())
+        .expect("B's room in sync");
+    assert_eq!(b_sync_room, &b_view);
+    assert_eq!(b_sync_room["min_seq"], 0);
+
+    retention_worker.stop();
+    search_worker.stop();
+    delete_room_sequence(room_id).await;
     pool.close().await;
 }
