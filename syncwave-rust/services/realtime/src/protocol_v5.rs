@@ -5,8 +5,7 @@
 //! dispatch lives in `protocol.rs`: client `message.send` metadata/platform,
 //! server message frames, and presence frames are validated there.
 //!
-//! Contract: `docs/engineering/im-ws-v5-protocol-contract.md`
-//! Vectors: `tests/fixture/ws_v5_contract.json`
+//! Contract test vectors live in `tests/fixture/ws_v5_contract.json`.
 
 use axum::http::{header::SEC_WEBSOCKET_PROTOCOL, HeaderMap};
 use serde_json::Value;

@@ -43,7 +43,6 @@ pub struct RouterConfig {
 
 #[derive(Clone, Debug)]
 pub struct PushConfig {
-    pub snowflake_instance_id: u16,
     pub nats_url: String,
     pub nats_user: String,
     pub nats_password: String,
@@ -113,7 +112,7 @@ fn valid_worker_redis_url(raw: &str) -> bool {
         && url.fragment().is_none()
 }
 
-fn valid_id(value: &str) -> bool {
+pub(crate) fn valid_id(value: &str) -> bool {
     (1..=64).contains(&value.len())
         && value
             .bytes()
@@ -384,6 +383,14 @@ impl RouterConfig {
     }
 
     pub fn load(get: impl Fn(&str) -> Option<String>) -> Result<Self, SafeError> {
+        Self::load_for_role(get, "realtime")
+    }
+
+    pub(crate) fn rtc_from_env() -> Result<Self, SafeError> {
+        Self::load_for_role(|key| std::env::var(key).ok(), "realtime-rtc")
+    }
+
+    fn load_for_role(get: impl Fn(&str) -> Option<String>, expected_nats_user: &str) -> Result<Self, SafeError> {
         let collab_url = required(
             &get,
             "SYNCWAVE_COLLABORATION_INTERNAL_URL",
@@ -408,7 +415,7 @@ impl RouterConfig {
             "SYNCWAVE_REALTIME_NATS_PASSWORD",
             "router_missing_nats_credentials",
         )?;
-        if !valid_nats_url(&nats_url) || nats_user != "realtime" || nats_password.is_empty() {
+        if !valid_nats_url(&nats_url) || nats_user != expected_nats_user || nats_password.is_empty() {
             return Err(SafeError("router_invalid_nats_credentials"));
         }
         let membership_cache = bounded_ms(
@@ -436,13 +443,6 @@ impl PushConfig {
     }
 
     pub fn load(get: impl Fn(&str) -> Option<String>) -> Result<Self, SafeError> {
-        let instance_raw = required(
-            &get,
-            INSTANCE_ENV,
-            "message_push_missing_snowflake_instance_id",
-        )?;
-        let snowflake_instance_id = parse_instance_id(&instance_raw)
-            .map_err(|_| SafeError("message_push_invalid_snowflake_instance_id"))?;
         let nats_url = required(&get, "SYNCWAVE_NATS_URL", "message_push_missing_nats_url")?;
         let nats_user = required(
             &get,
@@ -538,7 +538,6 @@ impl PushConfig {
             "message_push_invalid_retry_config",
         )?;
         Ok(Self {
-            snowflake_instance_id,
             nats_url,
             nats_user,
             nats_password,
@@ -855,7 +854,6 @@ mod tests {
     #[test]
     fn push_defaults_are_frozen_and_do_not_need_router_or_identity_env() {
         let config = load_push(&push_values()).expect("valid push config");
-        assert_eq!(config.snowflake_instance_id, 7);
         assert_eq!(config.nats_user, "realtime-push");
         assert_eq!(config.shards, 16);
         assert_eq!(config.shard_start, 0);
@@ -878,10 +876,6 @@ mod tests {
     #[test]
     fn push_missing_or_invalid_dependencies_fail_safely() {
         for (key, expected) in [
-            (
-                "SYNCWAVE_SNOWFLAKE_INSTANCE_ID",
-                "message_push_missing_snowflake_instance_id",
-            ),
             ("SYNCWAVE_NATS_URL", "message_push_missing_nats_url"),
             (
                 "SYNCWAVE_MESSAGE_PUSH_NATS_USER",
@@ -910,16 +904,6 @@ mod tests {
                 load_push(&values).expect_err("missing dependency").0,
                 expected,
                 "missing {key}"
-            );
-        }
-
-        for invalid in ["8192", "01", "-1"] {
-            let mut values = push_values();
-            values.insert("SYNCWAVE_SNOWFLAKE_INSTANCE_ID".into(), invalid.into());
-            assert_eq!(
-                load_push(&values).unwrap_err().0,
-                "message_push_invalid_snowflake_instance_id",
-                "instance {invalid}"
             );
         }
 

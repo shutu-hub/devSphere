@@ -41,6 +41,10 @@ path = "src/bin/search_worker.rs"
 name = "collaboration-search-rebuild"
 path = "src/bin/search_rebuild.rs"
 
+[[bin]]
+name = "collaboration-conversation-retention"
+path = "src/bin/conversation_retention.rs"
+
 [features]
 integration = []
 

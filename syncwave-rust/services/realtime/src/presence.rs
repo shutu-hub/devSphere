@@ -9,11 +9,15 @@ pub(crate) const MAX_ONLINE_PLATFORMS: usize = 64;
 /// Normalizes the externally visible platform string with the same rule as
 /// Identity's session projection and the v5 `sender_platform` contract.
 pub(crate) fn normalize_platform(raw: &str) -> String {
-    if raw.is_empty() || raw.chars().count() > 32 || raw.len() > 128 {
-        "unknown".to_owned()
-    } else {
+    if valid_platform(raw) {
         raw.to_owned()
+    } else {
+        "unknown".to_owned()
     }
+}
+
+pub(crate) fn valid_platform(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 128 && value.chars().count() <= 32
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,6 +1,7 @@
 mod config;
 mod contacts;
 mod content;
+pub mod conversation_retention;
 mod conversations;
 mod error;
 mod file_refs;
@@ -25,6 +26,13 @@ pub mod message_transfer;
 pub mod message_worker;
 pub mod outbox;
 mod push_eligibility;
+mod rtc;
+mod rtc_call_summary;
+mod rtc_commands;
+mod rtc_media_events;
+mod rtc_media_reconcile;
+mod rtc_outbox;
+mod rtc_reads;
 mod service;
 mod stickers;
 mod sync;
@@ -41,12 +49,22 @@ use syncwave_platform::{
 pub(crate) const OUTBOX_EVENT_SCHEMA_VERSION: i32 = 2;
 
 pub async fn serve() -> Result<(), SafeError> {
-    server::run_with_async(Service::Collaboration, |deps, _stop| async move {
-        let state = http::AppState::from_env(deps)?;
-        state.ensure_message_ready().await?;
-        Ok(http::router(state))
+    let mut expiry_worker = None;
+    let result = server::run_with_async_metrics(Service::Collaboration, |deps, stop, metrics| {
+        let expiry_worker = &mut expiry_worker;
+        async move {
+            let state = http::AppState::from_env(deps)?;
+            state.ensure_message_ready().await?;
+            *expiry_worker = Some(state.spawn_call_expiry_worker(stop, metrics));
+            Ok(http::router(state))
+        }
     })
-    .await
+    .await;
+    if let Some(worker) = expiry_worker {
+        worker.abort();
+        let _ = worker.await;
+    }
+    result
 }
 
 pub async fn migrate() -> Result<(), SafeError> {

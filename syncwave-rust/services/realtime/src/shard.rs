@@ -7,7 +7,6 @@
 
 use syncwave_platform::id::SnowflakeId;
 
-pub(crate) const MESSAGE_SCHEMA_VERSION_V1: u32 = 1;
 pub(crate) const MESSAGE_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) const DEFAULT_MESSAGE_SHARDS: u32 = 16;
@@ -19,7 +18,6 @@ pub(crate) const CONSUMER_PREFIX: &str = "message-push-";
 pub(crate) const SUBJECT_PREFIX: &str = "events.message.to_push";
 pub(crate) const DLQ_SUBJECT_PREFIX: &str = "events.message.dlq.push";
 pub(crate) const OWNER_KEY_PREFIX: &str = "syncwave:message:owner:push";
-pub(crate) const NOTIFICATION_INTENT_SUBJECT_PREFIX: &str = "events.notification.intent";
 
 pub(crate) fn valid_shard_count(shards: u32) -> bool {
     (1..=MAX_MESSAGE_SHARDS).contains(&shards)
@@ -51,21 +49,9 @@ pub(crate) fn push_owner_key(shard: u32) -> String {
     format!("{OWNER_KEY_PREFIX}:{shard}")
 }
 
-pub(crate) fn notification_intent_subject(shard: u32) -> String {
-    format!("{NOTIFICATION_INTENT_SUBJECT_PREFIX}.{shard}")
-}
-
-pub(crate) fn notification_intent_msg_id(
-    message_id: SnowflakeId,
-    target_user_id: SnowflakeId,
-) -> String {
-    format!("offline_push:{message_id}:{target_user_id}")
-}
-
-/// Accept the pre-cutover v1 envelopes and the current v2 envelopes while
-/// collaboration producers roll forward.
+/// Accept only the final internal message event schema.
 pub(crate) fn supported_message_schema_version(version: u32) -> bool {
-    matches!(version, MESSAGE_SCHEMA_VERSION_V1 | MESSAGE_SCHEMA_VERSION)
+    version == MESSAGE_SCHEMA_VERSION
 }
 
 #[cfg(test)]
@@ -101,17 +87,10 @@ mod tests {
         assert_eq!(push_consumer(3), "message-push-3");
         assert_eq!(push_dlq_subject(3), "events.message.dlq.push.3");
         assert_eq!(push_owner_key(3), "syncwave:message:owner:push:3");
-        assert_eq!(
-            notification_intent_subject(3),
-            "events.notification.intent.3"
-        );
-        assert_eq!(notification_intent_msg_id(id(1), id(2)), "offline_push:1:2");
         assert_eq!(STREAM_MESSAGE_TO_PUSH, "SYNCWAVE_MESSAGE_TO_PUSH");
         assert_eq!(STREAM_MESSAGE_DLQ, "SYNCWAVE_MESSAGE_DLQ");
         assert_eq!(DEFAULT_MESSAGE_SHARDS, 16);
-        assert_eq!(MESSAGE_SCHEMA_VERSION_V1, 1);
         assert_eq!(MESSAGE_SCHEMA_VERSION, 2);
-        assert!(supported_message_schema_version(MESSAGE_SCHEMA_VERSION_V1));
         assert!(supported_message_schema_version(MESSAGE_SCHEMA_VERSION));
         assert!(!supported_message_schema_version(0));
         assert!(!supported_message_schema_version(3));

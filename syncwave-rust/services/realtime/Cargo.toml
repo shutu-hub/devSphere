@@ -14,6 +14,10 @@ name = "realtime-router"
 path = "src/bin/router.rs"
 
 [[bin]]
+name = "realtime-rtc-router"
+path = "src/bin/rtc_router.rs"
+
+[[bin]]
 name = "realtime-push"
 path = "src/bin/push.rs"
 
@@ -29,7 +33,7 @@ name = "presence_gateway_e2e"
 required-features = ["integration"]
 
 [[test]]
-name = "push_offline_intent_e2e"
+name = "push_notification_isolation_e2e"
 required-features = ["integration"]
 
 [dependencies]

@@ -38,6 +38,7 @@ use subtle::ConstantTimeEq;
 use syncwave_platform::{
     health::Dependencies,
     id::{IdGenerator, IdNamespace, SnowflakeId},
+    rtc_delivery::{self, RtcHint},
     server, SafeError,
 };
 use tokio::{
@@ -177,6 +178,8 @@ impl GatewayState {
             .subscribe(node_subject)
             .await
             .map_err(|_| SafeError("gateway_node_subscribe_failed"))?;
+        let rtc_subscriber = nats.subscribe(rtc_delivery::node_subject(&config.node_id)).await
+            .map_err(|_| SafeError("gateway_rtc_subscribe_failed"))?;
         let presence_subscriber = match nats.subscribe("presence.user.>").await {
             Ok(subscriber) => Some(subscriber),
             Err(_) => {
@@ -204,6 +207,8 @@ impl GatewayState {
         tokio::spawn(async move {
             dispatch_node_messages(dispatch_state, subscriber).await;
         });
+        let rtc_state = state.clone();
+        tokio::spawn(dispatch_rtc_messages(rtc_state, rtc_subscriber, stop.clone()));
         if let Some(subscriber) = presence_subscriber {
             let presence_state = state.clone();
             tokio::spawn(async move {
@@ -214,6 +219,9 @@ impl GatewayState {
             tokio::spawn(async move {
                 dispatch_presence_poll(presence_state).await;
             });
+        }
+        if syncwave_platform::telemetry::chat_capacity_trace_enabled() {
+            tokio::spawn(observe_outbound_queues(state.clone(), stop.clone()));
         }
         let shutdown_state = state.clone();
         tokio::spawn(async move {
@@ -439,6 +447,38 @@ async fn ws_upgrade(
         .max_message_size(input_frame_bytes)
         .max_frame_size(input_frame_bytes)
         .on_upgrade(move |socket| handle_socket(state, socket, lease)))
+}
+
+async fn observe_outbound_queues(state: GatewayState, stop: CancellationToken) {
+    let mut interval = tokio::time::interval(Duration::from_secs(1));
+    interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = stop.cancelled() => return,
+            _ = interval.tick() => {}
+        }
+        let (active, pending) = {
+            let connections = state.connections.lock().await;
+            let pending: Vec<_> = connections
+                .values()
+                .filter_map(|handle| {
+                    let queued_frames = handle.sender.max_capacity() - handle.sender.capacity();
+                    let pending_bytes = handle.pending_bytes.load(Ordering::Relaxed);
+                    (queued_frames > 0 || pending_bytes > 0)
+                        .then_some((queued_frames, pending_bytes))
+                })
+                .collect();
+            (connections.len(), pending)
+        };
+        tracing::info!(
+            code = "gateway_outbound_queues",
+            node = %state.config.node_id,
+            active_connections = active,
+            queue_frame_limit = state.config.queue_frames,
+            queue_byte_limit = state.config.queue_bytes,
+            nonempty_frames_and_bytes = ?pending,
+        );
+    }
 }
 
 async fn handle_socket(state: GatewayState, socket: WebSocket, lease: ConnectionLease) {
@@ -1240,6 +1280,60 @@ async fn dispatch_node_messages(state: GatewayState, mut subscriber: async_nats:
             if handle.try_enqueue_text(frame_text.clone()).is_err() {
                 handle.close(1013);
             }
+        }
+    }
+}
+
+async fn dispatch_rtc_messages(state: GatewayState, mut subscriber: async_nats::Subscriber, stop: CancellationToken) {
+    while let Some(message) = tokio::select! {
+        _ = stop.cancelled() => None,
+        message = subscriber.next() => message,
+    } {
+        if message.payload.len() > 64 * 1024 { continue; }
+        let Ok(mut hint) = serde_json::from_slice::<RtcHint>(&message.payload) else { continue; };
+        if hint.node_id != state.config.node_id || hint.request.scope.min_version <= 0
+            || hint.request.targets.len() > rtc_delivery::MAX_TARGETS { continue; }
+        let handles = {
+            let connections = state.connections.lock().await;
+            let mut handles = HashMap::new();
+            hint.request.targets.retain(|target| {
+                let Some(handle) = connections.get(&target.connection_id) else { return false; };
+                let lease = &handle.lease;
+                if handle.token.is_cancelled() || lease.user_id != target.user_id || lease.device_id != target.device_id
+                    || lease.session_id != target.session_id || lease.node_generation != target.node_generation
+                    || lease.platform != target.platform || handles.contains_key(&target.connection_id) { return false; }
+                handles.insert(target.connection_id, handle.clone());
+                true
+            });
+            handles
+        };
+        if handles.is_empty() { continue; }
+        let projected = tokio::select! {
+            _ = stop.cancelled() => return,
+            result = state.collaboration.rtc_delivery(hint.call_id, &hint.request) => result,
+        };
+        let Ok(projected) = projected else {
+            tracing::warn!(code = "gateway_rtc_projection_unavailable");
+            continue;
+        };
+        let mut seen = HashSet::new();
+        if projected.iter().any(|projection| {
+            !handles.contains_key(&projection.connection_id) || !seen.insert(projection.connection_id)
+                || projection.call.call_id != hint.call_id || projection.call.room_id != hint.request.scope.room_id
+                || projection.call.version < hint.request.scope.min_version
+        }) {
+            tracing::warn!(code = "gateway_rtc_projection_invalid");
+            continue;
+        }
+        let connections = state.connections.lock().await;
+        for projection in projected {
+            let Some(handle) = connections.get(&projection.connection_id) else { continue; };
+            if !Arc::ptr_eq(handle, &handles[&projection.connection_id]) || handle.token.is_cancelled() { continue; }
+            let frame = serde_json::json!({
+                "type": "call.changed", "version": protocol::PROTOCOL_VERSION,
+                "event_id": hint.event_id, "data": projection.call,
+            });
+            if handle.try_enqueue_value(frame).is_err() { handle.close(1013); }
         }
     }
 }

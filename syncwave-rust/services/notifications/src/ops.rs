@@ -69,6 +69,19 @@ fn parse_args() -> Result<Command, SafeError> {
 }
 
 async fn stats(pool: &PgPool) -> Result<Value, SafeError> {
+    let fanouts: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT state, count(*) FROM notification_fanouts GROUP BY state ORDER BY state",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_unavailable)?;
+    let oldest_fanout_age: Option<f64> = sqlx::query_scalar(
+        "SELECT EXTRACT(EPOCH FROM (now() - min(created_at)))::double precision \
+         FROM notification_fanouts WHERE state = 'pending'",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(db_unavailable)?;
     let intents: Vec<(String, i64)> = sqlx::query_as(
         "SELECT state, count(*) FROM notification_intents GROUP BY state ORDER BY state",
     )
@@ -236,6 +249,7 @@ async fn stats(pool: &PgPool) -> Result<Value, SafeError> {
     Ok(json!({
         "generated_at": Utc::now(),
         "purpose": "offline_push",
+        "fanouts": {"by_state": count_map(fanouts), "oldest_pending_age_seconds": oldest_fanout_age},
         "intents": {"total": intent_total, "by_state": intents},
         "tasks": {
             "total": task_total,
@@ -304,15 +318,15 @@ fn nested_three(
 
 async fn replay(pool: &PgPool, dlq_id: SnowflakeId) -> Result<Value, SafeError> {
     let mut tx = pool.begin().await.map_err(db_unavailable)?;
-    let row: Option<(String, SnowflakeId, String)> = sqlx::query_as(
-        "SELECT source_type, source_id, state FROM notification_dead_letters \
+    let row: Option<(String, SnowflakeId, String, String)> = sqlx::query_as(
+        "SELECT source_type, source_id, state, reason_code FROM notification_dead_letters \
          WHERE dlq_id = $1 FOR UPDATE",
     )
     .bind(dlq_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(db_unavailable)?;
-    let Some((source_type, source_id, state)) = row else {
+    let Some((source_type, source_id, state, reason)) = row else {
         return Err(SafeError("notifications_ops_dead_letter_not_found"));
     };
     if state == "replayed" {
@@ -333,6 +347,22 @@ async fn replay(pool: &PgPool, dlq_id: SnowflakeId) -> Result<Value, SafeError> 
     let reset = match source_type.as_str() {
         "task" => replay_task(&mut tx, source_id).await?,
         "intent" => replay_intent(&mut tx, source_id).await?,
+        "fanout" if reason == "fanout_precheck_timeout" => {
+            let result = sqlx::query(
+                "UPDATE notification_fanouts SET state = 'pending', started_at = now(), \
+                        available_at = now(), failures = 0, last_error_code = NULL, \
+                        generation = generation + 1 \
+                 WHERE message_id = $1 AND state = 'failed'",
+            )
+            .bind(source_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_unavailable)?;
+            if result.rows_affected() != 1 {
+                return Err(SafeError("notifications_ops_fanout_not_replayable"));
+            }
+            0
+        }
         _ => return Err(SafeError("notifications_ops_dead_letter_source_invalid")),
     };
     sqlx::query(

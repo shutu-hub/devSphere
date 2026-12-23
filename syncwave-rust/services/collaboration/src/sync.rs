@@ -1,5 +1,9 @@
 use crate::{
-    identity::AuthenticatedUser,
+    conversations::{sync_conversations_page, ConversationView},
+    identity::{
+        AuthenticatedUser, IdentityClient, IdentityClientConfig, IdentityCommand, IdentityProfile,
+    },
+    message_store::MessageStore,
     service::{
         self, GroupJoinRequestView, RoomListItem, RoomSummary, RoomSummaryRow, ServiceError,
         ROOM_SUMMARY_SELECT,
@@ -40,7 +44,7 @@ impl SyncIdentity {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct SyncTokenData {
     pub upper: i64,
     pub control_seq: i64,
@@ -62,6 +66,14 @@ pub(crate) struct SyncTokenData {
     pub group_members_done: bool,
     pub group_join_requests_after: Option<SnowflakeId>,
     pub group_join_requests_done: bool,
+    pub conversations_after: Option<SnowflakeId>,
+    pub conversations_done: bool,
+    pub profile_done: bool,
+    pub user_commands_after_type: Option<i32>,
+    pub user_commands_after_uuid: Option<String>,
+    pub user_commands_done: bool,
+    pub client_configs_after: Option<String>,
+    pub client_configs_done: bool,
 }
 
 impl SyncTokenData {
@@ -75,6 +87,10 @@ impl SyncTokenData {
             && self.groups_done
             && self.group_members_done
             && self.group_join_requests_done
+            && self.conversations_done
+            && self.profile_done
+            && self.user_commands_done
+            && self.client_configs_done
     }
 }
 
@@ -114,6 +130,14 @@ enum TokenPayload {
         group_members_done: bool,
         group_join_requests_after: Option<SnowflakeId>,
         group_join_requests_done: bool,
+        conversations_after: Option<SnowflakeId>,
+        conversations_done: bool,
+        profile_done: bool,
+        user_commands_after_type: Option<i32>,
+        user_commands_after_uuid: Option<String>,
+        user_commands_done: bool,
+        client_configs_after: Option<String>,
+        client_configs_done: bool,
     },
     Room {
         v: u8,
@@ -124,6 +148,15 @@ enum TokenPayload {
         membership_epoch: i64,
         upper: i64,
         scan_seq: i64,
+    },
+    RtcPage {
+        v: u8,
+        uid: SnowflakeId,
+        did: SnowflakeId,
+        sid: SnowflakeId,
+        room: Option<(SnowflakeId, i64)>,
+        timestamp: DateTime<Utc>,
+        call_id: SnowflakeId,
     },
 }
 
@@ -168,7 +201,9 @@ impl SyncTokenCodec {
         let parsed: TokenPayload =
             serde_json::from_slice(&payload).map_err(|_| TokenError::Invalid)?;
         let version = match &parsed {
-            TokenPayload::Sync { v, .. } | TokenPayload::Room { v, .. } => *v,
+            TokenPayload::Sync { v, .. }
+            | TokenPayload::Room { v, .. }
+            | TokenPayload::RtcPage { v, .. } => *v,
         };
         if version != TOKEN_VERSION {
             return Err(TokenError::Invalid);
@@ -206,6 +241,14 @@ impl SyncTokenCodec {
             group_members_done: data.group_members_done,
             group_join_requests_after: data.group_join_requests_after,
             group_join_requests_done: data.group_join_requests_done,
+            conversations_after: data.conversations_after,
+            conversations_done: data.conversations_done,
+            profile_done: data.profile_done,
+            user_commands_after_type: data.user_commands_after_type,
+            user_commands_after_uuid: data.user_commands_after_uuid.clone(),
+            user_commands_done: data.user_commands_done,
+            client_configs_after: data.client_configs_after.clone(),
+            client_configs_done: data.client_configs_done,
         })
     }
 
@@ -239,6 +282,14 @@ impl SyncTokenCodec {
                 group_members_done,
                 group_join_requests_after,
                 group_join_requests_done,
+                conversations_after,
+                conversations_done,
+                profile_done,
+                user_commands_after_type,
+                user_commands_after_uuid,
+                user_commands_done,
+                client_configs_after,
+                client_configs_done,
                 ..
             } => {
                 if uid != identity.user_id
@@ -249,6 +300,9 @@ impl SyncTokenCodec {
                     || control_seq > upper
                     || (control_done && control_seq != upper)
                     || (group_members_room_after.is_some() != group_members_user_after.is_some())
+                    || (user_commands_after_type.is_some() != user_commands_after_uuid.is_some())
+                    || user_commands_after_type.is_some_and(|command_type| command_type < 0)
+                    || client_configs_after.as_deref().is_some_and(str::is_empty)
                 {
                     return Err(TokenError::Invalid);
                 }
@@ -273,9 +327,17 @@ impl SyncTokenCodec {
                     group_members_done,
                     group_join_requests_after,
                     group_join_requests_done,
+                    conversations_after,
+                    conversations_done,
+                    profile_done,
+                    user_commands_after_type,
+                    user_commands_after_uuid,
+                    user_commands_done,
+                    client_configs_after,
+                    client_configs_done,
                 })
             }
-            TokenPayload::Room { .. } => Err(TokenError::Invalid),
+            _ => Err(TokenError::Invalid),
         }
     }
 
@@ -329,7 +391,45 @@ impl SyncTokenCodec {
                     scan_seq,
                 })
             }
-            TokenPayload::Sync { .. } => Err(TokenError::Invalid),
+            _ => Err(TokenError::Invalid),
+        }
+    }
+
+    pub(crate) fn sign_rtc_page(
+        &self,
+        identity: &SyncIdentity,
+        room: Option<(SnowflakeId, i64)>,
+        timestamp: DateTime<Utc>,
+        call_id: SnowflakeId,
+    ) -> Result<String, TokenError> {
+        self.sign(&TokenPayload::RtcPage {
+            v: TOKEN_VERSION,
+            uid: identity.user_id,
+            did: identity.device_id,
+            sid: identity.session_id,
+            room,
+            timestamp,
+            call_id,
+        })
+    }
+
+    pub(crate) fn verify_rtc_page(
+        &self,
+        token: &str,
+        identity: &SyncIdentity,
+        scope: Option<(SnowflakeId, i64)>,
+    ) -> Result<(DateTime<Utc>, SnowflakeId), TokenError> {
+        if token.len() > 1024 {
+            return Err(TokenError::Invalid);
+        }
+        match self.verify(token)? {
+            TokenPayload::RtcPage {
+                uid, did, sid, room, timestamp, call_id, ..
+            } if uid == identity.user_id
+                && did == identity.device_id
+                && sid == identity.session_id
+                && room == scope => Ok((timestamp, call_id)),
+            _ => Err(TokenError::Invalid),
         }
     }
 }
@@ -353,6 +453,30 @@ pub(crate) struct SyncControlPage {
 #[derive(Debug, Serialize)]
 pub(crate) struct SyncRoomsPage {
     pub items: Vec<RoomSummary>,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct SyncConversationsPage {
+    pub items: Vec<ConversationView>,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct SyncProfilePage {
+    pub items: Vec<IdentityProfile>,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct SyncUserCommandsPage {
+    pub items: Vec<IdentityCommand>,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct SyncClientConfigsPage {
+    pub items: Vec<IdentityClientConfig>,
     pub has_more: bool,
 }
 
@@ -496,6 +620,10 @@ pub(crate) struct SyncResponse {
     pub token: String,
     pub control: SyncControlPage,
     pub rooms: SyncRoomsPage,
+    pub conversations: SyncConversationsPage,
+    pub profile: SyncProfilePage,
+    pub user_commands: SyncUserCommandsPage,
+    pub client_configs: SyncClientConfigsPage,
     pub groups: SyncGroupsPage,
     pub group_members: SyncGroupMembersPage,
     pub group_join_requests: SyncGroupJoinRequestsPage,
@@ -550,6 +678,8 @@ async fn control_coverage(
 pub(crate) async fn sync(
     pool: &PgPool,
     codec: &SyncTokenCodec,
+    message_store: &MessageStore,
+    identity_client: &IdentityClient,
     identity: &SyncIdentity,
     since: Option<String>,
     limit: Option<i64>,
@@ -584,6 +714,14 @@ pub(crate) async fn sync(
         group_members_done,
         group_join_requests_after,
         group_join_requests_done,
+        conversations_after,
+        conversations_done,
+        profile_done,
+        user_commands_after_type,
+        user_commands_after_uuid,
+        user_commands_done,
+        client_configs_after,
+        client_configs_done,
     ) = if let Some(raw) = since.filter(|value| !value.is_empty()) {
         let data = codec
             .verify_sync(&raw, identity)
@@ -613,6 +751,14 @@ pub(crate) async fn sync(
                 false,
                 None,
                 false,
+                None,
+                false,
+                false,
+                None,
+                None,
+                false,
+                None,
+                false,
             )
         } else {
             (
@@ -636,6 +782,14 @@ pub(crate) async fn sync(
                 data.group_members_done,
                 data.group_join_requests_after,
                 data.group_join_requests_done,
+                data.conversations_after,
+                data.conversations_done,
+                data.profile_done,
+                data.user_commands_after_type,
+                data.user_commands_after_uuid,
+                data.user_commands_done,
+                data.client_configs_after,
+                data.client_configs_done,
             )
         }
     } else {
@@ -643,7 +797,8 @@ pub(crate) async fn sync(
         if current_upper == 0 {
             (
                 0, 0, true, None, false, None, false, None, false, None, false, None, false, None,
-                false, None, None, false, None, false,
+                false, None, None, false, None, false, None, false, false, None, None, false, None,
+                false,
             )
         } else if let Some(min) = min {
             (
@@ -667,6 +822,14 @@ pub(crate) async fn sync(
                 false,
                 None,
                 false,
+                None,
+                false,
+                false,
+                None,
+                None,
+                false,
+                None,
+                false,
             )
         } else {
             (
@@ -684,6 +847,14 @@ pub(crate) async fn sync(
                 None,
                 false,
                 None,
+                false,
+                None,
+                None,
+                false,
+                None,
+                false,
+                None,
+                false,
                 false,
                 None,
                 None,
@@ -753,6 +924,25 @@ pub(crate) async fn sync(
             next_dir_after,
             !room_has_more,
         )
+    };
+
+    let (
+        conversation_items,
+        conversations_has_more,
+        next_conversations_after,
+        next_conversations_done,
+    ) = if conversations_done {
+        (Vec::new(), false, conversations_after, true)
+    } else {
+        let (items, has_more, next_after) = sync_conversations_page(
+            &mut tx,
+            message_store,
+            identity.user_id,
+            conversations_after,
+            limit,
+        )
+        .await?;
+        (items, has_more, next_after, !has_more)
     };
 
     let (group_items, groups_has_more, next_groups_after, next_groups_done) = if groups_done {
@@ -1034,6 +1224,64 @@ pub(crate) async fn sync(
         (rows, has_more, next_after, !has_more)
     };
 
+    tx.commit().await?;
+
+    let profile_items = if profile_done {
+        Vec::new()
+    } else {
+        vec![identity_client.sync_profile(identity.user_id).await?]
+    };
+
+    let (
+        user_command_items,
+        user_commands_has_more,
+        next_user_commands_after_type,
+        next_user_commands_after_uuid,
+        next_user_commands_done,
+    ) = if user_commands_done {
+        (
+            Vec::new(),
+            false,
+            user_commands_after_type,
+            user_commands_after_uuid,
+            true,
+        )
+    } else {
+        let page = identity_client
+            .sync_commands(
+                identity.user_id,
+                user_commands_after_type.zip(user_commands_after_uuid.as_deref()),
+                limit,
+            )
+            .await?;
+        let has_more = page.has_more;
+        let next_after_type = page.next_after_type.or(user_commands_after_type);
+        let next_after_uuid = page.next_after_uuid.or(user_commands_after_uuid.clone());
+        (
+            page.commands,
+            has_more,
+            next_after_type,
+            next_after_uuid,
+            !has_more,
+        )
+    };
+
+    let (
+        client_config_items,
+        client_configs_has_more,
+        next_client_configs_after,
+        next_client_configs_done,
+    ) = if client_configs_done {
+        (Vec::new(), false, client_configs_after, true)
+    } else {
+        let page = identity_client
+            .sync_client_configs(identity.user_id, client_configs_after.as_deref(), limit)
+            .await?;
+        let has_more = page.has_more;
+        let next_after = page.next_after_key.or(client_configs_after.clone());
+        (page.configs, has_more, next_after, !has_more)
+    };
+
     let data = SyncTokenData {
         upper,
         control_seq: next_control_seq,
@@ -1055,11 +1303,18 @@ pub(crate) async fn sync(
         group_members_done: next_group_members_done,
         group_join_requests_after: next_group_join_requests_after,
         group_join_requests_done: next_group_join_requests_done,
+        conversations_after: next_conversations_after,
+        conversations_done: next_conversations_done,
+        profile_done: true,
+        user_commands_after_type: next_user_commands_after_type,
+        user_commands_after_uuid: next_user_commands_after_uuid,
+        user_commands_done: next_user_commands_done,
+        client_configs_after: next_client_configs_after,
+        client_configs_done: next_client_configs_done,
     };
     let token = codec
         .sign_sync(identity, &data)
         .map_err(|_| ServiceError::Internal)?;
-    tx.commit().await?;
 
     Ok(SyncResponse {
         token,
@@ -1070,6 +1325,22 @@ pub(crate) async fn sync(
         rooms: SyncRoomsPage {
             items: room_items,
             has_more: room_has_more,
+        },
+        conversations: SyncConversationsPage {
+            items: conversation_items,
+            has_more: conversations_has_more,
+        },
+        profile: SyncProfilePage {
+            items: profile_items,
+            has_more: false,
+        },
+        user_commands: SyncUserCommandsPage {
+            items: user_command_items,
+            has_more: user_commands_has_more,
+        },
+        client_configs: SyncClientConfigsPage {
+            items: client_config_items,
+            has_more: client_configs_has_more,
         },
         groups: SyncGroupsPage {
             items: group_items,
@@ -1146,6 +1417,14 @@ mod tests {
             group_members_done: false,
             group_join_requests_after: Some(generator.next().expect("group request cursor")),
             group_join_requests_done: true,
+            conversations_after: Some(generator.next().expect("conversations cursor")),
+            conversations_done: true,
+            profile_done: true,
+            user_commands_after_type: Some(11),
+            user_commands_after_uuid: Some("cmd-1".into()),
+            user_commands_done: false,
+            client_configs_after: Some("cfg-1".into()),
+            client_configs_done: false,
         };
         let token = codec.sign_sync(&identity, &sync).expect("sign");
         assert!(token.starts_with("v5."));
@@ -1195,6 +1474,19 @@ mod tests {
                 .to_string()
         );
         assert_eq!(payload["group_join_requests_done"], true);
+        assert_eq!(
+            payload["conversations_after"],
+            sync.conversations_after
+                .expect("conversations_after")
+                .to_string()
+        );
+        assert_eq!(payload["conversations_done"], true);
+        assert_eq!(payload["profile_done"], true);
+        assert_eq!(payload["user_commands_after_type"], 11);
+        assert_eq!(payload["user_commands_after_uuid"], "cmd-1");
+        assert_eq!(payload["user_commands_done"], false);
+        assert_eq!(payload["client_configs_after"], "cfg-1");
+        assert_eq!(payload["client_configs_done"], false);
         let decoded = codec.verify_sync(&token, &identity).expect("verify");
         assert_eq!(decoded.upper, 7);
         assert_eq!(decoded.control_seq, 3);
@@ -1221,6 +1513,20 @@ mod tests {
             sync.group_join_requests_after
         );
         assert!(decoded.group_join_requests_done);
+        assert_eq!(decoded.conversations_after, sync.conversations_after);
+        assert!(decoded.conversations_done);
+        assert!(decoded.profile_done);
+        assert_eq!(decoded.user_commands_after_type, Some(11));
+        assert_eq!(
+            decoded.user_commands_after_uuid.as_deref(),
+            sync.user_commands_after_uuid.as_deref()
+        );
+        assert!(!decoded.user_commands_done);
+        assert_eq!(
+            decoded.client_configs_after.as_deref(),
+            sync.client_configs_after.as_deref()
+        );
+        assert!(!decoded.client_configs_done);
 
         let mut other = identity;
         other.device_id = generator.next().expect("other device id");

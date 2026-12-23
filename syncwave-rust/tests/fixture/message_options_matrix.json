@@ -530,6 +530,742 @@
         "code": "invalid_option",
         "reason": "stream_requires_persistence"
       }
+    },
+    {
+      "id": "client-custom_not_trigger_conversation-online0-offline0-private0",
+      "kind": "custom_not_trigger_conversation",
+      "client_flags": {
+        "is_online_only": false,
+        "not_offline_push": false
+      },
+      "private_chat": false,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": true,
+        "is_persistent": true,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": true,
+        "is_not_private": true,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "history_message"
+    },
+    {
+      "id": "client-custom_not_trigger_conversation-online0-offline0-private1",
+      "kind": "custom_not_trigger_conversation",
+      "client_flags": {
+        "is_online_only": false,
+        "not_offline_push": false
+      },
+      "private_chat": true,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": true,
+        "is_persistent": true,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": true,
+        "is_not_private": false,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "history_message"
+    },
+    {
+      "id": "client-custom_not_trigger_conversation-online0-offline1-private0",
+      "kind": "custom_not_trigger_conversation",
+      "client_flags": {
+        "is_online_only": false,
+        "not_offline_push": true
+      },
+      "private_chat": false,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": true,
+        "is_persistent": true,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": true,
+        "is_not_private": true,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "history_message"
+    },
+    {
+      "id": "client-custom_not_trigger_conversation-online0-offline1-private1",
+      "kind": "custom_not_trigger_conversation",
+      "client_flags": {
+        "is_online_only": false,
+        "not_offline_push": true
+      },
+      "private_chat": true,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": true,
+        "is_persistent": true,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": true,
+        "is_not_private": false,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "history_message"
+    },
+    {
+      "id": "client-custom_not_trigger_conversation-online1-offline0-private0",
+      "kind": "custom_not_trigger_conversation",
+      "client_flags": {
+        "is_online_only": true,
+        "not_offline_push": false
+      },
+      "private_chat": false,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": true,
+        "is_persistent": true,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": true,
+        "is_not_private": true,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "history_message"
+    },
+    {
+      "id": "client-custom_not_trigger_conversation-online1-offline0-private1",
+      "kind": "custom_not_trigger_conversation",
+      "client_flags": {
+        "is_online_only": true,
+        "not_offline_push": false
+      },
+      "private_chat": true,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": true,
+        "is_persistent": true,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": true,
+        "is_not_private": false,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "history_message"
+    },
+    {
+      "id": "client-custom_not_trigger_conversation-online1-offline1-private0",
+      "kind": "custom_not_trigger_conversation",
+      "client_flags": {
+        "is_online_only": true,
+        "not_offline_push": true
+      },
+      "private_chat": false,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": true,
+        "is_persistent": true,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": true,
+        "is_not_private": true,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "history_message"
+    },
+    {
+      "id": "client-custom_not_trigger_conversation-online1-offline1-private1",
+      "kind": "custom_not_trigger_conversation",
+      "client_flags": {
+        "is_online_only": true,
+        "not_offline_push": true
+      },
+      "private_chat": true,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": true,
+        "is_persistent": true,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": true,
+        "is_not_private": false,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "history_message"
+    },
+    {
+      "id": "client-reaction_modifier-online0-offline0-private0",
+      "kind": "reaction_modifier",
+      "client_flags": {
+        "is_online_only": false,
+        "not_offline_push": false
+      },
+      "private_chat": false,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": true,
+        "is_persistent": true,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": true,
+        "is_not_private": true,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "history_message"
+    },
+    {
+      "id": "client-reaction_modifier-online0-offline0-private1",
+      "kind": "reaction_modifier",
+      "client_flags": {
+        "is_online_only": false,
+        "not_offline_push": false
+      },
+      "private_chat": true,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": true,
+        "is_persistent": true,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": true,
+        "is_not_private": false,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "history_message"
+    },
+    {
+      "id": "client-reaction_modifier-online0-offline1-private0",
+      "kind": "reaction_modifier",
+      "client_flags": {
+        "is_online_only": false,
+        "not_offline_push": true
+      },
+      "private_chat": false,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": true,
+        "is_persistent": true,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": true,
+        "is_not_private": true,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "history_message"
+    },
+    {
+      "id": "client-reaction_modifier-online0-offline1-private1",
+      "kind": "reaction_modifier",
+      "client_flags": {
+        "is_online_only": false,
+        "not_offline_push": true
+      },
+      "private_chat": true,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": true,
+        "is_persistent": true,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": true,
+        "is_not_private": false,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "history_message"
+    },
+    {
+      "id": "client-reaction_modifier-online1-offline0-private0",
+      "kind": "reaction_modifier",
+      "client_flags": {
+        "is_online_only": true,
+        "not_offline_push": false
+      },
+      "private_chat": false,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": true,
+        "is_persistent": true,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": true,
+        "is_not_private": true,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "history_message"
+    },
+    {
+      "id": "client-reaction_modifier-online1-offline0-private1",
+      "kind": "reaction_modifier",
+      "client_flags": {
+        "is_online_only": true,
+        "not_offline_push": false
+      },
+      "private_chat": true,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": true,
+        "is_persistent": true,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": true,
+        "is_not_private": false,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "history_message"
+    },
+    {
+      "id": "client-reaction_modifier-online1-offline1-private0",
+      "kind": "reaction_modifier",
+      "client_flags": {
+        "is_online_only": true,
+        "not_offline_push": true
+      },
+      "private_chat": false,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": true,
+        "is_persistent": true,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": true,
+        "is_not_private": true,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "history_message"
+    },
+    {
+      "id": "client-reaction_modifier-online1-offline1-private1",
+      "kind": "reaction_modifier",
+      "client_flags": {
+        "is_online_only": true,
+        "not_offline_push": true
+      },
+      "private_chat": true,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": true,
+        "is_persistent": true,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": true,
+        "is_not_private": false,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "history_message"
+    },
+    {
+      "id": "client-reaction_deleter-online0-offline0-private0",
+      "kind": "reaction_deleter",
+      "client_flags": {
+        "is_online_only": false,
+        "not_offline_push": false
+      },
+      "private_chat": false,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": true,
+        "is_persistent": true,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": true,
+        "is_not_private": true,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "history_message"
+    },
+    {
+      "id": "client-reaction_deleter-online0-offline0-private1",
+      "kind": "reaction_deleter",
+      "client_flags": {
+        "is_online_only": false,
+        "not_offline_push": false
+      },
+      "private_chat": true,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": true,
+        "is_persistent": true,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": true,
+        "is_not_private": false,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "history_message"
+    },
+    {
+      "id": "client-reaction_deleter-online0-offline1-private0",
+      "kind": "reaction_deleter",
+      "client_flags": {
+        "is_online_only": false,
+        "not_offline_push": true
+      },
+      "private_chat": false,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": true,
+        "is_persistent": true,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": true,
+        "is_not_private": true,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "history_message"
+    },
+    {
+      "id": "client-reaction_deleter-online0-offline1-private1",
+      "kind": "reaction_deleter",
+      "client_flags": {
+        "is_online_only": false,
+        "not_offline_push": true
+      },
+      "private_chat": true,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": true,
+        "is_persistent": true,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": true,
+        "is_not_private": false,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "history_message"
+    },
+    {
+      "id": "client-reaction_deleter-online1-offline0-private0",
+      "kind": "reaction_deleter",
+      "client_flags": {
+        "is_online_only": true,
+        "not_offline_push": false
+      },
+      "private_chat": false,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": true,
+        "is_persistent": true,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": true,
+        "is_not_private": true,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "history_message"
+    },
+    {
+      "id": "client-reaction_deleter-online1-offline0-private1",
+      "kind": "reaction_deleter",
+      "client_flags": {
+        "is_online_only": true,
+        "not_offline_push": false
+      },
+      "private_chat": true,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": true,
+        "is_persistent": true,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": true,
+        "is_not_private": false,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "history_message"
+    },
+    {
+      "id": "client-reaction_deleter-online1-offline1-private0",
+      "kind": "reaction_deleter",
+      "client_flags": {
+        "is_online_only": true,
+        "not_offline_push": true
+      },
+      "private_chat": false,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": true,
+        "is_persistent": true,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": true,
+        "is_not_private": true,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "history_message"
+    },
+    {
+      "id": "client-reaction_deleter-online1-offline1-private1",
+      "kind": "reaction_deleter",
+      "client_flags": {
+        "is_online_only": true,
+        "not_offline_push": true
+      },
+      "private_chat": true,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": true,
+        "is_persistent": true,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": true,
+        "is_not_private": false,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "history_message"
+    },
+    {
+      "id": "client-custom_online_only-online0-offline0-private0",
+      "kind": "custom_online_only",
+      "client_flags": {
+        "is_online_only": false,
+        "not_offline_push": false
+      },
+      "private_chat": false,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": false,
+        "is_persistent": false,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": false,
+        "is_not_private": true,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "online_only_message"
+    },
+    {
+      "id": "client-custom_online_only-online0-offline0-private1",
+      "kind": "custom_online_only",
+      "client_flags": {
+        "is_online_only": false,
+        "not_offline_push": false
+      },
+      "private_chat": true,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": false,
+        "is_persistent": false,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": false,
+        "is_not_private": false,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "online_only_message"
+    },
+    {
+      "id": "client-custom_online_only-online0-offline1-private0",
+      "kind": "custom_online_only",
+      "client_flags": {
+        "is_online_only": false,
+        "not_offline_push": true
+      },
+      "private_chat": false,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": false,
+        "is_persistent": false,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": false,
+        "is_not_private": true,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "online_only_message"
+    },
+    {
+      "id": "client-custom_online_only-online0-offline1-private1",
+      "kind": "custom_online_only",
+      "client_flags": {
+        "is_online_only": false,
+        "not_offline_push": true
+      },
+      "private_chat": true,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": false,
+        "is_persistent": false,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": false,
+        "is_not_private": false,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "online_only_message"
+    },
+    {
+      "id": "client-custom_online_only-online1-offline0-private0",
+      "kind": "custom_online_only",
+      "client_flags": {
+        "is_online_only": true,
+        "not_offline_push": false
+      },
+      "private_chat": false,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": false,
+        "is_persistent": false,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": false,
+        "is_not_private": true,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "online_only_message"
+    },
+    {
+      "id": "client-custom_online_only-online1-offline0-private1",
+      "kind": "custom_online_only",
+      "client_flags": {
+        "is_online_only": true,
+        "not_offline_push": false
+      },
+      "private_chat": true,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": false,
+        "is_persistent": false,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": false,
+        "is_not_private": false,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "online_only_message"
+    },
+    {
+      "id": "client-custom_online_only-online1-offline1-private0",
+      "kind": "custom_online_only",
+      "client_flags": {
+        "is_online_only": true,
+        "not_offline_push": true
+      },
+      "private_chat": false,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": false,
+        "is_persistent": false,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": false,
+        "is_not_private": true,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "online_only_message"
+    },
+    {
+      "id": "client-custom_online_only-online1-offline1-private1",
+      "kind": "custom_online_only",
+      "client_flags": {
+        "is_online_only": true,
+        "not_offline_push": true
+      },
+      "private_chat": true,
+      "expected_options": {
+        "is_not_notification": true,
+        "is_send_msg": true,
+        "is_history": false,
+        "is_persistent": false,
+        "is_offline_push": false,
+        "is_unread_count": false,
+        "is_conversation_update": false,
+        "is_sender_sync": false,
+        "is_not_private": false,
+        "is_sender_conversation_update": false,
+        "is_reaction_from_cache": true
+      },
+      "expected_bucket": "online_only_message"
     }
   ],
   "notification_cases": [

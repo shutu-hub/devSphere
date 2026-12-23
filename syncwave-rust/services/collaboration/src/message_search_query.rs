@@ -72,6 +72,10 @@ pub const MESSAGE_SEARCH_SQL: &str = "WITH matched AS MATERIALIZED ( \
       AND m.room_seq > GREATEST(rm.join_seq, rm.min_seq) \
       AND ($2::bigint[] IS NULL OR m.room_id = ANY($2)) \
       AND m.content_type = ANY($3::text[]) \
+      AND NOT EXISTS ( \
+          SELECT 1 FROM message_user_deletions d \
+          WHERE d.user_id = $1 AND d.message_id = m.id \
+      ) \
       AND ($4::timestamptz IS NULL OR m.created_at >= $4) \
       AND ($5::timestamptz IS NULL OR m.created_at < $5) \
       AND ($6::timestamptz IS NULL OR (m.created_at, m.id) < ($6::timestamptz, $7::bigint)) \

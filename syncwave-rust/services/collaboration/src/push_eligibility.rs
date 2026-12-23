@@ -45,6 +45,60 @@ pub(crate) enum PushEligibilityError {
     StateUnavailable,
 }
 
+pub(crate) const FANOUT_PAGE_SIZE: usize = 100;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FanoutCandidatesRequest {
+    pub message_id: SnowflakeId,
+    pub room_id: SnowflakeId,
+    pub room_seq: i64,
+    pub sender_id: SnowflakeId,
+    pub room_acl_version: i64,
+    pub after_user_id: Option<SnowflakeId>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct FanoutCandidatesResponse {
+    pub user_ids: Vec<SnowflakeId>,
+}
+
+pub(crate) async fn fanout_candidates(
+    pool: &PgPool,
+    request: &FanoutCandidatesRequest,
+) -> Result<Vec<SnowflakeId>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT member.user_id FROM messages AS message \
+         JOIN rooms AS room ON room.id = message.room_id \
+         JOIN room_members AS member ON member.room_id = room.id \
+         WHERE message.id = $1 AND room.id = $2 AND message.room_seq = $3 \
+           AND message.sender_id = $4 AND message.recalled_at IS NULL \
+           AND message.options @> '{\"is_offline_push\":true,\"is_history\":true,\"is_persistent\":true}' \
+           AND room.status = 'active' AND room.acl_version >= $5 \
+           AND member.left_at IS NULL AND member.recv_msg_opt = 0 \
+           AND member.user_id <> message.sender_id AND member.user_id > $6 \
+           AND message.room_seq > GREATEST(member.join_seq, member.min_seq) \
+           AND (NOT member.hidden OR message.room_seq > member.hidden_through_seq) \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM message_user_deletions AS deleted \
+               WHERE deleted.user_id = member.user_id AND deleted.message_id = message.id \
+           ) \
+           AND NOT EXISTS (SELECT 1 FROM user_blocks AS block \
+               WHERE (block.owner_id = member.user_id AND block.blocked_id = message.sender_id) \
+                  OR (block.owner_id = message.sender_id AND block.blocked_id = member.user_id)) \
+         ORDER BY member.user_id LIMIT $7",
+    )
+    .bind(request.message_id)
+    .bind(request.room_id)
+    .bind(request.room_seq)
+    .bind(request.sender_id)
+    .bind(request.room_acl_version)
+    .bind(request.after_user_id.map_or(0, SnowflakeId::get))
+    .bind(FANOUT_PAGE_SIZE as i64)
+    .fetch_all(pool)
+    .await
+}
+
 pub(crate) fn validate_request(request: &PushEligibilityRequest) -> bool {
     if request.items.is_empty() || request.items.len() > MAX_PUSH_ELIGIBILITY_ITEMS {
         return false;
@@ -198,6 +252,19 @@ pub(crate) async fn push_eligibility(
         }
         if message.recalled_at.is_some() {
             results.push(result(item, "ineligible", "message_recalled"));
+            continue;
+        }
+        let user_deleted: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM message_user_deletions \
+             WHERE user_id = $1 AND message_id = $2)",
+        )
+        .bind(item.target_user_id)
+        .bind(item.message_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|_| PushEligibilityError::StateUnavailable)?;
+        if user_deleted {
+            results.push(result(item, "ineligible", "message_not_visible"));
             continue;
         }
         if message.sender_id == item.target_user_id {

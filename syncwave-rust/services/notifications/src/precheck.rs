@@ -4,6 +4,7 @@
 //! response, unexpected status or mismatched item is a fail-closed dependency
 //! failure; this module never substitutes an empty/default permission result.
 
+use crate::{fanout::PendingFanout, intent::FANOUT_PAGE_SIZE};
 use serde::Deserialize;
 use std::time::Duration;
 use syncwave_platform::{id::SnowflakeId, SafeError};
@@ -75,6 +76,12 @@ struct ReceiveSettingsUser {
 #[serde(deny_unknown_fields)]
 struct PushEligibilityResponse {
     items: Vec<PushEligibilityResult>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FanoutCandidatesResponse {
+    user_ids: Vec<SnowflakeId>,
 }
 
 #[derive(Deserialize)]
@@ -230,6 +237,50 @@ impl PrecheckClients {
             active.push(result.active);
         }
         Ok(active)
+    }
+
+    pub(crate) async fn fanout_candidates(
+        &self,
+        source: &PendingFanout,
+    ) -> Result<Vec<SnowflakeId>, PrecheckError> {
+        let response = self
+            .http
+            .post(format!(
+                "{}/internal/v1/notifications/fanout-candidates",
+                self.collaboration_base
+            ))
+            .bearer_auth(&self.collaboration_token)
+            .json(&serde_json::json!({
+                "message_id": source.message_id,
+                "room_id": source.room_id,
+                "room_seq": source.room_seq,
+                "sender_id": source.sender_id,
+                "room_acl_version": source.room_acl_version,
+                "after_user_id": source.after_user_id,
+            }))
+            .send()
+            .await
+            .map_err(|_| PrecheckError::Collaboration)?;
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(PrecheckError::Collaboration);
+        }
+        let body = read_body(response)
+            .await
+            .map_err(|_| PrecheckError::Collaboration)?;
+        let page: FanoutCandidatesResponse =
+            serde_json::from_slice(&body).map_err(|_| PrecheckError::Collaboration)?;
+        if page.user_ids.len() > FANOUT_PAGE_SIZE
+            || !page.user_ids.windows(2).all(|pair| pair[0] < pair[1])
+            || page.user_ids.contains(&source.sender_id)
+            || page
+                .user_ids
+                .first()
+                .copied()
+                .is_some_and(|id| Some(id) <= source.after_user_id)
+        {
+            return Err(PrecheckError::Collaboration);
+        }
+        Ok(page.user_ids)
     }
 
     pub(crate) async fn push_eligibility(

@@ -1,30 +1,15 @@
 #![cfg(feature = "integration")]
 
-//! Real task-9.4 coverage: realtime-push consumes real `to_push` events,
-//! delivers online frames through a real Gateway, and publishes durable
-//! `notification.offline_push` intents to the real Notifications JetStream
-//! stream. The test starts real Identity/Collaboration-backed users and rooms,
-//! a real Gateway process, and the production Push worker loop in-process.
-//!
-//! Online/foreground platform suppression, fully offline targets, sender
-//! exclusion, `is_offline_push=false`, deterministic Nats-Msg-Id idempotency,
-//! retry-exhaustion DLQ and raw-event replay are all asserted against real
-//! Redis/NATS/HTTP/WebSocket dependencies.
+//! Real WebSocket delivery with the Realtime Push credential unable to access
+//! the independent Notifications fan-out stream.
 
-use async_nats::{
-    jetstream::{
-        self,
-        consumer::{pull, AckPolicy, DeliverPolicy, PullConsumer},
-        Message,
-    },
-    HeaderMap,
-};
+use async_nats::{jetstream, HeaderMap};
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use reqwest::StatusCode;
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     env,
     net::TcpListener,
     process::{Child, Command, Stdio},
@@ -49,8 +34,7 @@ const PASSWORD: &str = "correct horse battery";
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
 const FRAME_TIMEOUT: Duration = Duration::from_secs(20);
 const GATEWAY_BIN: &str = env!("CARGO_BIN_EXE_realtime-gateway");
-const STREAM_MESSAGE_DLQ: &str = "SYNCWAVE_MESSAGE_DLQ";
-const STREAM_NOTIFICATION_INTENTS: &str = "SYNCWAVE_NOTIFICATION_INTENTS";
+const STREAM_NOTIFICATION_FANOUT: &str = "SYNCWAVE_NOTIFICATION_FANOUT";
 const TEST_PUSH_INSTANCE: &str = "6300";
 const TEST_GATEWAY_INSTANCE: &str = "6301";
 
@@ -65,7 +49,6 @@ const REQUIRED_ENV: &[&str] = &[
     "SYNCWAVE_MESSAGE_NATS_USER",
     "SYNCWAVE_MESSAGE_NATS_PASSWORD",
     "NATS_FIXTURE_PASSWORD",
-    "SYNCWAVE_NOTIFICATIONS_NATS_PASSWORD",
     "SYNCWAVE_REDIS_URL",
     "SYNCWAVE_BUSINESS_REDIS_URL",
     "SYNCWAVE_MESSAGE_REDIS_URL",
@@ -615,172 +598,6 @@ fn event_created(
     })
 }
 
-struct CapturedIntent {
-    subject: String,
-    payload: Value,
-}
-
-#[derive(Clone)]
-struct ObservedIntent {
-    payload: Value,
-}
-
-async fn notification_consumer(fixture_js: &jetstream::Context, shard: u32) -> PullConsumer {
-    let stream = fixture_js
-        .get_stream(STREAM_NOTIFICATION_INTENTS)
-        .await
-        .expect("real notification intent stream missing");
-    stream
-        .get_consumer::<pull::Config>(&format!("notification-intent-{shard}"))
-        .await
-        .expect("real notification shard consumer missing")
-}
-
-async fn collect_notification_intents(
-    consumer: &PullConsumer,
-    expected_min: usize,
-    overall_timeout: Duration,
-) -> Vec<CapturedIntent> {
-    let deadline = Instant::now() + overall_timeout;
-    let quiet = Duration::from_millis(700);
-    let mut last_new = Instant::now();
-    let mut captured = Vec::new();
-    loop {
-        let mut batch = consumer
-            .fetch()
-            .max_messages(1)
-            .expires(Duration::from_millis(250))
-            .messages()
-            .await
-            .expect("real notification intent fetch");
-        let mut received = false;
-        while let Some(item) = batch.next().await {
-            let message = item.expect("real notification intent delivery");
-            let payload: Value =
-                serde_json::from_slice(&message.message.payload).expect("notification intent JSON");
-            message.ack().await.expect("notification intent ACK");
-            captured.push(CapturedIntent {
-                subject: message.message.subject.to_string(),
-                payload,
-            });
-            received = true;
-            last_new = Instant::now();
-        }
-        if captured.len() >= expected_min && last_new.elapsed() >= quiet {
-            break;
-        }
-        if Instant::now() >= deadline {
-            break;
-        }
-        if !received {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
-    captured
-}
-
-async fn disable_notification_subjects(fixture_js: &jetstream::Context) -> Vec<String> {
-    let stream = fixture_js
-        .get_stream(STREAM_NOTIFICATION_INTENTS)
-        .await
-        .expect("real notification intent stream missing");
-    let original = stream.cached_info().config.clone();
-    let mut disabled = original.clone();
-    disabled.subjects = vec!["events.notification.intent.disabled".into()];
-    fixture_js
-        .update_stream(disabled)
-        .await
-        .expect("disable notification intent subjects for failure test");
-    original.subjects
-}
-
-async fn restore_notification_subjects(fixture_js: &jetstream::Context, subjects: Vec<String>) {
-    let stream = fixture_js
-        .get_stream(STREAM_NOTIFICATION_INTENTS)
-        .await
-        .expect("real notification intent stream missing");
-    let mut restored = stream.cached_info().config.clone();
-    restored.subjects = subjects;
-    fixture_js
-        .update_stream(restored)
-        .await
-        .expect("restore notification intent subjects");
-}
-
-async fn wait_for_observed(
-    observed: &Arc<Mutex<Vec<ObservedIntent>>>,
-    description: &str,
-    predicate: impl Fn(&[ObservedIntent]) -> bool,
-) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        {
-            let messages = observed.lock().expect("observed intent mutex");
-            if predicate(&messages) {
-                return;
-            }
-        }
-        if Instant::now() >= deadline {
-            panic!("core-NATS observer did not see {description}");
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-}
-
-async fn wait_for_message_dlq_record(
-    fixture_js: &jetstream::Context,
-    shard: u32,
-    event_id: SnowflakeId,
-    timeout: Duration,
-) -> Value {
-    let stream = fixture_js
-        .get_stream(STREAM_MESSAGE_DLQ)
-        .await
-        .expect("real message DLQ stream missing");
-    let name = format!("offline-intent-dlq-{}", &random_correlation_id()[..20]);
-    let consumer = stream
-        .get_or_create_consumer(
-            &name,
-            pull::Config {
-                durable_name: Some(name.clone()),
-                ack_policy: AckPolicy::Explicit,
-                deliver_policy: DeliverPolicy::All,
-                filter_subject: format!("events.message.dlq.push.{shard}"),
-                max_ack_pending: 10,
-                ..Default::default()
-            },
-        )
-        .await
-        .expect("create message DLQ test consumer");
-    let deadline = Instant::now() + timeout;
-    loop {
-        let mut batch = consumer
-            .fetch()
-            .max_messages(1)
-            .expires(Duration::from_millis(500))
-            .messages()
-            .await
-            .expect("fetch message DLQ");
-        while let Some(item) = batch.next().await {
-            let message: Message = item.expect("real message DLQ delivery");
-            let record: Value =
-                serde_json::from_slice(&message.message.payload).expect("message DLQ JSON");
-            message.ack().await.expect("message DLQ ACK");
-            let record_event_id = record["original"]["event_id"]
-                .as_str()
-                .and_then(|value| value.parse::<SnowflakeId>().ok());
-            if record_event_id == Some(event_id) {
-                let _ = stream.delete_consumer(&name).await;
-                return record;
-            }
-        }
-        if Instant::now() >= deadline {
-            let _ = stream.delete_consumer(&name).await;
-            panic!("message DLQ record for event {event_id} did not appear");
-        }
-    }
-}
-
 async fn redis_get(
     connection: &mut redis::aio::MultiplexedConnection,
     key: &str,
@@ -820,102 +637,8 @@ async fn wait_for_owner(
     }
 }
 
-fn expected_platforms(foreground: bool) -> Vec<&'static str> {
-    if foreground {
-        vec!["android", "web"]
-    } else {
-        vec!["android", "ios", "web"]
-    }
-}
-
-struct IntentExpectation<'a> {
-    message_id: SnowflakeId,
-    room_id: SnowflakeId,
-    room_seq: i64,
-    sender_id: SnowflakeId,
-    target_id: SnowflakeId,
-    acl_version: i64,
-    platforms: &'a [&'a str],
-}
-
-fn assert_intent_payload(intent: &CapturedIntent, shard: u32, expected: &IntentExpectation<'_>) {
-    assert_eq!(
-        intent.subject,
-        format!("events.notification.intent.{shard}")
-    );
-    let value = &intent.payload;
-    assert_eq!(value["version"].as_u64(), Some(1));
-    assert_eq!(value["event_type"], "notification.offline_push");
-    let intent_id = value["intent_id"]
-        .as_str()
-        .expect("intent_id string")
-        .parse::<SnowflakeId>()
-        .expect("intent_id Snowflake");
-    assert!(intent_id.get() > 0);
-    assert!(value["created_at"]
-        .as_str()
-        .is_some_and(|created| { chrono::DateTime::parse_from_rfc3339(created).is_ok() }));
-    assert_eq!(
-        sorted_keys(value),
-        vec!["created_at", "data", "event_type", "intent_id", "version"]
-    );
-    let data = &value["data"];
-    assert_eq!(
-        sorted_keys(data),
-        vec![
-            "message_id",
-            "offline_push",
-            "room_acl_version",
-            "room_id",
-            "room_seq",
-            "sender_id",
-            "target_platforms",
-            "target_user_id",
-        ]
-    );
-    assert_eq!(data["message_id"], expected.message_id.to_string());
-    assert_eq!(data["room_id"], expected.room_id.to_string());
-    assert_eq!(data["room_seq"].as_i64(), Some(expected.room_seq));
-    assert_eq!(data["sender_id"], expected.sender_id.to_string());
-    assert_eq!(data["target_user_id"], expected.target_id.to_string());
-    assert_eq!(
-        data["room_acl_version"].as_i64(),
-        Some(expected.acl_version)
-    );
-    assert_eq!(
-        data["target_platforms"],
-        serde_json::json!(expected.platforms)
-    );
-    assert_eq!(
-        sorted_keys(&data["offline_push"]),
-        vec!["desc", "ex", "ios_push_sound", "title"]
-    );
-    assert_eq!(data["offline_push"]["title"], "Intent title");
-    assert_eq!(data["offline_push"]["desc"], "Intent desc");
-    assert_eq!(data["offline_push"]["ex"], "intent-ex");
-    assert_eq!(data["offline_push"]["ios_push_sound"], "default");
-    assert!(data.get("content").is_none());
-    assert!(data.get("offline_push_info").is_none());
-    assert!(data["offline_push"].get("ios_badge_count").is_none());
-    assert!(!intent
-        .payload
-        .to_string()
-        .contains("SECRET-BODY-DO-NOT-LEAK"));
-}
-
-fn sorted_keys(value: &Value) -> Vec<&str> {
-    let mut keys: Vec<&str> = value
-        .as_object()
-        .expect("JSON object")
-        .keys()
-        .map(String::as_str)
-        .collect();
-    keys.sort_unstable();
-    keys
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn real_push_publishes_offline_intents_for_online_offline_and_failure_paths() {
+async fn real_online_delivery_is_independent_of_notification_publishing() {
     for name in REQUIRED_ENV {
         let _ = required(name);
     }
@@ -1015,112 +738,43 @@ async fn real_push_publishes_offline_intents_for_online_offline_and_failure_path
     )
     .await;
     let api_js = jetstream::new(api);
-    let notifications = connect_nats(
-        "notifications",
-        &required("SYNCWAVE_NOTIFICATIONS_NATS_PASSWORD"),
+    fixture_js
+        .get_stream(STREAM_NOTIFICATION_FANOUT)
+        .await
+        .expect("healthy notification stream exists on the same JetStream account");
+    let push_client = connect_nats(
+        &required("SYNCWAVE_MESSAGE_PUSH_NATS_USER"),
+        &required("SYNCWAVE_MESSAGE_PUSH_NATS_PASSWORD"),
     )
     .await;
-    let notifications_js = jetstream::new(notifications.clone());
-    let mut observed_subscription = notifications
-        .subscribe(format!("events.notification.intent.{shard}"))
-        .await
-        .expect("subscribe to real notification intent subject as notifications");
-    notifications
-        .flush()
-        .await
-        .expect("flush core-NATS intent observer subscription");
-    let observed = Arc::new(Mutex::new(Vec::new()));
-    let observer_state = observed.clone();
-    let observer_task = tokio::spawn(async move {
-        while let Some(message) = observed_subscription.next().await {
-            if let Ok(payload) = serde_json::from_slice::<Value>(&message.payload) {
-                observer_state
-                    .lock()
-                    .expect("observed intent mutex")
-                    .push(ObservedIntent { payload });
-            }
-        }
-    });
-    let notification_consumer = notification_consumer(&notifications_js, shard).await;
-
-    // Phase 0: no online connection at all; both targets are offline.
-    let m0 = next_id();
-    let e0 = next_id();
-    publish_push_event(
-        &api_js,
-        shard,
-        &e0.to_string(),
-        &event_created(
-            e0,
-            m0,
-            room_id,
-            sender.id,
-            room_seq,
-            acl_version,
-            history_metadata(true),
-        ),
-    )
-    .await;
-    let phase0 =
-        collect_notification_intents(&notification_consumer, 2, Duration::from_secs(20)).await;
-    assert_eq!(
-        phase0.len(),
-        2,
-        "both offline targets must receive one intent"
-    );
-    let phase0_targets = phase0
-        .iter()
-        .map(|intent| {
-            (
-                intent.payload["data"]["target_user_id"].as_str().unwrap(),
-                intent,
+    let push_js = jetstream::new(push_client);
+    assert!(
+        !matches!(
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                push_js.get_stream(STREAM_NOTIFICATION_FANOUT),
             )
-        })
-        .collect::<BTreeMap<_, _>>();
-    assert_eq!(phase0_targets.len(), 2);
-    for target in [&online, &offline] {
-        let intent = phase0_targets
-            .get(target.id.to_string().as_str())
-            .expect("phase 0 target intent");
-        let platforms = expected_platforms(false);
-        assert_intent_payload(
-            intent,
-            shard,
-            &IntentExpectation {
-                message_id: m0,
-                room_id,
-                room_seq,
-                sender_id: sender.id,
-                target_id: target.id,
-                acl_version,
-                platforms: &platforms,
-            },
-        );
-    }
-    assert!(!phase0_targets.contains_key(sender.id.to_string().as_str()));
-    wait_for_observed(&observed, "phase-0 intent publishes", |messages| {
-        messages
-            .iter()
-            .filter(|message| message.payload["data"]["message_id"] == m0.to_string())
-            .count()
-            >= 2
+            .await,
+            Ok(Ok(_))
+        ),
+        "Realtime Push must not inspect the notification stream"
+    );
+    let publish = tokio::time::timeout(Duration::from_secs(3), async {
+        let ack = push_js
+            .publish(
+                format!("events.notification.fanout.{shard}"),
+                b"synthetic ACL probe".to_vec().into(),
+            )
+            .await
+            .map_err(|_| ())?;
+        ack.await.map_err(|_| ())
     })
     .await;
-    let observed_phase0: Vec<ObservedIntent> = observed
-        .lock()
-        .expect("observed intent mutex")
-        .iter()
-        .filter(|message| message.payload["data"]["message_id"] == m0.to_string())
-        .cloned()
-        .collect();
-    assert_eq!(observed_phase0.len(), 2);
-    assert!(observed_phase0.iter().all(|message| {
-        message.payload["data"]["target_user_id"] == online.id.to_string()
-            || message.payload["data"]["target_user_id"] == offline.id.to_string()
-    }));
+    assert!(
+        !matches!(publish, Ok(Ok(_))),
+        "Realtime Push must not publish a notification fan-out source"
+    );
 
-    // Phase 1: the receiver has a real iOS foreground WebSocket. Its iOS
-    // platform is suppressed while other provider-supported platforms remain.
     let ws_ticket = issue_ws_ticket(&http, &identity_base, online.token("ios")).await;
     let ws = open_ws("offline-intent-online", gateway_port, &ws_ticket, online.id).await;
 
@@ -1160,177 +814,6 @@ async fn real_push_publishes_offline_intents_for_online_offline_and_failure_path
         })
         .await;
     }
-    let phase1 =
-        collect_notification_intents(&notification_consumer, 4, Duration::from_secs(20)).await;
-    assert_eq!(
-        phase1.len(),
-        4,
-        "M1 duplicate event must dedupe to one intent per target; M2 adds one per target; M3 has no intent"
-    );
-    let mut phase1_by_key: BTreeMap<(String, String), &CapturedIntent> = BTreeMap::new();
-    for intent in &phase1 {
-        let message_id = intent.payload["data"]["message_id"]
-            .as_str()
-            .expect("intent message id")
-            .to_string();
-        let target_id = intent.payload["data"]["target_user_id"]
-            .as_str()
-            .expect("intent target id")
-            .to_string();
-        assert!(
-            phase1_by_key
-                .insert((message_id, target_id), intent)
-                .is_none(),
-            "duplicate intent for message/target"
-        );
-    }
-    assert!(phase1_by_key
-        .keys()
-        .all(|(message_id, _)| message_id != &m3.to_string()));
-    for message_id in [m1, m2] {
-        for (target, foreground) in [(&online, true), (&offline, false)] {
-            let intent = phase1_by_key
-                .get(&(message_id.to_string(), target.id.to_string()))
-                .expect("phase 1 intent");
-            let platforms = expected_platforms(foreground);
-            assert_intent_payload(
-                intent,
-                shard,
-                &IntentExpectation {
-                    message_id,
-                    room_id,
-                    room_seq,
-                    sender_id: sender.id,
-                    target_id: target.id,
-                    acl_version,
-                    platforms: &platforms,
-                },
-            );
-        }
-    }
-    assert!(!phase1
-        .iter()
-        .any(|intent| intent.payload["data"]["target_user_id"] == sender.id.to_string()));
-    wait_for_observed(&observed, "phase-1 intent publishes", |messages| {
-        let m1_count = messages
-            .iter()
-            .filter(|message| message.payload["data"]["message_id"] == m1.to_string())
-            .count();
-        let m2_count = messages
-            .iter()
-            .filter(|message| message.payload["data"]["message_id"] == m2.to_string())
-            .count();
-        m1_count >= 4 && m2_count >= 2
-    })
-    .await;
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    let observed_phase1: Vec<ObservedIntent> =
-        observed.lock().expect("observed intent mutex").clone();
-    let observed_m1: Vec<ObservedIntent> = observed_phase1
-        .iter()
-        .filter(|message| message.payload["data"]["message_id"] == m1.to_string())
-        .cloned()
-        .collect();
-    let observed_m2: Vec<ObservedIntent> = observed_phase1
-        .iter()
-        .filter(|message| message.payload["data"]["message_id"] == m2.to_string())
-        .cloned()
-        .collect();
-    assert_eq!(
-        observed_m1.len(),
-        4,
-        "core NATS must observe both duplicate events with deterministic keys"
-    );
-    assert_eq!(observed_m2.len(), 2);
-    assert!(observed_phase1
-        .iter()
-        .all(|message| message.payload["data"]["message_id"] != m3.to_string()));
-    for target in [&online, &offline] {
-        let matching_m1 = observed_m1
-            .iter()
-            .filter(|message| message.payload["data"]["target_user_id"] == target.id.to_string())
-            .collect::<Vec<_>>();
-        assert_eq!(matching_m1.len(), 2);
-        assert_ne!(
-            matching_m1[0].payload["intent_id"], matching_m1[1].payload["intent_id"],
-            "duplicate pushes must be separate attempts with freshly generated intent IDs"
-        );
-        let matching_m2 = observed_m2
-            .iter()
-            .filter(|message| message.payload["data"]["target_user_id"] == target.id.to_string())
-            .collect::<Vec<_>>();
-        assert_eq!(matching_m2.len(), 1);
-    }
-    observer_task.abort();
-    let _ = observer_task.await;
-
-    // Phase 2: make the intent stream reject our shard's subject to force real
-    // publish failures. The to_push event must exhaust retries into the message
-    // DLQ, then a raw replay after restoring the stream must publish once.
-    let original_subjects = disable_notification_subjects(&fixture_js).await;
-    let m4 = next_id();
-    let e5 = next_id();
-    publish_push_event(
-        &api_js,
-        shard,
-        &e5.to_string(),
-        &event_created(
-            e5,
-            m4,
-            room_id,
-            sender.id,
-            room_seq,
-            acl_version,
-            history_metadata(true),
-        ),
-    )
-    .await;
-    let dlq_record =
-        wait_for_message_dlq_record(&fixture_js, shard, e5, Duration::from_secs(30)).await;
-    assert_eq!(dlq_record["reason"], "notification_intent_publish_failed");
-    assert_eq!(dlq_record["attempts"].as_i64(), Some(2));
-    assert_eq!(dlq_record["retry_exhausted"].as_bool(), Some(true));
-    assert_eq!(
-        dlq_record["original"]["event_id"].as_str(),
-        Some(e5.to_string().as_str())
-    );
-    restore_notification_subjects(&fixture_js, original_subjects).await;
-
-    let original_payload = serde_json::to_vec(&dlq_record["original"]).expect("DLQ original JSON");
-    let mut headers = HeaderMap::new();
-    headers.insert("Nats-Msg-Id", format!("replay-{e5}"));
-    let ack = api_js
-        .publish_with_headers(push_subject(shard), headers, original_payload.into())
-        .await
-        .expect("publish raw DLQ replay");
-    ack.await.expect("raw DLQ replay PubAck");
-    let replay =
-        collect_notification_intents(&notification_consumer, 2, Duration::from_secs(20)).await;
-    assert_eq!(replay.len(), 2, "replay must publish one intent per target");
-    for target in [&online, &offline] {
-        let intent = replay
-            .iter()
-            .find(|intent| intent.payload["data"]["target_user_id"] == target.id.to_string())
-            .expect("replay intent for target");
-        let platforms = expected_platforms(target.id == online.id);
-        assert_intent_payload(
-            intent,
-            shard,
-            &IntentExpectation {
-                message_id: m4,
-                room_id,
-                room_seq,
-                sender_id: sender.id,
-                target_id: target.id,
-                acl_version,
-                platforms: &platforms,
-            },
-        );
-    }
-    assert!(!replay
-        .iter()
-        .any(|intent| { intent.payload["data"]["target_user_id"] == sender.id.to_string() }));
-
     drop(ws);
     push_worker.abort();
     let _ = push_worker.await;

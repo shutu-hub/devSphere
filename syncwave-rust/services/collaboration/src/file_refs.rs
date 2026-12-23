@@ -83,6 +83,7 @@ struct MessageGrantFacts {
     room_status: String,
     is_member: bool,
     visible_after: Option<i64>,
+    user_deleted: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -113,7 +114,11 @@ async fn load_message_grant_facts(
     let rows = sqlx::query_as::<_, MessageGrantFacts>(
         "SELECT m.id, m.room_seq, m.content_type, m.content, m.recalled_at, \
                 r.status AS room_status, (rm.user_id IS NOT NULL) AS is_member, \
-                GREATEST(rm.join_seq, rm.min_seq) AS visible_after \
+                GREATEST(rm.join_seq, rm.min_seq) AS visible_after, \
+                EXISTS ( \
+                    SELECT 1 FROM message_user_deletions d \
+                    WHERE d.user_id = $2 AND d.message_id = m.id \
+                ) AS user_deleted \
          FROM messages m \
          JOIN rooms r ON r.id = m.room_id \
          LEFT JOIN room_members rm \
@@ -263,6 +268,7 @@ pub(crate) async fn issue_file_grants(
                     room_status: room.room_status.clone(),
                     is_member: room.is_member,
                     visible_after: room.visible_after,
+                    user_deleted: false,
                 },
             );
         }
@@ -308,6 +314,9 @@ pub(crate) async fn issue_file_grants(
                     continue;
                 }
                 if message.recalled_at.is_some() {
+                    continue;
+                }
+                if message.user_deleted {
                     continue;
                 }
                 if !is_file_content_type(&message.content_type) {

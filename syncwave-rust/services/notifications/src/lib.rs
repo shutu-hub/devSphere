@@ -11,6 +11,7 @@
 mod config;
 mod consumer_setup;
 mod error;
+mod fanout;
 mod http;
 mod identity_client;
 mod intent;

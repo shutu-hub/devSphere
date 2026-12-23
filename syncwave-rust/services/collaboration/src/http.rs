@@ -1,6 +1,7 @@
 use crate::{
     config::{CollaborationConfig, CollaborationSettings},
     contacts::{self, RequestAction},
+    content::{business_notification_content, validate_message_content},
     conversations,
     error::ApiError,
     file_refs::{self, FileGrantsInput},
@@ -8,8 +9,21 @@ use crate::{
     identity::{AuthenticatedUser, IdentityCallError, IdentityClient},
     message_accept::{self, MessageRuntime},
     message_metadata::MessageSendMetadata,
+    message_options::{MessageOptions, NotificationPolicy, NotificationReliability},
     message_search_query, message_status, message_stream,
-    push_eligibility::{self, PushEligibilityRequest, PushEligibilityResponse},
+    push_eligibility::{
+        self, FanoutCandidatesRequest, FanoutCandidatesResponse, PushEligibilityRequest,
+        PushEligibilityResponse,
+    },
+    rtc::{
+        self, LeaseCheckError, LeaseChecksRequest, LeaseChecksResponse, MediaAuthorization,
+        MediaAuthorizationError, MediaNodeCredentials, MediaTokenIssuer,
+    },
+    rtc_commands::{self, CallAction, CallReceipt, SeatCommand, StartCall},
+    rtc_commands::group::{self as rtc_group, CallParticipants, GroupCallChange, InviteCallMembers, RemoveCallMember},
+    rtc_media_events::{self, WebhookKeys},
+    rtc_media_reconcile::MediaReconciler,
+    rtc_reads::{self, CallPage, CallPageQuery},
     service::{self, ServiceError},
     stickers,
     sync::{self, SyncIdentity, SyncTokenCodec},
@@ -18,27 +32,37 @@ use axum::{
     body::Bytes,
     extract::{
         rejection::{JsonRejection, QueryRejection},
-        DefaultBodyLimit, Extension, Path, Query, RawQuery, Request, State,
+        DefaultBodyLimit, Extension, MatchedPath, Path, Query, RawQuery, Request, State,
     },
-    http::{header::AUTHORIZATION, HeaderMap, StatusCode},
+    http::{
+        header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE},
+        HeaderMap, HeaderValue, Method, StatusCode,
+    },
     middleware::{self, Next},
     response::Response,
     routing::{delete, get, patch, post, put},
     Json, Router,
 };
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 use subtle::ConstantTimeEq;
 use syncwave_platform::{
     health::Dependencies,
     id::{IdGenerator, IdNamespace, SnowflakeId},
+    rtc_delivery::{CallScope, CallView, DeliveryProjection, DeliveryRequest},
     SafeError,
 };
 
 const BODY_LIMIT_BYTES: usize = 512 * 1024;
+const BATCH_BODY_LIMIT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_BATCH_ITEMS: usize = 100;
 
 #[derive(Clone)]
 pub(crate) struct AppState {
@@ -48,6 +72,10 @@ pub(crate) struct AppState {
     files_caller_token: String,
     social_caller_token: String,
     notifications_caller_token: String,
+    rtc_media_nodes: MediaNodeCredentials,
+    rtc_issuer: Option<Arc<MediaTokenIssuer>>,
+    rtc_webhooks: WebhookKeys,
+    rtc_reconciler: Option<MediaReconciler>,
     sync_tokens: Arc<SyncTokenCodec>,
     id_generator: IdGenerator,
     files: FilesClient,
@@ -100,6 +128,10 @@ impl AppState {
             files_caller_token: settings.files_caller_token,
             social_caller_token: settings.social_caller_token,
             notifications_caller_token: settings.notifications_service_token,
+            rtc_media_nodes: settings.rtc_media_nodes,
+            rtc_issuer: settings.rtc_issuer,
+            rtc_webhooks: settings.rtc_webhooks,
+            rtc_reconciler: settings.rtc_reconciler,
             sync_tokens: Arc::new(SyncTokenCodec::new(&settings.sync_token_secret)),
             id_generator,
             files,
@@ -110,6 +142,29 @@ impl AppState {
 
     pub(crate) async fn ensure_message_ready(&self) -> Result<(), SafeError> {
         self.message.ensure_ready().await
+    }
+
+    pub(crate) fn spawn_call_expiry_worker(
+        &self,
+        stop: tokio_util::sync::CancellationToken,
+        metrics: Arc<syncwave_platform::telemetry::Metrics>,
+    ) -> tokio::task::JoinHandle<()> {
+        let pool = self.pool.clone();
+        let ids = self.id_generator.clone();
+        let identity = self.identity.clone();
+        let reconciler = self.rtc_reconciler.clone();
+        let issuer = self.rtc_issuer.clone();
+        let files = self.files.clone();
+        let message = self.message.clone();
+        tokio::spawn(async move {
+            let expiry = rtc_commands::expire_calls(pool.clone(), &ids, stop.clone());
+            let summary = crate::rtc_call_summary::run(&pool, &ids, &files, &message, stop.clone());
+            if let Some(reconciler) = reconciler {
+                tokio::join!(expiry, summary, reconciler.run(&pool, &ids, &identity, issuer.as_deref(), &metrics, stop));
+            } else {
+                tokio::join!(expiry, summary);
+            }
+        })
     }
 }
 
@@ -162,12 +217,61 @@ pub(crate) fn router(state: AppState) -> Router {
         .route("/v1/messages/search", post(search_messages))
         .route("/v1/messages/send-status", get(message_send_status))
         .route("/v1/messages/server-time", get(message_server_time))
+        .route(
+            "/v1/messages/batch-send",
+            post(batch_send_messages).layer(DefaultBodyLimit::max(BATCH_BODY_LIMIT_BYTES)),
+        )
+        .route(
+            "/v1/messages/business-notification",
+            post(send_business_notification),
+        )
+        .route(
+            "/v1/admin/messages/physical-delete",
+            post(physical_delete_messages),
+        )
+        .route(
+            "/v1/admin/messages/physical-delete-by-seq",
+            post(physical_delete_messages_by_seq),
+        )
         .route("/v1/messages/{message_id}/stream", get(get_message_stream))
         .route(
             "/v1/messages/{message_id}/stream/append",
             post(append_message_stream),
         )
         .route("/v1/rooms", get(list_rooms).post(create_room))
+        .route(
+            "/v1/rooms/{room_id}/calls",
+            get(list_rtc_call_history).post(start_rtc_call),
+        )
+        .route("/v1/calls/active", get(list_active_rtc_calls))
+        .route("/v1/calls/{call_id}", get(get_rtc_call))
+        .route("/v1/calls/{call_id}/participants", get(list_rtc_participants))
+        .route("/v1/calls/{call_id}/invite", post(invite_rtc_members))
+        .route("/v1/calls/{call_id}/remove", post(remove_rtc_member))
+        .route(
+            "/v1/calls/{call_id}/accept",
+            post(act_on_rtc_call).layer(Extension(CallAction::Accept)),
+        )
+        .route(
+            "/v1/calls/{call_id}/decline",
+            post(act_on_rtc_call).layer(Extension(CallAction::Decline)),
+        )
+        .route(
+            "/v1/calls/{call_id}/cancel",
+            post(act_on_rtc_call).layer(Extension(CallAction::Cancel)),
+        )
+        .route(
+            "/v1/calls/{call_id}/leave",
+            post(act_on_rtc_call).layer(Extension(CallAction::Leave)),
+        )
+        .route(
+            "/v1/calls/{call_id}/end",
+            post(act_on_rtc_call).layer(Extension(CallAction::End)),
+        )
+        .route(
+            "/v1/calls/{call_id}/media-authorization",
+            post(issue_rtc_media_authorization),
+        )
         .route("/v1/rooms/join-requests", get(list_group_join_requests))
         .route(
             "/v1/rooms/join-requests/count",
@@ -240,6 +344,10 @@ pub(crate) fn router(state: AppState) -> Router {
             get(list_messages).post(send_message),
         )
         .route(
+            "/v1/rooms/{room_id}/messages/delete",
+            post(delete_messages_for_user),
+        )
+        .route(
             "/v1/rooms/{room_id}/messages/max-seq",
             get(room_message_max_seq),
         )
@@ -298,6 +406,8 @@ pub(crate) fn router(state: AppState) -> Router {
         .route_layer(middleware::from_fn_with_state(state.clone(), external_auth))
         .with_state(state.clone());
     let realtime_internal = Router::new()
+        .route("/internal/v1/rtc/calls/{call_id}/audience", post(internal_rtc_audience))
+        .route("/internal/v1/rtc/calls/{call_id}/delivery", post(internal_rtc_delivery))
         .route(
             "/internal/v1/rooms/{room_id}/messages",
             post(internal_send_message),
@@ -318,6 +428,18 @@ pub(crate) fn router(state: AppState) -> Router {
         .route(
             "/internal/v1/users/{user_id}/conversations/ids",
             get(internal_owner_conversation_ids),
+        )
+        .route(
+            "/internal/v1/users/{user_id}/conversations/pinned-ids",
+            get(internal_owner_pinned_conversation_ids),
+        )
+        .route(
+            "/internal/v1/users/{user_id}/conversations/not-notify-ids",
+            get(internal_owner_not_notify_conversation_ids),
+        )
+        .route(
+            "/internal/v1/conversations/offline-push-candidates",
+            post(internal_offline_push_candidates),
         )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -350,6 +472,10 @@ pub(crate) fn router(state: AppState) -> Router {
         .with_state(state.clone());
     let notifications_internal = Router::new()
         .route(
+            "/internal/v1/notifications/fanout-candidates",
+            post(internal_fanout_candidates),
+        )
+        .route(
             "/internal/v1/notifications/push-eligibility",
             post(internal_push_eligibility),
         )
@@ -358,15 +484,210 @@ pub(crate) fn router(state: AppState) -> Router {
             notifications_internal_auth,
         ))
         .with_state(state.clone());
+    let rtc_internal = Router::new()
+        .route(
+            "/internal/v1/rtc/lease-checks",
+            post(internal_rtc_lease_checks).layer(DefaultBodyLimit::max(32 * 1024)),
+        )
+        .route(
+            "/internal/v1/rtc/media-events",
+            post(internal_rtc_media_events).layer(DefaultBodyLimit::max(rtc_media_events::BODY_LIMIT)),
+        )
+        .with_state(state);
     Router::new()
         .merge(external)
         .merge(realtime_internal)
         .merge(files_internal)
         .merge(social_internal)
         .merge(notifications_internal)
+        .merge(rtc_internal)
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(DefaultBodyLimit::max(BODY_LIMIT_BYTES))
+}
+
+async fn internal_rtc_lease_checks(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    payload: Result<Json<LeaseChecksRequest>, JsonRejection>,
+) -> Result<Json<LeaseChecksResponse>, ApiError> {
+    let node = bearer_token(&headers)
+        .and_then(|token| state.rtc_media_nodes.authenticate(token))
+        .ok_or_else(ApiError::unauthorized)?;
+    let request = parse_json(payload)?;
+    rtc::check_leases(&state.pool, &state.identity, node, request)
+        .await
+        .map(Json)
+        .map_err(|error| match error {
+            LeaseCheckError::Invalid => ApiError::invalid_request(),
+            LeaseCheckError::Unavailable => ApiError::dependency_unavailable(),
+        })
+}
+
+async fn internal_rtc_media_events(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<StatusCode, ApiError> {
+    let mut authorizations = headers.get_all(AUTHORIZATION).iter();
+    let token = authorizations.next().and_then(|value| value.to_str().ok())
+        .filter(|_| authorizations.next().is_none())
+        .ok_or_else(ApiError::unauthorized)?;
+    let content_type = headers.get(CONTENT_TYPE).and_then(|value| value.to_str().ok()).unwrap_or_default();
+    rtc_media_events::receive(&state.pool, &state.id_generator, &state.identity, &state.rtc_webhooks, token, content_type, &body).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn internal_rtc_audience(
+    State(state): State<AppState>,
+    Path(call_id): Path<String>,
+    payload: Result<Json<CallScope>, JsonRejection>,
+) -> Result<Json<Vec<SnowflakeId>>, ApiError> {
+    Ok(Json(rtc_reads::rtc_audience(&state.pool, parse_id(&call_id)?, parse_json(payload)?).await?))
+}
+
+async fn internal_rtc_delivery(
+    State(state): State<AppState>,
+    Path(call_id): Path<String>,
+    payload: Result<Json<DeliveryRequest>, JsonRejection>,
+) -> Result<Json<Vec<DeliveryProjection>>, ApiError> {
+    Ok(Json(rtc_reads::rtc_delivery(&state.pool, &state.identity, parse_id(&call_id)?, parse_json(payload)?).await?))
+}
+
+async fn start_rtc_call(
+    State(state): State<AppState>,
+    Extension(actor): Extension<AuthenticatedUser>,
+    Path(room_id): Path<String>,
+    payload: Result<Json<StartCall>, JsonRejection>,
+) -> Result<(StatusCode, Json<CallReceipt>), ApiError> {
+    let receipt = rtc_commands::start_call(
+        &state.pool,
+        state.rtc_issuer.as_deref(),
+        &state.id_generator,
+        &actor,
+        parse_id(&room_id)?,
+        parse_json(payload)?,
+    )
+    .await?;
+    Ok((StatusCode::CREATED, Json(receipt)))
+}
+
+async fn invite_rtc_members(
+    State(state): State<AppState>, Extension(actor): Extension<AuthenticatedUser>, Path(call_id): Path<String>,
+    payload: Result<Json<InviteCallMembers>, JsonRejection>,
+) -> Result<Json<CallReceipt>, ApiError> {
+    let input = parse_json(payload)?;
+    Ok(Json(rtc_group::change_group_call(&state.pool, &state.id_generator, &actor, parse_id(&call_id)?,
+        input.command_id, GroupCallChange::Invite { users: input.invite_user_ids }).await?))
+}
+
+async fn remove_rtc_member(
+    State(state): State<AppState>, Extension(actor): Extension<AuthenticatedUser>, Path(call_id): Path<String>,
+    payload: Result<Json<RemoveCallMember>, JsonRejection>,
+) -> Result<Json<CallReceipt>, ApiError> {
+    let input = parse_json(payload)?;
+    Ok(Json(rtc_group::change_group_call(&state.pool, &state.id_generator, &actor, parse_id(&call_id)?,
+        input.command_id, GroupCallChange::Remove { user_id: input.user_id }).await?))
+}
+
+async fn list_rtc_participants(
+    State(state): State<AppState>, Extension(actor): Extension<AuthenticatedUser>, Path(call_id): Path<String>,
+) -> Result<(HeaderMap, Json<CallParticipants>), ApiError> {
+    Ok(private_rtc_response(rtc_group::group_call_participants(&state.pool, &actor, parse_id(&call_id)?).await?))
+}
+
+async fn act_on_rtc_call(
+    State(state): State<AppState>,
+    Extension(actor): Extension<AuthenticatedUser>,
+    Extension(action): Extension<CallAction>,
+    Path(call_id): Path<String>,
+    payload: Result<Json<SeatCommand>, JsonRejection>,
+) -> Result<Json<CallReceipt>, ApiError> {
+    let receipt = rtc_commands::act_on_call(
+        &state.pool,
+        &state.id_generator,
+        &actor,
+        parse_id(&call_id)?,
+        action,
+        parse_json(payload)?,
+    )
+    .await?;
+    Ok(Json(receipt))
+}
+
+async fn get_rtc_call(
+    State(state): State<AppState>,
+    Extension(actor): Extension<AuthenticatedUser>,
+    Path(call_id): Path<String>,
+) -> Result<(HeaderMap, Json<CallView>), ApiError> {
+    let call = rtc_reads::get_call(&state.pool, &actor, parse_id(&call_id)?)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    Ok(private_rtc_response(call))
+}
+
+async fn list_active_rtc_calls(
+    State(state): State<AppState>,
+    Extension(actor): Extension<AuthenticatedUser>,
+    query: Result<Query<CallPageQuery>, QueryRejection>,
+) -> Result<(HeaderMap, Json<CallPage>), ApiError> {
+    let page = rtc_reads::page(
+        &state.pool,
+        &state.sync_tokens,
+        &actor,
+        None,
+        parse_query(query)?,
+    )
+    .await?;
+    Ok(private_rtc_response(page))
+}
+
+async fn list_rtc_call_history(
+    State(state): State<AppState>,
+    Extension(actor): Extension<AuthenticatedUser>,
+    Path(room_id): Path<String>,
+    query: Result<Query<CallPageQuery>, QueryRejection>,
+) -> Result<(HeaderMap, Json<CallPage>), ApiError> {
+    let page = rtc_reads::page(
+        &state.pool,
+        &state.sync_tokens,
+        &actor,
+        Some(parse_id(&room_id)?),
+        parse_query(query)?,
+    )
+    .await?;
+    Ok(private_rtc_response(page))
+}
+
+fn private_rtc_response<T>(body: T) -> (HeaderMap, Json<T>) {
+    let mut headers = HeaderMap::new();
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    (headers, Json(body))
+}
+
+async fn issue_rtc_media_authorization(
+    State(state): State<AppState>,
+    Extension(actor): Extension<AuthenticatedUser>,
+    Path(call_id): Path<String>,
+    body: Bytes,
+) -> Result<(HeaderMap, Json<MediaAuthorization>), ApiError> {
+    let call_id = parse_id(&call_id)?;
+    if !body.is_empty() {
+        return Err(ApiError::invalid_request());
+    }
+    let issuer = state
+        .rtc_issuer
+        .as_deref()
+        .ok_or_else(ApiError::dependency_unavailable)?;
+    let authorization =
+        rtc::issue_media_authorization(&state.pool, &state.identity, issuer, &actor, call_id)
+            .await
+            .map_err(|error| match error {
+                MediaAuthorizationError::AccessExpired => ApiError::unauthorized(),
+                MediaAuthorizationError::Forbidden => ApiError::forbidden(),
+                MediaAuthorizationError::Unavailable => ApiError::dependency_unavailable(),
+            })?;
+    Ok(private_rtc_response(authorization))
 }
 
 async fn not_found() -> ApiError {
@@ -382,6 +703,12 @@ async fn external_auth(
     mut request: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
+    let started = (request.method() == Method::POST
+        && request
+            .extensions()
+            .get::<MatchedPath>()
+            .is_some_and(|path| path.as_str() == "/v1/rooms/{room_id}/messages"))
+    .then(Instant::now);
     let token = bearer_token(request.headers())
         .map(str::to_string)
         .ok_or_else(ApiError::unauthorized)?;
@@ -393,8 +720,39 @@ async fn external_auth(
             IdentityCallError::Unauthorized => ApiError::unauthorized(),
             IdentityCallError::Unavailable => ApiError::dependency_unavailable(),
         })?;
+    let authenticated = started.map(|start| start.elapsed());
     request.extensions_mut().insert(user);
-    Ok(next.run(request).await)
+    let response = next.run(request).await;
+    if response.status() == StatusCode::OK {
+        if let (Some(started), Some(authenticated)) = (started, authenticated) {
+            record_http_message_accept(authenticated, started.elapsed());
+        }
+    }
+    Ok(response)
+}
+
+fn record_http_message_accept(auth: Duration, total: Duration) {
+    const BATCH: usize = 128;
+    static SAMPLES: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+    let Ok(mut samples) = SAMPLES.lock() else {
+        return;
+    };
+    samples.push((auth.as_micros() as u64, total.as_micros() as u64));
+    if samples.len() < BATCH {
+        return;
+    }
+    let mut batch = std::mem::take(&mut *samples);
+    drop(samples);
+    let percentile = (BATCH * 99).div_ceil(100) - 1;
+    batch.select_nth_unstable_by_key(percentile, |&(auth, _)| auth);
+    let auth_p99_us = batch[percentile].0;
+    batch.select_nth_unstable_by_key(percentile, |&(_, total)| total);
+    tracing::info!(
+        code = "http_message_accept_timings",
+        samples = BATCH,
+        auth_p99_us,
+        accept_p99_us = batch[percentile].1,
+    );
 }
 
 async fn realtime_internal_auth(
@@ -1222,6 +1580,44 @@ async fn internal_owner_conversation_ids(
         .await
         .map_err(ApiError::from)?,
     ))
+}
+
+async fn internal_owner_pinned_conversation_ids(
+    State(state): State<AppState>,
+    Path(user_id): Path<String>,
+) -> Result<Json<conversations::ConversationIdsResponse>, ApiError> {
+    let user_id = parse_id(&user_id)?;
+    Ok(Json(
+        conversations::owner_conversation_ids(&state.pool, user_id, None, Some(true), None)
+            .await
+            .map_err(ApiError::from)?,
+    ))
+}
+
+async fn internal_owner_not_notify_conversation_ids(
+    State(state): State<AppState>,
+    Path(user_id): Path<String>,
+) -> Result<Json<conversations::ConversationIdsResponse>, ApiError> {
+    let user_id = parse_id(&user_id)?;
+    Ok(Json(
+        conversations::owner_conversation_ids(&state.pool, user_id, None, None, Some(false))
+            .await
+            .map_err(ApiError::from)?,
+    ))
+}
+
+async fn internal_offline_push_candidates(
+    State(state): State<AppState>,
+    payload: Result<Json<conversations::OfflinePushCandidatesRequest>, JsonRejection>,
+) -> Result<Json<conversations::OfflinePushCandidatesResponse>, ApiError> {
+    let request = parse_json(payload)?;
+    conversations::validate_offline_push_candidates_request(&request)?;
+    let user_ids = conversations::offline_push_candidates(&state.pool, &request)
+        .await
+        .map_err(|_| ApiError::dependency_unavailable())?;
+    Ok(Json(conversations::OfflinePushCandidatesResponse {
+        user_ids,
+    }))
 }
 
 async fn create_room(
@@ -2139,6 +2535,300 @@ async fn send_message(
     ))
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchSendInput {
+    items: Vec<BatchSendItem>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchSendItem {
+    room_id: SnowflakeId,
+    client_msg_id: String,
+    content_type: String,
+    content: String,
+    #[serde(default)]
+    metadata: MessageSendMetadata,
+}
+
+#[derive(Debug, Serialize)]
+struct BatchSendErrorBody {
+    code: &'static str,
+    message: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct BatchSendItemResult {
+    room_id: SnowflakeId,
+    client_msg_id: String,
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    accepted: Option<service::AcceptedAck>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<BatchSendErrorBody>,
+}
+
+#[derive(Debug, Serialize)]
+struct BatchSendResponse {
+    items: Vec<BatchSendItemResult>,
+    accepted_count: usize,
+    failed_count: usize,
+}
+
+fn validate_batch_input(input: &BatchSendInput) -> Result<(), ApiError> {
+    if !(1..=MAX_BATCH_ITEMS).contains(&input.items.len()) {
+        return Err(ApiError::invalid_request());
+    }
+    let mut ids = HashSet::with_capacity(input.items.len());
+    if input
+        .items
+        .iter()
+        .any(|item| !ids.insert((item.room_id, item.client_msg_id.as_str())))
+    {
+        return Err(ApiError::invalid_request());
+    }
+    Ok(())
+}
+
+async fn batch_send_messages(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthenticatedUser>,
+    payload: Result<Json<BatchSendInput>, JsonRejection>,
+) -> Result<Json<BatchSendResponse>, ApiError> {
+    let input = parse_json(payload)?;
+    validate_batch_input(&input)?;
+    let mut results = Vec::with_capacity(input.items.len());
+    let mut accepted_count = 0usize;
+    let mut failed_count = 0usize;
+    for item in input.items {
+        let room_id = item.room_id;
+        let client_msg_id = item.client_msg_id;
+        let message = service::SendMessageInput {
+            client_msg_id: client_msg_id.clone(),
+            content_type: item.content_type,
+            content: item.content,
+            metadata: item.metadata,
+        };
+        let result = message_accept::accept_message(
+            &state.pool,
+            &state.id_generator,
+            &state.files,
+            state.message.as_ref(),
+            message_accept::MessageSender {
+                id: auth.user_id,
+                platform: &auth.platform,
+            },
+            room_id,
+            &message,
+        )
+        .await;
+        match result {
+            Ok(accepted) => {
+                accepted_count += 1;
+                results.push(BatchSendItemResult {
+                    room_id,
+                    client_msg_id,
+                    ok: true,
+                    accepted: Some(accepted),
+                    error: None,
+                });
+            }
+            Err(error) => {
+                let error: ApiError = error.into();
+                failed_count += 1;
+                results.push(BatchSendItemResult {
+                    room_id,
+                    client_msg_id,
+                    ok: false,
+                    accepted: None,
+                    error: Some(BatchSendErrorBody {
+                        code: error.code,
+                        message: error.message,
+                    }),
+                });
+            }
+        }
+    }
+    Ok(Json(BatchSendResponse {
+        items: results,
+        accepted_count,
+        failed_count,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BusinessNotificationInput {
+    sender_id: SnowflakeId,
+    #[serde(default)]
+    recv_user_id: Option<SnowflakeId>,
+    #[serde(default)]
+    recv_room_id: Option<SnowflakeId>,
+    client_msg_id: String,
+    key: String,
+    data: String,
+    #[serde(default)]
+    send_msg: bool,
+    #[serde(default = "default_business_notification_reliability")]
+    reliability_level: i32,
+}
+
+const fn default_business_notification_reliability() -> i32 {
+    1
+}
+
+fn business_notification_copy_client_msg_id(
+    room_id: SnowflakeId,
+    sender_id: SnowflakeId,
+    client_msg_id: &str,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"syncwave.business-notification.copy.v1\0");
+    hasher.update(room_id.get().to_be_bytes());
+    hasher.update(sender_id.get().to_be_bytes());
+    hasher.update(client_msg_id.as_bytes());
+    format!("bnc_{}", hex::encode(&hasher.finalize()[..24]))
+}
+
+async fn send_business_notification(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthenticatedUser>,
+    payload: Result<Json<BusinessNotificationInput>, JsonRejection>,
+) -> Result<Json<service::AcceptedAck>, ApiError> {
+    let input = parse_json(payload)?;
+    let recv_user_id = match (input.recv_user_id, input.recv_room_id) {
+        (Some(user_id), None) => Some(user_id),
+        (None, Some(_)) => None,
+        _ => return Err(ApiError::invalid_request()),
+    };
+    let reliability = match input.reliability_level {
+        1 => NotificationReliability::Unreliable,
+        2 => NotificationReliability::ReliableNoMessage,
+        _ => return Err(ApiError::invalid_request()),
+    };
+    if !service::valid_client_msg_id(&input.client_msg_id) {
+        return Err(ApiError::invalid_request());
+    }
+    let content = business_notification_content(&input.key, &input.data);
+    validate_message_content("business_notification", &content).map_err(ApiError::from)?;
+
+    if !state
+        .identity
+        .is_platform_admin(auth.user_id)
+        .await
+        .map_err(|_| ApiError::dependency_unavailable())?
+    {
+        return Err(ApiError::notification_sender_forbidden());
+    }
+    if !state
+        .identity
+        .notification_sender_eligible(input.sender_id)
+        .await
+        .map_err(|_| ApiError::dependency_unavailable())?
+    {
+        return Err(ApiError::notification_sender_forbidden());
+    }
+
+    let room_id = if let Some(target_user) = recv_user_id {
+        if target_user == input.sender_id {
+            return Err(ApiError::invalid_request());
+        }
+        let found = state
+            .identity
+            .existing_users(&[target_user])
+            .await
+            .map_err(|_| ApiError::dependency_unavailable())?;
+        if found.is_empty() {
+            return Err(ApiError::notification_target_not_found());
+        }
+        service::ensure_notification_direct_room(
+            &state.pool,
+            state.message.store.as_ref(),
+            &state.id_generator,
+            input.sender_id,
+            target_user,
+        )
+        .await
+        .map_err(ApiError::from)?
+    } else {
+        let room_id = input.recv_room_id.ok_or_else(ApiError::invalid_request)?;
+        let room: Option<(String, String)> =
+            sqlx::query_as("SELECT type, status FROM rooms WHERE id = $1")
+                .bind(room_id)
+                .fetch_optional(&state.pool)
+                .await
+                .map_err(|_| ApiError::dependency_unavailable())?;
+        match room {
+            Some((kind, status)) if kind == "group" && status == "active" => room_id,
+            _ => return Err(ApiError::room_not_found()),
+        }
+    };
+
+    let message = service::SendMessageInput {
+        client_msg_id: input.client_msg_id,
+        content_type: "business_notification".to_string(),
+        content,
+        metadata: MessageSendMetadata {
+            client_format_version: 2,
+            ..Default::default()
+        },
+    };
+    let policy_offline_push = false;
+    let mut options = MessageOptions::for_notification(NotificationPolicy {
+        send_message: input.send_msg,
+        reliability,
+        offline_push: policy_offline_push,
+    });
+    let copy_options = if input.send_msg {
+        let mut copy = MessageOptions::user_message_defaults();
+        copy.is_offline_push = options.is_offline_push;
+        copy.is_unread_count = options.is_unread_count;
+        options.is_offline_push = false;
+        options.is_unread_count = false;
+        Some(copy)
+    } else {
+        None
+    };
+    let accepted = message_accept::accept_business_notification(
+        &state.pool,
+        &state.id_generator,
+        &state.files,
+        state.message.as_ref(),
+        input.sender_id,
+        room_id,
+        &message,
+        options,
+    )
+    .await
+    .map_err(ApiError::from)?;
+    if let Some(copy_options) = copy_options {
+        let copy = service::SendMessageInput {
+            client_msg_id: business_notification_copy_client_msg_id(
+                room_id,
+                input.sender_id,
+                &message.client_msg_id,
+            ),
+            content_type: message.content_type.clone(),
+            content: message.content.clone(),
+            metadata: message.metadata.clone(),
+        };
+        message_accept::accept_business_notification(
+            &state.pool,
+            &state.id_generator,
+            &state.files,
+            state.message.as_ref(),
+            input.sender_id,
+            room_id,
+            &copy,
+            copy_options,
+        )
+        .await
+        .map_err(ApiError::from)?;
+    }
+    Ok(Json(accepted))
+}
+
 async fn list_messages(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedUser>,
@@ -2220,6 +2910,95 @@ async fn recall_message(
     ))
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteMessagesInput {
+    message_ids: Vec<SnowflakeId>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PhysicalDeleteMessagesInput {
+    room_id: SnowflakeId,
+    message_ids: Vec<SnowflakeId>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PhysicalDeleteMessagesBySeqInput {
+    room_id: SnowflakeId,
+    seqs: Vec<i64>,
+}
+
+async fn delete_messages_for_user(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthenticatedUser>,
+    Path(room_id): Path<String>,
+    payload: Result<Json<DeleteMessagesInput>, JsonRejection>,
+) -> Result<Json<service::DeleteMessagesResponse>, ApiError> {
+    let room_id = parse_id(&room_id)?;
+    let input = parse_json(payload)?;
+    Ok(Json(
+        service::delete_messages_for_user(&state.pool, auth.user_id, room_id, input.message_ids)
+            .await
+            .map_err(ApiError::from)?,
+    ))
+}
+
+async fn physical_delete_messages(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthenticatedUser>,
+    payload: Result<Json<PhysicalDeleteMessagesInput>, JsonRejection>,
+) -> Result<Json<service::DeleteMessagesResponse>, ApiError> {
+    let input = parse_json(payload)?;
+    if !state
+        .identity
+        .is_platform_admin(auth.user_id)
+        .await
+        .map_err(|_| ApiError::dependency_unavailable())?
+    {
+        return Err(ApiError::message_delete_forbidden());
+    }
+    Ok(Json(
+        service::physical_delete_messages(
+            &state.pool,
+            &state.id_generator,
+            auth.user_id,
+            input.room_id,
+            input.message_ids,
+        )
+        .await
+        .map_err(ApiError::from)?,
+    ))
+}
+
+async fn physical_delete_messages_by_seq(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthenticatedUser>,
+    payload: Result<Json<PhysicalDeleteMessagesBySeqInput>, JsonRejection>,
+) -> Result<Json<service::DeleteMessagesResponse>, ApiError> {
+    let input = parse_json(payload)?;
+    if !state
+        .identity
+        .is_platform_admin(auth.user_id)
+        .await
+        .map_err(|_| ApiError::dependency_unavailable())?
+    {
+        return Err(ApiError::message_delete_forbidden());
+    }
+    Ok(Json(
+        service::physical_delete_messages_by_seq(
+            &state.pool,
+            &state.id_generator,
+            auth.user_id,
+            input.room_id,
+            input.seqs,
+        )
+        .await
+        .map_err(ApiError::from)?,
+    ))
+}
+
 async fn internal_sync(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2231,6 +3010,8 @@ async fn internal_sync(
         sync::sync(
             &state.pool,
             state.sync_tokens.as_ref(),
+            state.message.store.as_ref(),
+            &state.identity,
             &identity,
             query.since,
             query.limit,
@@ -2398,6 +3179,21 @@ async fn internal_friend_status(
             .await
             .map_err(ApiError::from)?,
     ))
+}
+
+async fn internal_fanout_candidates(
+    State(state): State<AppState>,
+    Extension(_caller): Extension<NotificationsCaller>,
+    payload: Result<Json<FanoutCandidatesRequest>, JsonRejection>,
+) -> Result<Json<FanoutCandidatesResponse>, ApiError> {
+    let request = parse_json(payload)?;
+    if request.room_seq <= 0 || request.room_acl_version <= 0 {
+        return Err(ApiError::invalid_request());
+    }
+    let user_ids = push_eligibility::fanout_candidates(&state.pool, &request)
+        .await
+        .map_err(|_| ApiError::dependency_unavailable())?;
+    Ok(Json(FanoutCandidatesResponse { user_ids }))
 }
 
 async fn internal_push_eligibility(

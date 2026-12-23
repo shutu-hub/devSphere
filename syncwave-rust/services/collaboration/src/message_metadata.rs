@@ -1,12 +1,9 @@
-//! Versioned message send metadata and request fingerprinting.
+//! Final message send metadata and request fingerprinting.
 //!
-//! Version 1 is the historical `SHA-256(content_type NUL content)` formula
-//! used by already-persisted messages. Version 2 covers content plus every
-//! client metadata field that can change delivery semantics. The internal
-//! event still carries the effective server metadata plus the raw client
-//! flags, so downstream stages can recompute and validate the v2 fingerprint.
-//!
-//! See `docs/engineering/im-message-fingerprint-v2-contract.md`.
+//! The final fingerprint covers content plus every client metadata field that
+//! can change delivery semantics. Internal events carry the effective server
+//! metadata plus the raw client flags, so downstream stages can recompute and
+//! validate that fingerprint.
 
 use crate::message_options::{ClientMessageFlags, MessageOptions};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -14,7 +11,6 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use syncwave_platform::id::SnowflakeId;
 
-pub const REQUEST_FINGERPRINT_VERSION_V1: u8 = 1;
 pub const REQUEST_FINGERPRINT_VERSION_V2: u8 = 2;
 pub const DEFAULT_CLIENT_FORMAT_VERSION: i32 = 1;
 pub const MAX_AT_USER_IDS: usize = 1000;
@@ -29,10 +25,6 @@ pub const UNKNOWN_SENDER_PLATFORM: &str = "unknown";
 
 pub const fn default_client_format_version() -> i32 {
     DEFAULT_CLIENT_FORMAT_VERSION
-}
-
-pub const fn legacy_request_fingerprint_version() -> u8 {
-    REQUEST_FINGERPRINT_VERSION_V1
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,19 +140,6 @@ impl MessageSendMetadata {
             is_online_only: self.is_online_only,
             not_offline_push: self.not_offline_push,
         }
-    }
-
-    /// A version-1 persisted message can only be safely matched by a request
-    /// whose metadata is indistinguishable from an old client (no metadata).
-    pub fn is_legacy_compatible(&self) -> bool {
-        !self.is_online_only
-            && !self.not_offline_push
-            && self.at_user_id_list.is_empty()
-            && !self.at_all
-            && self.attached_info.is_empty()
-            && self.ex.is_empty()
-            && self.offline_push_info.is_none()
-            && self.client_format_version == DEFAULT_CLIENT_FORMAT_VERSION
     }
 
     pub fn from_server(metadata: &MessageMetadata, client_flags: ClientMessageFlags) -> Self {
@@ -283,18 +262,9 @@ fn update_bytes(digest: &mut Sha256, bytes: &[u8]) {
     digest.update(bytes);
 }
 
-/// Historical v1 fingerprint: `SHA-256(content_type NUL content)`.
-pub fn request_hash_v1(content_type: &str, content: &str) -> [u8; 32] {
-    let mut digest = Sha256::new();
-    digest.update(content_type.as_bytes());
-    digest.update([0u8]);
-    digest.update(content.as_bytes());
-    digest.finalize().into()
-}
-
-/// Version 2 fingerprint over content and every client metadata field that
-/// can affect semantics. The canonical binary layout is frozen in the current
-/// contract; changing it requires a new version.
+/// Final fingerprint over content and every client metadata field that can
+/// affect semantics. The canonical binary layout is frozen in the current
+/// contract.
 pub fn request_hash_v2(
     content_type: &str,
     content: &str,
@@ -340,10 +310,7 @@ pub fn request_hash_v2_from_server(
 }
 
 pub const fn valid_request_fingerprint_version(version: u8) -> bool {
-    matches!(
-        version,
-        REQUEST_FINGERPRINT_VERSION_V1 | REQUEST_FINGERPRINT_VERSION_V2
-    )
+    version == REQUEST_FINGERPRINT_VERSION_V2
 }
 
 #[cfg(test)]
@@ -370,14 +337,6 @@ mod tests {
             }),
             client_format_version: 1,
         }
-    }
-
-    #[test]
-    fn legacy_v1_hash_matches_published_formula() {
-        assert_eq!(
-            hex::encode(request_hash_v1("text/plain", "hello")),
-            "97ef98f924d843749ab0e7f56c8362af9c86e7d214492543f8dbfb6cdf679037"
-        );
     }
 
     #[test]
@@ -535,47 +494,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_compatibility_requires_all_metadata_defaults() {
-        assert!(MessageSendMetadata::default().is_legacy_compatible());
-        for changed in [
-            MessageSendMetadata {
-                is_online_only: true,
-                ..Default::default()
-            },
-            MessageSendMetadata {
-                not_offline_push: true,
-                ..Default::default()
-            },
-            MessageSendMetadata {
-                at_user_id_list: vec![SnowflakeId::from_raw(1).expect("id")],
-                ..Default::default()
-            },
-            MessageSendMetadata {
-                at_all: true,
-                ..Default::default()
-            },
-            MessageSendMetadata {
-                attached_info: "x".into(),
-                ..Default::default()
-            },
-            MessageSendMetadata {
-                ex: "x".into(),
-                ..Default::default()
-            },
-            MessageSendMetadata {
-                offline_push_info: Some(OfflinePushInfo::default()),
-                ..Default::default()
-            },
-            MessageSendMetadata {
-                client_format_version: 2,
-                ..Default::default()
-            },
-        ] {
-            assert!(!changed.is_legacy_compatible());
-        }
-    }
-
-    #[test]
     fn server_metadata_reconstructs_the_same_v2_fingerprint() {
         let send = sample_send_metadata();
         let metadata =
@@ -633,10 +551,7 @@ mod tests {
     }
 
     #[test]
-    fn only_v1_and_v2_fingerprint_versions_are_accepted() {
-        assert!(valid_request_fingerprint_version(
-            REQUEST_FINGERPRINT_VERSION_V1
-        ));
+    fn only_the_final_fingerprint_version_is_accepted() {
         assert!(valid_request_fingerprint_version(
             REQUEST_FINGERPRINT_VERSION_V2
         ));

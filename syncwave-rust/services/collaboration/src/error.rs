@@ -6,6 +6,43 @@ use axum::{
 };
 use serde_json::json;
 
+impl From<crate::rtc_media_events::EventError> for ApiError {
+    fn from(error: crate::rtc_media_events::EventError) -> Self {
+        use crate::rtc_media_events::EventError;
+        match error {
+            EventError::Invalid => Self::invalid_request(),
+            EventError::Unauthorized => Self::unauthorized(),
+            EventError::Conflict => Self::new(StatusCode::CONFLICT, "rtc_media_event_conflict", "RTC event ID was reused"),
+            EventError::Unavailable => Self::dependency_unavailable(),
+        }
+    }
+}
+
+impl From<crate::rtc_commands::CommandError> for ApiError {
+    fn from(error: crate::rtc_commands::CommandError) -> Self {
+        use crate::rtc_commands::CommandError;
+
+        let (code, message) = match error {
+            CommandError::Invalid => return Self::invalid_request(),
+            CommandError::Forbidden => return Self::forbidden(),
+            CommandError::NotFound => return Self::not_found(),
+            CommandError::Unavailable => return Self::dependency_unavailable(),
+            CommandError::Internal => return Self::internal(),
+            CommandError::Busy => ("rtc_busy", "User already has a call seat"),
+            CommandError::Capacity => ("rtc_capacity", "Call has reached capacity"),
+            CommandError::StateConflict => (
+                "rtc_state_conflict",
+                "Call state does not permit this operation",
+            ),
+            CommandError::CommandConflict => (
+                "rtc_command_conflict",
+                "Command ID was used for a different request",
+            ),
+        };
+        Self::new(StatusCode::CONFLICT, code, message)
+    }
+}
+
 #[derive(Debug)]
 pub struct ApiError {
     pub status: StatusCode,
@@ -106,6 +143,22 @@ impl ApiError {
 
     pub fn forbidden() -> Self {
         Self::new(StatusCode::FORBIDDEN, "forbidden", "Operation not allowed")
+    }
+
+    pub fn notification_sender_forbidden() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "notification_sender_forbidden",
+            "Caller or notification sender is not authorized",
+        )
+    }
+
+    pub fn notification_target_not_found() -> Self {
+        Self::new(
+            StatusCode::NOT_FOUND,
+            "notification_target_not_found",
+            "Notification target was not found",
+        )
     }
 
     pub fn friendship_required() -> Self {
@@ -449,6 +502,14 @@ impl ApiError {
             StatusCode::FORBIDDEN,
             "message_recall_forbidden",
             "Only the original sender can recall this message",
+        )
+    }
+
+    pub fn message_delete_forbidden() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "message_delete_forbidden",
+            "Message deletion is not allowed for this caller or target",
         )
     }
 

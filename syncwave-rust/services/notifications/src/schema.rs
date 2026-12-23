@@ -10,7 +10,8 @@ const REQUIRED_TABLES_SQL: &str = "\
     WHERE table_schema = 'public' AND table_type = 'BASE TABLE' \
       AND table_name IN ( \
         'push_tokens', 'push_device_states', 'notification_intents', \
-        'notification_tasks', 'notification_attempts', 'notification_dead_letters' \
+        'notification_tasks', 'notification_attempts', 'notification_dead_letters', \
+        'notification_fanouts' \
       )";
 
 const REQUIRED_WORKER_COLUMNS_SQL: &str = "\
@@ -27,14 +28,13 @@ pub(crate) async fn require_schema(pool: &PgPool) -> Result<(), SafeError> {
         .fetch_one(pool)
         .await
         .map_err(|_| SafeError("notifications_schema_unavailable"))?;
-    if tables != 6 || columns != 2 {
+    if tables != 7 || columns != 2 {
         return Err(SafeError("notifications_schema_unavailable"));
     }
     Ok(())
 }
 
-/// Registers a required readiness probe for the six Notifications tables and
-/// the task-9.5 intent worker columns.
+/// Registers a required readiness probe for the Notifications tables.
 ///
 /// Platform dependency checks already validate PostgreSQL connectivity, role
 /// identity and NATS JetStream access at startup. This probe prevents a

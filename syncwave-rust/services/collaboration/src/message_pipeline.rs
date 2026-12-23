@@ -1,15 +1,14 @@
-//! Shared, non-secret contract primitives for the message
-//! pipeline. The same room hash/subject conventions are used by the accept
+//! Shared room hashing and NATS subject rules for the message pipeline.
+//! The same conventions are used by the accept
 //! path, both collaboration workers, and the external Push worker.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use syncwave_platform::id::SnowflakeId;
 
-use crate::message_metadata::{legacy_request_fingerprint_version, MessageMetadata};
+use crate::message_metadata::MessageMetadata;
 use crate::message_options::ClientMessageFlags;
 
-pub const MESSAGE_SCHEMA_VERSION_V1: u32 = 1;
 pub const MESSAGE_SCHEMA_VERSION: u32 = 2;
 pub const DEFAULT_MESSAGE_SHARDS: u32 = 16;
 pub const MAX_MESSAGE_SHARDS: u32 = 1024;
@@ -83,11 +82,9 @@ pub fn owner_key(stage: MessageStage, shard: u32) -> String {
     format!("syncwave:message:owner:{}:{}", stage.as_str(), shard)
 }
 
-/// Internal message events were extended in place under schema v1 during the
-/// Message-envelope rollout. New producers emit v2; consumers accept both v1
-/// (queued before the cutover) and v2 while the old stages drain.
+/// The final internal message event schema version.
 pub fn supported_message_schema_version(version: u32) -> bool {
-    matches!(version, MESSAGE_SCHEMA_VERSION_V1 | MESSAGE_SCHEMA_VERSION)
+    version == MESSAGE_SCHEMA_VERSION
 }
 
 /// Stable FNV-1a 64-bit hash over the decimal room id. Keeping this function
@@ -129,11 +126,8 @@ pub struct MessageAcceptedData {
     pub created_at: DateTime<Utc>,
     pub room_acl_version: i64,
     pub sender_membership_epoch: i64,
-    #[serde(default = "legacy_request_fingerprint_version")]
     pub request_fingerprint_version: u8,
-    #[serde(default)]
     pub client_flags: ClientMessageFlags,
-    #[serde(default)]
     pub metadata: MessageMetadata,
 }
 
@@ -151,11 +145,8 @@ pub struct MessageCreatedData {
     pub created_at: DateTime<Utc>,
     pub room_acl_version: i64,
     pub sender_membership_epoch: i64,
-    #[serde(default = "legacy_request_fingerprint_version")]
     pub request_fingerprint_version: u8,
-    #[serde(default)]
     pub client_flags: ClientMessageFlags,
-    #[serde(default)]
     pub metadata: MessageMetadata,
 }
 
@@ -197,11 +188,8 @@ pub struct MessageEphemeralData {
     pub created_at: DateTime<Utc>,
     pub room_acl_version: i64,
     pub sender_membership_epoch: i64,
-    #[serde(default = "legacy_request_fingerprint_version")]
     pub request_fingerprint_version: u8,
-    #[serde(default)]
     pub client_flags: ClientMessageFlags,
-    #[serde(default)]
     pub metadata: MessageMetadata,
 }
 
@@ -315,7 +303,7 @@ mod tests {
                 created_at: Utc::now(),
                 room_acl_version: 1,
                 sender_membership_epoch: 1,
-                request_fingerprint_version: 1,
+                request_fingerprint_version: 2,
                 client_flags: ClientMessageFlags::default(),
                 metadata: MessageMetadata::default(),
             },
@@ -325,38 +313,9 @@ mod tests {
         assert_eq!(value["data"]["room_id"], room.to_string());
         assert_eq!(value["schema_version"], MESSAGE_SCHEMA_VERSION);
         assert_eq!(MESSAGE_SCHEMA_VERSION, 2);
-        assert!(supported_message_schema_version(MESSAGE_SCHEMA_VERSION_V1));
         assert!(supported_message_schema_version(MESSAGE_SCHEMA_VERSION));
         assert!(!supported_message_schema_version(0));
         assert!(!supported_message_schema_version(3));
-    }
-
-    #[test]
-    fn legacy_events_default_to_fingerprint_v1_and_default_metadata() {
-        let legacy = serde_json::json!({
-            "schema_version": 1,
-            "event_id": "1000000000000000012",
-            "event_type": "message.accepted",
-            "occurred_at": "2026-12-17T14:00:00Z",
-            "trace_id": "legacy",
-            "data": {
-                "message_id": "1000000000000000010",
-                "room_id": "1000000000000000005",
-                "sender_id": "1000000000000000001",
-                "client_msg_id": "legacy-client",
-                "request_hash": "00",
-                "content_type": "text/plain",
-                "content": "legacy",
-                "created_at": "2026-12-17T14:00:00Z",
-                "room_acl_version": 1,
-                "sender_membership_epoch": 1
-            }
-        });
-        let decoded: MessageEnvelope<MessageAcceptedData> =
-            serde_json::from_value(legacy).expect("legacy event decodes with defaults");
-        assert_eq!(decoded.data.request_fingerprint_version, 1);
-        assert_eq!(decoded.data.metadata, MessageMetadata::default());
-        assert_eq!(decoded.data.client_flags, ClientMessageFlags::default());
     }
 
     #[test]

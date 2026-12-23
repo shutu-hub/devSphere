@@ -87,6 +87,10 @@ JOIN room_members rm ON rm.room_id = r.id AND rm.user_id = $1 AND rm.left_at IS 
 LEFT JOIN LATERAL (
     SELECT m.* FROM messages m
     WHERE m.room_id = r.id AND m.room_seq > rm.join_seq
+      AND NOT EXISTS (
+          SELECT 1 FROM message_user_deletions d
+          WHERE d.user_id = $1 AND d.message_id = m.id
+      )
     ORDER BY m.room_seq DESC
     LIMIT 1
 ) m ON true
@@ -158,9 +162,25 @@ pub enum ServiceError {
 }
 
 impl From<sqlx::Error> for ServiceError {
-    fn from(_error: sqlx::Error) -> Self {
-        tracing::error!(code = "collaboration_store_error");
-        Self::Internal
+    fn from(error: sqlx::Error) -> Self {
+        let unavailable = match &error {
+            sqlx::Error::Io(_)
+            | sqlx::Error::Tls(_)
+            | sqlx::Error::PoolTimedOut
+            | sqlx::Error::PoolClosed
+            | sqlx::Error::WorkerCrashed => true,
+            sqlx::Error::Database(error) => error.code().is_some_and(|code| {
+                code.starts_with("08") || matches!(code.as_ref(), "57P01" | "57P02" | "57P03")
+            }),
+            _ => false,
+        };
+        if unavailable {
+            tracing::error!(code = "collaboration_store_unavailable");
+            Self::DependencyUnavailable
+        } else {
+            tracing::error!(code = "collaboration_store_error");
+            Self::Internal
+        }
     }
 }
 
@@ -573,6 +593,21 @@ pub struct MessageListResponse {
 pub struct MessageBySeqResponse {
     pub messages: Vec<MessageView>,
     pub omitted_seqs: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DeleteMessagesResponse {
+    pub room_id: SnowflakeId,
+    pub deleted_count: i64,
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct DeleteTargetRow {
+    id: SnowflakeId,
+    content_type: String,
+    content: String,
+    recalled_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1479,6 +1514,93 @@ pub async fn create_room(
         room: detail,
         created: true,
     })
+}
+
+/// Ensures the real direct conversation used by a privileged business
+/// notification target. Notification senders are not required to be friends
+/// with the target user (the endpoint verifies the platform admin caller and
+/// the notification account separately), so this deliberately does not call
+/// the user-facing friendship gate. The pair is still unique and serialized
+/// with the same advisory lock as normal direct-room creation.
+pub async fn ensure_notification_direct_room(
+    pool: &PgPool,
+    message_store: &MessageStore,
+    generator: &IdGenerator,
+    notification_sender: SnowflakeId,
+    target_user: SnowflakeId,
+) -> Result<SnowflakeId, ServiceError> {
+    if notification_sender == target_user {
+        return Err(ServiceError::InvalidRequest);
+    }
+    let (low, high) = normalized_pair(notification_sender, target_user);
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("direct:{low}:{high}"))
+        .execute(&mut *tx)
+        .await?;
+    let existing: Option<SnowflakeId> =
+        sqlx::query_scalar("SELECT room_id FROM room_pairs WHERE user_low = $1 AND user_high = $2")
+            .bind(low)
+            .bind(high)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if let Some(room_id) = existing {
+        let status: Option<String> = sqlx::query_scalar("SELECT status FROM rooms WHERE id = $1")
+            .bind(room_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        return status
+            .filter(|status| status == "active")
+            .map(|_| room_id)
+            .ok_or(ServiceError::RoomNotFound);
+    }
+
+    let room_id = generator.next()?;
+    message_store.initialize_sequence(room_id).await?;
+    let (created_at, _): (DateTime<Utc>, DateTime<Utc>) = sqlx::query_as(
+        "INSERT INTO rooms (id, type, created_by) VALUES ($1, 'direct', $2) \
+         RETURNING created_at, last_activity_at",
+    )
+    .bind(room_id)
+    .bind(notification_sender)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query("INSERT INTO room_pairs (room_id, user_low, user_high) VALUES ($1, $2, $3)")
+        .bind(room_id)
+        .bind(low)
+        .bind(high)
+        .execute(&mut *tx)
+        .await?;
+    let mut members = vec![(notification_sender, "member"), (target_user, "member")];
+    members.sort_by_key(|(user_id, _)| *user_id);
+    for (user_id, role) in &members {
+        sqlx::query(
+            "INSERT INTO room_members \
+             (room_id, user_id, membership_epoch, role, join_seq, last_read_seq) \
+             VALUES ($1, $2, 1, $3, 0, 0)",
+        )
+        .bind(room_id)
+        .bind(user_id)
+        .bind(role)
+        .execute(&mut *tx)
+        .await?;
+    }
+    add_room_created_events(
+        &mut tx,
+        generator,
+        RoomCreatedEvent {
+            room_id,
+            kind: "direct",
+            name: None,
+            created_by: notification_sender,
+            created_at,
+            members: &members,
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(room_id)
 }
 
 fn ensure_group_limits(member_ids: &[SnowflakeId]) -> Result<(), ServiceError> {
@@ -3847,12 +3969,17 @@ async fn read_history_page(
         let sql = format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages \
              WHERE room_id = $1 AND room_seq > $2 AND room_seq <= $3 \
-             ORDER BY room_seq ASC LIMIT $4"
+             AND NOT EXISTS ( \
+                 SELECT 1 FROM message_user_deletions d \
+                 WHERE d.user_id = $4 AND d.message_id = messages.id \
+             ) \
+             ORDER BY room_seq ASC LIMIT $5"
         );
         let mut rows = sqlx::query_as::<_, MessageView>(&sql)
             .bind(room_id)
             .bind(lower_exclusive)
             .bind(persisted_last_seq.min(upper))
+            .bind(identity.user_id)
             .bind(limit_plus)
             .fetch_all(&mut *tx)
             .await?;
@@ -3926,12 +4053,17 @@ async fn read_history_page(
                 let sql = format!(
                     "SELECT {MESSAGE_COLUMNS} FROM messages \
                      WHERE room_id = $1 AND room_seq > $2 AND room_seq <= $3 \
-                     ORDER BY room_seq DESC LIMIT $4"
+                     AND NOT EXISTS ( \
+                         SELECT 1 FROM message_user_deletions d \
+                         WHERE d.user_id = $4 AND d.message_id = messages.id \
+                     ) \
+                     ORDER BY room_seq DESC LIMIT $5"
                 );
                 let pg_rows = sqlx::query_as::<_, MessageView>(&sql)
                     .bind(room_id)
                     .bind(visible_after)
                     .bind(pg_high)
+                    .bind(identity.user_id)
                     .bind(need)
                     .fetch_all(&mut *tx)
                     .await?;
@@ -3992,11 +4124,16 @@ pub async fn messages_by_seqs(
         let sql = format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages \
              WHERE room_id = $1 AND room_seq = ANY($2) \
+             AND NOT EXISTS ( \
+                 SELECT 1 FROM message_user_deletions d \
+                 WHERE d.user_id = $3 AND d.message_id = messages.id \
+             ) \
              ORDER BY room_seq ASC"
         );
         sqlx::query_as::<_, MessageView>(&sql)
             .bind(room_id)
             .bind(&visible_seqs)
+            .bind(user_id)
             .fetch_all(&mut *tx)
             .await?
     };
@@ -4098,12 +4235,17 @@ pub async fn list_after_change(
         let sql = format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages \
              WHERE room_id = $1 AND id = ANY($2::bigint[]) AND room_seq > $3 \
+             AND NOT EXISTS ( \
+                 SELECT 1 FROM message_user_deletions d \
+                 WHERE d.user_id = $4 AND d.message_id = messages.id \
+             ) \
              ORDER BY room_seq ASC, id ASC"
         );
         sqlx::query_as::<_, MessageView>(&sql)
             .bind(room_id)
             .bind(&ids)
             .bind(member.join_seq)
+            .bind(identity.user_id)
             .fetch_all(&mut *tx)
             .await?
     };
@@ -4144,6 +4286,245 @@ pub async fn list_after_change(
         items,
         has_more,
         next,
+    })
+}
+
+fn validate_delete_message_ids(ids: &[SnowflakeId]) -> Result<(), ServiceError> {
+    if ids.is_empty() || ids.len() > 200 {
+        return Err(ServiceError::InvalidRequest);
+    }
+    let mut seen = HashSet::with_capacity(ids.len());
+    if ids.iter().any(|id| !seen.insert(*id)) {
+        return Err(ServiceError::InvalidRequest);
+    }
+    Ok(())
+}
+
+fn validate_delete_seqs(seqs: &[i64]) -> Result<(), ServiceError> {
+    if seqs.is_empty() || seqs.len() > 200 {
+        return Err(ServiceError::InvalidRequest);
+    }
+    let mut seen = HashSet::with_capacity(seqs.len());
+    if seqs.iter().any(|seq| *seq <= 0 || !seen.insert(*seq)) {
+        return Err(ServiceError::InvalidRequest);
+    }
+    Ok(())
+}
+
+async fn enqueue_search_delete(
+    tx: &mut Transaction<'_, Postgres>,
+    message_id: SnowflakeId,
+    message_version: i32,
+) -> Result<(), ServiceError> {
+    sqlx::query(
+        "INSERT INTO message_search_tasks (message_id, message_version, operation) \
+         VALUES ($1, $2, 'delete') ON CONFLICT (message_id, message_version, operation) DO NOTHING",
+    )
+    .bind(message_id)
+    .bind(message_version)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+pub async fn delete_messages_for_user(
+    pool: &PgPool,
+    user_id: SnowflakeId,
+    room_id: SnowflakeId,
+    message_ids: Vec<SnowflakeId>,
+) -> Result<DeleteMessagesResponse, ServiceError> {
+    validate_delete_message_ids(&message_ids)?;
+    let mut tx = pool.begin().await?;
+    let room = lock_room(&mut tx, room_id)
+        .await?
+        .ok_or(ServiceError::RoomNotFound)?;
+    let member = ensure_active_member(&mut tx, room_id, user_id).await?;
+    let ids: Vec<i64> = message_ids.iter().map(|id| id.get()).collect();
+    let found: Vec<SnowflakeId> = sqlx::query_scalar(
+        "SELECT id FROM messages WHERE room_id = $1 AND id = ANY($2::bigint[]) \
+         ORDER BY id FOR SHARE",
+    )
+    .bind(room_id)
+    .bind(&ids)
+    .fetch_all(&mut *tx)
+    .await?;
+    if found.len() != message_ids.len() {
+        return Err(ServiceError::MessageNotFound);
+    }
+    let mut changed = false;
+    for message_id in &message_ids {
+        let inserted = sqlx::query(
+            "INSERT INTO message_user_deletions (user_id, room_id, message_id) \
+             VALUES ($1, $2, $3) ON CONFLICT (user_id, message_id) DO NOTHING",
+        )
+        .bind(user_id)
+        .bind(room_id)
+        .bind(message_id)
+        .execute(&mut *tx)
+        .await?;
+        changed |= inserted.rows_affected() == 1;
+    }
+    if changed {
+        add_control_event(
+            &mut tx,
+            user_id,
+            room_id,
+            "conversation.changed",
+            member.membership_epoch,
+            room.acl_version,
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(DeleteMessagesResponse {
+        room_id,
+        deleted_count: message_ids.len() as i64,
+        changed,
+    })
+}
+
+enum PhysicalDeleteSelection<'a> {
+    MessageIds(&'a [SnowflakeId]),
+    Seqs(&'a [i64]),
+}
+
+pub async fn physical_delete_messages(
+    pool: &PgPool,
+    generator: &IdGenerator,
+    administrator_id: SnowflakeId,
+    room_id: SnowflakeId,
+    message_ids: Vec<SnowflakeId>,
+) -> Result<DeleteMessagesResponse, ServiceError> {
+    validate_delete_message_ids(&message_ids)?;
+    physical_delete_selected(
+        pool,
+        generator,
+        administrator_id,
+        room_id,
+        PhysicalDeleteSelection::MessageIds(&message_ids),
+    )
+    .await
+}
+
+pub async fn physical_delete_messages_by_seq(
+    pool: &PgPool,
+    generator: &IdGenerator,
+    administrator_id: SnowflakeId,
+    room_id: SnowflakeId,
+    seqs: Vec<i64>,
+) -> Result<DeleteMessagesResponse, ServiceError> {
+    validate_delete_seqs(&seqs)?;
+    physical_delete_selected(
+        pool,
+        generator,
+        administrator_id,
+        room_id,
+        PhysicalDeleteSelection::Seqs(&seqs),
+    )
+    .await
+}
+
+async fn physical_delete_selected(
+    pool: &PgPool,
+    generator: &IdGenerator,
+    administrator_id: SnowflakeId,
+    room_id: SnowflakeId,
+    selection: PhysicalDeleteSelection<'_>,
+) -> Result<DeleteMessagesResponse, ServiceError> {
+    let expected_count = match selection {
+        PhysicalDeleteSelection::MessageIds(ids) => ids.len(),
+        PhysicalDeleteSelection::Seqs(seqs) => seqs.len(),
+    };
+    let mut tx = pool.begin().await?;
+    lock_room(&mut tx, room_id)
+        .await?
+        .ok_or(ServiceError::RoomNotFound)?;
+    let targets: Vec<DeleteTargetRow> = match selection {
+        PhysicalDeleteSelection::MessageIds(ids) => {
+            let raw_ids: Vec<i64> = ids.iter().map(|id| id.get()).collect();
+            sqlx::query_as(
+                "SELECT id, content_type, content, recalled_at FROM messages \
+                 WHERE room_id = $1 AND id = ANY($2::bigint[]) ORDER BY id FOR UPDATE",
+            )
+            .bind(room_id)
+            .bind(&raw_ids)
+            .fetch_all(&mut *tx)
+            .await?
+        }
+        PhysicalDeleteSelection::Seqs(seqs) => {
+            sqlx::query_as(
+                "SELECT id, content_type, content, recalled_at FROM messages \
+                 WHERE room_id = $1 AND room_seq = ANY($2::bigint[]) ORDER BY room_seq FOR UPDATE",
+            )
+            .bind(room_id)
+            .bind(seqs)
+            .fetch_all(&mut *tx)
+            .await?
+        }
+    };
+    if targets.len() != expected_count {
+        return Err(ServiceError::MessageNotFound);
+    }
+    let mut changed = false;
+    for target in targets {
+        if target.recalled_at.is_some() {
+            continue;
+        }
+        let file_id = stored_file_id(&target.content_type, &target.content);
+        let version: i32 = sqlx::query_scalar(
+            "UPDATE messages SET content = '', version = version + 1, \
+             recalled_at = now(), recalled_by = $1, updated_at = now() \
+             WHERE id = $2 AND room_id = $3 RETURNING version",
+        )
+        .bind(administrator_id)
+        .bind(target.id)
+        .bind(room_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let change_cursor: i64 = sqlx::query_scalar(
+            "UPDATE rooms SET last_change_seq = last_change_seq + 1 \
+             WHERE id = $1 RETURNING last_change_seq",
+        )
+        .bind(room_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO room_events \
+             (room_id, change_seq, event_type, message_id, message_version) \
+             VALUES ($1, $2, 'message.updated', $3, $4)",
+        )
+        .bind(room_id)
+        .bind(change_cursor)
+        .bind(target.id)
+        .bind(version)
+        .execute(&mut *tx)
+        .await?;
+        enqueue_search_delete(&mut tx, target.id, version).await?;
+        if let Some(file_id) = file_id {
+            add_outbox_event(
+                &mut tx,
+                generator,
+                "file.reference.released",
+                "message",
+                target.id,
+                i64::from(version),
+                file_reference_payload(
+                    "message",
+                    target.id,
+                    Some(room_id),
+                    i64::from(version),
+                    &[file_id],
+                ),
+            )
+            .await?;
+        }
+        changed = true;
+    }
+    tx.commit().await?;
+    Ok(DeleteMessagesResponse {
+        room_id,
+        deleted_count: expected_count as i64,
+        changed,
     })
 }
 
@@ -4241,6 +4622,7 @@ pub async fn recall_message(
     .bind(updated.version)
     .execute(&mut *tx)
     .await?;
+    enqueue_search_delete(&mut tx, message_id, updated.version).await?;
     if let Some(file_id) = released_file {
         add_outbox_event(
             &mut tx,

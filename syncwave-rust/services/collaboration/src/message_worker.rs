@@ -13,7 +13,6 @@ use async_nats::{
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::Utc;
 use serde_json::json;
-use sqlx::postgres::PgPoolOptions;
 use std::time::Duration;
 use syncwave_platform::{id::random_correlation_id, SafeError};
 
@@ -100,7 +99,7 @@ pub async fn connect_runtime_postgres() -> Result<sqlx::PgPool, SafeError> {
         .ok()
         .filter(|value| !value.is_empty())
         .ok_or(SafeError("message_postgres_unavailable"))?;
-    let pool = PgPoolOptions::new()
+    let pool = syncwave_platform::telemetry::postgres_pool_options()
         .max_connections(4)
         .acquire_timeout(Duration::from_secs(2))
         .test_before_acquire(true)

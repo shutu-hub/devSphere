@@ -1,20 +1,11 @@
 //! PostgreSQL state machine for offline-intent consumption (task 9.5).
 
-use crate::intent::NotificationIntent;
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use syncwave_platform::id::{IdGenerator, SnowflakeId};
 
 type ReceivedIntentRow = (
     SnowflakeId,
-    SnowflakeId,
-    SnowflakeId,
-    i64,
-    SnowflakeId,
-    DateTime<Utc>,
-    DateTime<Utc>,
-);
-type LoadedReceivedIntentRow = (
     SnowflakeId,
     SnowflakeId,
     i64,
@@ -48,17 +39,6 @@ impl From<sqlx::Error> for IntentStoreError {
 
 pub(crate) struct IntentStore {
     pool: PgPool,
-    enabled_providers: Vec<String>,
-}
-
-pub(crate) enum EnsureOutcome {
-    Ready {
-        intent_id: SnowflakeId,
-        state: String,
-        created: bool,
-        tasks_created: usize,
-    },
-    IntentIdConflict,
 }
 
 #[derive(Debug, Clone)]
@@ -187,133 +167,8 @@ pub(crate) enum AttemptFinalizeOutcome {
 }
 
 impl IntentStore {
-    pub(crate) fn new(pool: PgPool, enabled_providers: Vec<String>) -> Self {
-        Self {
-            pool,
-            enabled_providers,
-        }
-    }
-
-    pub(crate) async fn ensure_intent(
-        &self,
-        ids: &IdGenerator,
-        intent: &NotificationIntent,
-        shard: u32,
-    ) -> Result<EnsureOutcome, IntentStoreError> {
-        let offline_push: serde_json::Value =
-            serde_json::to_value(&intent.offline_push).map_err(|_| IntentStoreError)?;
-        let created_at = intent.created_at.min(Utc::now());
-        let mut tx = self.pool.begin().await?;
-        let inserted: Option<SnowflakeId> = sqlx::query_scalar(
-            "INSERT INTO notification_intents \
-                 (intent_id, message_id, room_id, room_seq, sender_id, target_user_id, \
-                  target_platforms, payload_version, received_at, created_at, state, shard, offline_push) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, 1, now(), $8, 'received', $9, $10) \
-             ON CONFLICT DO NOTHING \
-             RETURNING intent_id",
-        )
-        .bind(intent.intent_id)
-        .bind(intent.message_id)
-        .bind(intent.room_id)
-        .bind(intent.room_seq)
-        .bind(intent.sender_id)
-        .bind(intent.target_user_id)
-        .bind(&intent.target_platforms)
-        .bind(created_at)
-        .bind(i32::try_from(shard).map_err(|_| IntentStoreError)?)
-        .bind(&offline_push)
-        .fetch_optional(&mut *tx)
-        .await?;
-
-        if inserted.is_some() {
-            let tokens: Vec<(SnowflakeId, String, SnowflakeId, String)> = sqlx::query_as(
-                "SELECT token_id, provider, session_id, platform \
-                 FROM push_tokens \
-                 WHERE user_id = $1 AND state = 'active' AND platform = ANY($2) \
-                   AND provider = ANY($3) \
-                 ORDER BY token_id",
-            )
-            .bind(intent.target_user_id)
-            .bind(&intent.target_platforms)
-            .bind(&self.enabled_providers)
-            .fetch_all(&mut *tx)
-            .await?;
-            if tokens.is_empty() {
-                sqlx::query(
-                    "UPDATE notification_intents SET state = 'no_target' \
-                     WHERE intent_id = $1 AND state = 'received'",
-                )
-                .bind(intent.intent_id)
-                .execute(&mut *tx)
-                .await?;
-                tx.commit().await?;
-                return Ok(EnsureOutcome::Ready {
-                    intent_id: intent.intent_id,
-                    state: "no_target".into(),
-                    created: true,
-                    tasks_created: 0,
-                });
-            }
-            let mut tasks_created = 0;
-            for (token_id, provider, session_id, platform) in tokens {
-                let task_id = ids.next().map_err(|_| IntentStoreError)?;
-                let result = sqlx::query(
-                    "INSERT INTO notification_tasks \
-                         (task_id, intent_id, token_id, provider, target_user_id, \
-                          session_id, platform, message_id, room_id, room_seq, state) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'pending') \
-                     ON CONFLICT (intent_id, token_id) DO NOTHING",
-                )
-                .bind(task_id)
-                .bind(intent.intent_id)
-                .bind(token_id)
-                .bind(provider)
-                .bind(intent.target_user_id)
-                .bind(session_id)
-                .bind(platform)
-                .bind(intent.message_id)
-                .bind(intent.room_id)
-                .bind(intent.room_seq)
-                .execute(&mut *tx)
-                .await?;
-                tasks_created += usize::try_from(result.rows_affected()).unwrap_or(0);
-            }
-            tx.commit().await?;
-            return Ok(EnsureOutcome::Ready {
-                intent_id: intent.intent_id,
-                state: "received".into(),
-                created: true,
-                tasks_created,
-            });
-        }
-
-        let existing: Option<(SnowflakeId, String)> = sqlx::query_as(
-            "SELECT intent_id, state FROM notification_intents \
-             WHERE message_id = $1 AND target_user_id = $2",
-        )
-        .bind(intent.message_id)
-        .bind(intent.target_user_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if let Some((intent_id, state)) = existing {
-            tx.commit().await?;
-            return Ok(EnsureOutcome::Ready {
-                intent_id,
-                state,
-                created: false,
-                tasks_created: 0,
-            });
-        }
-        let primary_conflict: Option<i64> =
-            sqlx::query_scalar("SELECT 1 FROM notification_intents WHERE intent_id = $1")
-                .bind(intent.intent_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-        if primary_conflict.is_some() {
-            tx.rollback().await.ok();
-            return Ok(EnsureOutcome::IntentIdConflict);
-        }
-        Err(IntentStoreError)
+    pub(crate) fn new(pool: PgPool) -> Self {
+        Self { pool }
     }
 
     pub(crate) async fn load_received_for_shard(
@@ -356,33 +211,6 @@ impl IntentStore {
                 },
             )
             .collect())
-    }
-
-    pub(crate) async fn load_received_intent(
-        &self,
-        intent_id: SnowflakeId,
-    ) -> Result<Option<ReceivedIntent>, IntentStoreError> {
-        let row: Option<LoadedReceivedIntentRow> = sqlx::query_as(
-            "SELECT message_id, room_id, room_seq, target_user_id, received_at, created_at \
-             FROM notification_intents \
-             WHERE intent_id = $1 AND state = 'received'",
-        )
-        .bind(intent_id)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(
-            |(message_id, room_id, room_seq, target_user_id, received_at, created_at)| {
-                ReceivedIntent {
-                    intent_id,
-                    message_id,
-                    room_id,
-                    room_seq,
-                    target_user_id,
-                    received_at,
-                    created_at,
-                }
-            },
-        ))
     }
 
     pub(crate) async fn pending_tasks(
@@ -1012,6 +840,7 @@ impl IntentStore {
     pub(crate) async fn ensure_dead_letter(
         &self,
         ids: &IdGenerator,
+        source_type: &str,
         source_id: SnowflakeId,
         reason: &str,
         snapshot: &serde_json::Value,
@@ -1022,12 +851,13 @@ impl IntentStore {
         let mut tx = self.pool.begin().await?;
         let existing: Option<SnowflakeId> = sqlx::query_scalar(
             "SELECT dlq_id FROM notification_dead_letters \
-             WHERE source_type = 'intent' AND source_id = $1 AND reason_code = $2 \
+             WHERE source_type = $3 AND source_id = $1 AND reason_code = $2 \
                AND state = 'open' \
              LIMIT 1",
         )
         .bind(source_id)
         .bind(reason)
+        .bind(source_type)
         .fetch_optional(&mut *tx)
         .await?;
         if existing.is_some() {
@@ -1038,12 +868,13 @@ impl IntentStore {
         sqlx::query(
             "INSERT INTO notification_dead_letters \
                  (dlq_id, source_type, source_id, reason_code, payload_snapshot) \
-             VALUES ($1, 'intent', $2, $3, $4)",
+             VALUES ($1, $5, $2, $3, $4)",
         )
         .bind(dlq_id)
         .bind(source_id)
         .bind(reason)
         .bind(snapshot)
+        .bind(source_type)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;

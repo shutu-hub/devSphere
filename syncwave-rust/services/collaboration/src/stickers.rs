@@ -42,8 +42,9 @@ struct SourceMessageFacts {
     content: String,
     recalled_at: Option<DateTime<Utc>>,
     room_status: String,
-    join_seq: Option<i64>,
+    visible_after: Option<i64>,
     is_member: bool,
+    user_deleted: bool,
 }
 
 /// Strictly monotonic favorite version source; the sequence is deliberately
@@ -156,8 +157,13 @@ async fn source_message_visible(
     let cached = message_store.cached_message_by_id(message_id).await;
     let row = sqlx::query_as::<_, SourceMessageFacts>(
         "SELECT m.room_seq, m.content_type, m.content, m.recalled_at, \
-                r.status AS room_status, rm.join_seq, \
-                (rm.user_id IS NOT NULL) AS is_member \
+                r.status AS room_status, \
+                GREATEST(rm.join_seq, rm.min_seq) AS visible_after, \
+                (rm.user_id IS NOT NULL) AS is_member, \
+                EXISTS ( \
+                    SELECT 1 FROM message_user_deletions d \
+                    WHERE d.user_id = $2 AND d.message_id = m.id \
+                ) AS user_deleted \
          FROM messages m \
          JOIN rooms r ON r.id = m.room_id \
          LEFT JOIN room_members rm \
@@ -172,8 +178,11 @@ async fn source_message_visible(
     if let Some(row) = row {
         return Ok(row.room_status == "active"
             && row.is_member
-            && row.join_seq.is_some_and(|join_seq| row.room_seq > join_seq)
+            && row
+                .visible_after
+                .is_some_and(|visible_after| row.room_seq > visible_after)
             && row.recalled_at.is_none()
+            && !row.user_deleted
             && row.content_type == "sticker"
             && stored_file_id(&row.content_type, &row.content) == Some(file_id));
     }
@@ -191,8 +200,13 @@ async fn source_message_visible(
         }
         Err(_) => return Err(ServiceError::MessageStateUnavailable),
     };
-    let facts: Option<(String, bool, Option<i64>)> = sqlx::query_as(
-        "SELECT r.status, (rm.user_id IS NOT NULL) AS is_member, GREATEST(rm.join_seq, rm.min_seq) \
+    let facts: Option<(String, bool, Option<i64>, bool)> = sqlx::query_as(
+        "SELECT r.status, (rm.user_id IS NOT NULL) AS is_member, \
+                GREATEST(rm.join_seq, rm.min_seq) AS visible_after, \
+                EXISTS ( \
+                    SELECT 1 FROM message_user_deletions d \
+                    WHERE d.user_id = $2 AND d.message_id = $3 \
+                ) AS user_deleted \
          FROM rooms r \
          LEFT JOIN room_members rm \
            ON rm.room_id = r.id AND rm.user_id = $2 AND rm.left_at IS NULL \
@@ -200,17 +214,21 @@ async fn source_message_visible(
     )
     .bind(message.room_id)
     .bind(user_id)
+    .bind(message.id)
     .fetch_optional(pool)
     .await
     .map_err(ServiceError::from)?;
-    Ok(facts.is_some_and(|(room_status, is_member, visible_after)| {
-        room_status == "active"
-            && is_member
-            && visible_after.is_some_and(|seq| message.room_seq > seq)
-            && message.recalled_at.is_none()
-            && message.content_type == "sticker"
-            && stored_file_id(&message.content_type, &message.content) == Some(file_id)
-    }))
+    Ok(
+        facts.is_some_and(|(room_status, is_member, visible_after, user_deleted)| {
+            room_status == "active"
+                && is_member
+                && visible_after.is_some_and(|seq| message.room_seq > seq)
+                && message.recalled_at.is_none()
+                && !user_deleted
+                && message.content_type == "sticker"
+                && stored_file_id(&message.content_type, &message.content) == Some(file_id)
+        }),
+    )
 }
 
 /// Adds the current user's favorite for `file_id`. Target-state idempotent:

@@ -4,12 +4,11 @@
 
 use crate::{
     contacts::friendship_exists,
-    content::{message_kind, validate_message_content},
+    content::{message_kind, validate_message_content, RTC_CALL_SUMMARY_TYPE},
     files::FilesClient,
     message_config::{load_shards_from_env, MessageStoreConfig},
     message_metadata::{
-        legacy_request_fingerprint_version, request_hash_v1, request_hash_v2, MessageMetadata,
-        MessageSendMetadata, REQUEST_FINGERPRINT_VERSION_V2,
+        request_hash_v2, MessageMetadata, MessageSendMetadata, REQUEST_FINGERPRINT_VERSION_V2,
     },
     message_options::{ClientMessageFlags, MessageOptions},
     message_pipeline::{
@@ -22,15 +21,61 @@ use crate::{
     service::{accepted_ack, valid_client_msg_id, AcceptedAck, SendMessageInput, ServiceError},
     sync::begin_read_snapshot,
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
+use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 use syncwave_platform::{
     id::{random_correlation_id, IdGenerator, SnowflakeId},
     SafeError,
 };
 
 const MAX_ACCEPT_ATTEMPTS: usize = 8;
+
+#[derive(Default)]
+struct AcceptSample {
+    redis_before_publish: Duration,
+    pg_idempotency: Duration,
+    pg_permission: Duration,
+    jetstream: Duration,
+    redis_after_publish: Duration,
+}
+
+impl AcceptSample {
+    fn record(self) {
+        const BATCH: usize = 128;
+        static SAMPLES: Mutex<Vec<AcceptSample>> = Mutex::new(Vec::new());
+        let Ok(mut samples) = SAMPLES.lock() else {
+            return;
+        };
+        samples.push(self);
+        if samples.len() < BATCH {
+            return;
+        }
+        let batch = std::mem::take(&mut *samples);
+        drop(samples);
+        let p99 = |read: fn(&AcceptSample) -> Duration| {
+            let mut values: Vec<_> = batch
+                .iter()
+                .map(|sample| read(sample).as_micros())
+                .collect();
+            let (_, value, _) = values.select_nth_unstable((BATCH * 99).div_ceil(100) - 1);
+            u64::try_from(*value).unwrap_or(u64::MAX)
+        };
+        tracing::info!(
+            code = "message_accept_stage_timings",
+            samples = BATCH,
+            redis_before_publish_p99_us = p99(|sample| sample.redis_before_publish),
+            pg_idempotency_p99_us = p99(|sample| sample.pg_idempotency),
+            pg_permission_p99_us = p99(|sample| sample.pg_permission),
+            jetstream_puback_p99_us = p99(|sample| sample.jetstream),
+            redis_after_publish_p99_us = p99(|sample| sample.redis_after_publish),
+        );
+    }
+}
 
 #[derive(Clone)]
 pub struct MessageRuntime {
@@ -74,12 +119,28 @@ struct MemberPermissionRow {
     membership_epoch: i64,
     role: String,
     muted_now: bool,
+    is_private_chat: bool,
 }
 
 struct PermissionSnapshot {
     room_acl_version: i64,
     sender_membership_epoch: i64,
     favorite_basis: bool,
+    private_chat: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AcceptAuthority {
+    User,
+    BusinessNotification,
+    RtcSummary(RtcSummaryIdentity),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RtcSummaryIdentity {
+    pub(crate) message_id: SnowflakeId,
+    pub(crate) event_id: SnowflakeId,
+    pub(crate) created_at: DateTime<Utc>,
 }
 
 #[derive(Clone)]
@@ -88,6 +149,7 @@ struct ExistingPgMessage {
     created_at: chrono::DateTime<Utc>,
     request_hash: Vec<u8>,
     request_fingerprint_version: i32,
+    options: serde_json::Value,
 }
 
 #[derive(Clone, Copy)]
@@ -100,11 +162,9 @@ struct PreparedMessage {
     metadata: MessageMetadata,
     client_flags: ClientMessageFlags,
     referenced_file: Option<SnowflakeId>,
-    request_hash_v1: [u8; 32],
-    request_hash_v1_hex: String,
     request_hash_v2: [u8; 32],
     request_hash_v2_hex: String,
-    legacy_compatible: bool,
+    policy_hash: Option<String>,
 }
 
 fn store_error(_error: MessageStoreError) -> ServiceError {
@@ -123,8 +183,13 @@ fn prepare_message(
         .metadata
         .validate()
         .map_err(|_| ServiceError::InvalidRequest)?;
-    // Private conversation settings are introduced by task 7.4; until then
-    // no v5 user message is classified as private-mode.
+    if matches!(input.content_type.as_str(), "business_notification" | RTC_CALL_SUMMARY_TYPE) {
+        // Server-authored messages use their own authorization and options.
+        return Err(ServiceError::InvalidContentType);
+    }
+    // The conversation's per-user private-chat setting is server-derived
+    // after the permission snapshot in complete_claim. Use the non-private
+    // default here only for pre-validation; the client never supplies it.
     let options = MessageOptions::for_user_message(
         message_kind(&input.content_type),
         input.metadata.flags(),
@@ -136,43 +201,83 @@ fn prepare_message(
     metadata
         .validate()
         .map_err(|_| ServiceError::InvalidRequest)?;
-    let request_hash_v1 = request_hash_v1(&input.content_type, &input.content);
     let request_hash_v2 = request_hash_v2(&input.content_type, &input.content, &input.metadata);
-    let request_hash_v1_hex = hex::encode(request_hash_v1);
     let request_hash_v2_hex = hex::encode(request_hash_v2);
     Ok(PreparedMessage {
         metadata,
         client_flags: input.metadata.flags(),
         referenced_file,
-        request_hash_v1,
-        request_hash_v1_hex,
         request_hash_v2,
         request_hash_v2_hex,
-        legacy_compatible: input.metadata.is_legacy_compatible(),
+        policy_hash: None,
+    })
+}
+
+fn apply_private_chat(prepared: &mut PreparedMessage, private_chat: bool) {
+    prepared.metadata.options.is_not_private = !private_chat;
+}
+
+fn notification_policy_hash(options: MessageOptions) -> String {
+    let serialized =
+        serde_json::to_string(&options).expect("serializing message options cannot fail");
+    hex::encode(Sha256::digest(serialized.as_bytes()))
+}
+
+fn prepare_business_notification_message(
+    input: &SendMessageInput,
+    options: MessageOptions,
+) -> Result<PreparedMessage, ServiceError> {
+    if input.content_type != "business_notification" {
+        return Err(ServiceError::InvalidContentType);
+    }
+    prepare_server_message(input, options)
+}
+
+fn prepare_server_message(
+    input: &SendMessageInput,
+    options: MessageOptions,
+) -> Result<PreparedMessage, ServiceError> {
+    input
+        .metadata
+        .validate()
+        .map_err(|_| ServiceError::InvalidRequest)?;
+    let referenced_file = validate_message_content(&input.content_type, &input.content)?;
+    if referenced_file.is_some() {
+        return Err(ServiceError::InvalidContent);
+    }
+    let metadata = MessageMetadata::from_send(&input.metadata, options, "system");
+    metadata
+        .validate()
+        .map_err(|_| ServiceError::InvalidRequest)?;
+    let request_hash_v2 = request_hash_v2(&input.content_type, &input.content, &input.metadata);
+    let request_hash_v2_hex = hex::encode(request_hash_v2);
+    Ok(PreparedMessage {
+        metadata,
+        client_flags: input.metadata.flags(),
+        referenced_file,
+        request_hash_v2,
+        request_hash_v2_hex,
+        policy_hash: Some(notification_policy_hash(options)),
     })
 }
 
 fn record_matches(record: &IdempotencyRecord, prepared: &PreparedMessage) -> bool {
-    match record.request_fingerprint_version {
-        version if version == legacy_request_fingerprint_version() => {
-            prepared.legacy_compatible && record.request_hash == prepared.request_hash_v1_hex
-        }
-        version if version == REQUEST_FINGERPRINT_VERSION_V2 => {
-            record.request_hash == prepared.request_hash_v2_hex
-        }
-        _ => false,
-    }
+    record.request_fingerprint_version == REQUEST_FINGERPRINT_VERSION_V2
+        && record.request_hash == prepared.request_hash_v2_hex
+        && record.notification_policy_hash == prepared.policy_hash
 }
 
 fn pg_matches(existing: &ExistingPgMessage, prepared: &PreparedMessage) -> bool {
-    match existing.request_fingerprint_version {
-        1 => {
-            prepared.legacy_compatible
-                && existing.request_hash.as_slice() == prepared.request_hash_v1.as_slice()
-        }
-        2 => existing.request_hash.as_slice() == prepared.request_hash_v2.as_slice(),
-        _ => false,
+    if existing.request_fingerprint_version != i32::from(REQUEST_FINGERPRINT_VERSION_V2)
+        || existing.request_hash.as_slice() != prepared.request_hash_v2.as_slice()
+    {
+        return false;
     }
+    if prepared.policy_hash.is_some() {
+        return serde_json::from_value::<MessageOptions>(existing.options.clone())
+            .is_ok_and(|stored| stored == prepared.metadata.options);
+    }
+    true
 }
 
 fn ttl(store: &MessageStore) -> Duration {
@@ -183,26 +288,18 @@ fn serialize_record(record: &IdempotencyRecord) -> Result<String, ServiceError> 
     serde_json::to_string(record).map_err(|_| ServiceError::Internal)
 }
 
-async fn ensure_accepted_marker(
-    runtime: &MessageRuntime,
+fn accepted_marker(
     sender_id: SnowflakeId,
     room_id: SnowflakeId,
     input: &SendMessageInput,
     record: &IdempotencyRecord,
-) -> Result<(), ServiceError> {
-    runtime
-        .store
-        .write_accepted_marker(
-            record.message_id,
-            &AcceptedMarker {
-                room_id,
-                sender_id,
-                client_msg_id: input.client_msg_id.clone(),
-                created_at: record.created_at,
-            },
-        )
-        .await
-        .map_err(store_error)
+) -> AcceptedMarker {
+    AcceptedMarker {
+        room_id,
+        sender_id,
+        client_msg_id: input.client_msg_id.clone(),
+        created_at: record.created_at,
+    }
 }
 
 async fn permission_snapshot(
@@ -232,7 +329,7 @@ async fn permission_snapshot(
 
     let member: Option<MemberPermissionRow> = sqlx::query_as(
         "SELECT membership_epoch, role, \
-                (muted_until IS NOT NULL AND muted_until > now()) AS muted_now \
+                (muted_until IS NOT NULL AND muted_until > now()) AS muted_now, is_private_chat \
          FROM room_members \
          WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL",
     )
@@ -247,6 +344,9 @@ async fn permission_snapshot(
     }
 
     if metadata.at_all && room.kind != "group" {
+        return Err(ServiceError::InvalidMention);
+    }
+    if content_type == "at_text" && metadata.at_user_id_list.is_empty() && !metadata.at_all {
         return Err(ServiceError::InvalidMention);
     }
     if !metadata.at_user_id_list.is_empty() {
@@ -299,6 +399,48 @@ async fn permission_snapshot(
         room_acl_version: room.acl_version,
         sender_membership_epoch: member.membership_epoch,
         favorite_basis,
+        private_chat: member.is_private_chat,
+    })
+}
+
+async fn permission_snapshot_business_notification(
+    pool: &PgPool,
+    sender_id: SnowflakeId,
+    room_id: SnowflakeId,
+) -> Result<PermissionSnapshot, ServiceError> {
+    let mut tx: Transaction<'_, Postgres> = begin_read_snapshot(pool)
+        .await
+        .map_err(ServiceError::from)?;
+    let room: Option<(String, String, i64)> =
+        sqlx::query_as("SELECT type, status, acl_version FROM rooms WHERE id = $1")
+            .bind(room_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(ServiceError::from)?;
+    let Some((kind, status, acl_version)) = room else {
+        return Err(ServiceError::RoomNotFound);
+    };
+    if status != "active" {
+        return Err(ServiceError::RoomNotFound);
+    }
+    let membership_epoch: Option<i64> = sqlx::query_scalar(
+        "SELECT membership_epoch FROM room_members \
+         WHERE room_id = $1 AND user_id = $2 AND left_at IS NULL",
+    )
+    .bind(room_id)
+    .bind(sender_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ServiceError::from)?;
+    if kind == "direct" && membership_epoch.is_none() {
+        return Err(ServiceError::NotRoomMember);
+    }
+    tx.commit().await.map_err(ServiceError::from)?;
+    Ok(PermissionSnapshot {
+        room_acl_version: acl_version,
+        sender_membership_epoch: membership_epoch.unwrap_or(1),
+        favorite_basis: false,
+        private_chat: false,
     })
 }
 
@@ -308,9 +450,15 @@ async fn pg_existing(
     sender_id: SnowflakeId,
     client_msg_id: &str,
 ) -> Result<Option<ExistingPgMessage>, ServiceError> {
-    let row: Option<(SnowflakeId, chrono::DateTime<Utc>, Vec<u8>, i32)> = sqlx::query_as(
-        "SELECT id, created_at, request_hash, request_fingerprint_version FROM messages \
-         WHERE room_id = $1 AND sender_id = $2 AND client_msg_id = $3",
+    let row: Option<(
+        SnowflakeId,
+        chrono::DateTime<Utc>,
+        Vec<u8>,
+        i32,
+        serde_json::Value,
+    )> = sqlx::query_as(
+        "SELECT id, created_at, request_hash, request_fingerprint_version, options FROM messages \
+             WHERE room_id = $1 AND sender_id = $2 AND client_msg_id = $3",
     )
     .bind(room_id)
     .bind(sender_id)
@@ -319,11 +467,12 @@ async fn pg_existing(
     .await
     .map_err(ServiceError::from)?;
     Ok(row.map(
-        |(id, created_at, request_hash, request_fingerprint_version)| ExistingPgMessage {
+        |(id, created_at, request_hash, request_fingerprint_version, options)| ExistingPgMessage {
             id,
             created_at,
             request_hash,
             request_fingerprint_version,
+            options,
         },
     ))
 }
@@ -336,6 +485,7 @@ async fn publish_ready(
     prepared: &PreparedMessage,
     expected_raw: &str,
     record: IdempotencyRecord,
+    mut timings: AcceptSample,
 ) -> Result<AcceptedAck, ServiceError> {
     let room_acl_version = record
         .room_acl_version
@@ -367,16 +517,19 @@ async fn publish_ready(
             metadata: prepared.metadata.clone(),
         },
     };
+    let started = Instant::now();
     runtime
         .publisher
         .publish_accepted(room_id, message_id, &envelope)
         .await
         .map_err(publish_error)?;
+    timings.jetstream = started.elapsed();
 
     // Persist the terminal idempotency state best-effort. If Redis is
     // unavailable here, the message is already in the durable JetStream
     // stream; retries are still deduplicated by prepare/PG. Never turn a
     // successful enqueue into a client-visible failure.
+    let started = Instant::now();
     let mut accepted = record;
     accepted.state = IdempotencyState::Accepted;
     accepted.accepted_at = Some(Utc::now());
@@ -396,6 +549,8 @@ async fn publish_ready(
             Err(_) => tracing::warn!(code = "message_accept_state_unavailable"),
         }
     }
+    timings.redis_after_publish = started.elapsed();
+    timings.record();
 
     Ok(accepted_ack(
         room_id,
@@ -415,28 +570,57 @@ async fn complete_claim(
     sender_id: SnowflakeId,
     room_id: SnowflakeId,
     input: &SendMessageInput,
-    prepared: &PreparedMessage,
+    prepared: &mut PreparedMessage,
+    authority: AcceptAuthority,
+    mut timings: AcceptSample,
 ) -> Result<AcceptedAck, ServiceError> {
-    let snapshot = match permission_snapshot(
-        pool,
-        sender_id,
-        room_id,
-        &input.content_type,
-        &input.metadata,
-        prepared.referenced_file,
-    )
-    .await
-    {
+    let started = Instant::now();
+    let snapshot = match authority {
+        AcceptAuthority::User => {
+            permission_snapshot(
+                pool,
+                sender_id,
+                room_id,
+                &input.content_type,
+                &input.metadata,
+                prepared.referenced_file,
+            )
+            .await
+        }
+        AcceptAuthority::BusinessNotification => {
+            permission_snapshot_business_notification(pool, sender_id, room_id).await
+        }
+        AcceptAuthority::RtcSummary(_) => {
+            sqlx::query_scalar("SELECT acl_version FROM rooms WHERE id = $1 AND status = 'active'")
+                .bind(room_id)
+                .fetch_optional(pool)
+                .await
+                .map_err(ServiceError::from)
+                .and_then(|version| version.ok_or(ServiceError::RoomNotFound))
+                .map(|room_acl_version| PermissionSnapshot {
+                    room_acl_version,
+                    sender_membership_epoch: 1,
+                    favorite_basis: false,
+                    private_chat: false,
+                })
+        }
+    };
+    let snapshot = match snapshot {
         Ok(snapshot) => snapshot,
         Err(error) => {
-            let _ = runtime.store.release_idempotency(key, &raw).await;
             let _ = runtime
                 .store
-                .delete_accepted_marker(record.message_id)
+                .release_send_claim(key, &raw, record.message_id)
                 .await;
             return Err(error);
         }
     };
+    timings.pg_permission = started.elapsed();
+
+    if matches!(authority, AcceptAuthority::User) {
+        apply_private_chat(prepared, snapshot.private_chat);
+        record.private_chat = Some(snapshot.private_chat);
+    }
 
     if let Some(file_id) = prepared.referenced_file {
         if let Err(error) = files
@@ -454,10 +638,9 @@ async fn complete_claim(
             )
             .await
         {
-            let _ = runtime.store.release_idempotency(key, &raw).await;
             let _ = runtime
                 .store
-                .delete_accepted_marker(record.message_id)
+                .release_send_claim(key, &raw, record.message_id)
                 .await;
             return Err(error.into());
         }
@@ -470,6 +653,7 @@ async fn complete_claim(
         i64::try_from(runtime.store.config().claim_lease.as_millis()).unwrap_or(i64::MAX),
     );
     let ready_raw = serialize_record(&record)?;
+    let started = Instant::now();
     if !runtime
         .store
         .cas_replace(key, &raw, &ready_raw, ttl(&runtime.store))
@@ -481,15 +665,16 @@ async fn complete_claim(
         // overwrite it or publish as a non-owner.
         return Err(ServiceError::MessageInProgress);
     }
+    timings.redis_before_publish += started.elapsed();
 
     publish_ready(
-        runtime, sender_id, room_id, input, prepared, &ready_raw, record,
+        runtime, sender_id, room_id, input, prepared, &ready_raw, record, timings,
     )
     .await
 }
 
-/// Accept one send request. This is the only path used by public HTTP and the
-/// Gateway's internal send RPC. It performs no PostgreSQL message/room writes.
+/// Accept one user-originated send request. Public HTTP and the Gateway's
+/// internal send RPC use this wrapper.
 pub(crate) async fn accept_message(
     pool: &PgPool,
     generator: &IdGenerator,
@@ -502,18 +687,105 @@ pub(crate) async fn accept_message(
     if !valid_client_msg_id(&input.client_msg_id) {
         return Err(ServiceError::InvalidRequest);
     }
-    let sender_id = sender.id;
     let prepared = prepare_message(input, sender.platform)?;
+    accept_prepared_message(
+        pool,
+        generator,
+        files,
+        runtime,
+        sender.id,
+        room_id,
+        input,
+        prepared,
+        AcceptAuthority::User,
+    )
+    .await
+}
+
+/// Accept a privileged business notification after the caller has verified
+/// the platform admin, Identity notification-account eligibility and target.
+/// Notification options are server-derived; the ordinary user message path
+/// never reaches this acceptance mode.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn accept_business_notification(
+    pool: &PgPool,
+    generator: &IdGenerator,
+    files: &FilesClient,
+    runtime: &MessageRuntime,
+    sender_id: SnowflakeId,
+    room_id: SnowflakeId,
+    input: &SendMessageInput,
+    options: MessageOptions,
+) -> Result<AcceptedAck, ServiceError> {
+    if !valid_client_msg_id(&input.client_msg_id) {
+        return Err(ServiceError::InvalidRequest);
+    }
+    let prepared = prepare_business_notification_message(input, options)?;
+    accept_prepared_message(
+        pool,
+        generator,
+        files,
+        runtime,
+        sender_id,
+        room_id,
+        input,
+        prepared,
+        AcceptAuthority::BusinessNotification,
+    )
+    .await
+}
+
+pub(crate) async fn accept_rtc_summary(
+    pool: &PgPool,
+    generator: &IdGenerator,
+    files: &FilesClient,
+    runtime: &MessageRuntime,
+    room_id: SnowflakeId,
+    input: &SendMessageInput,
+    identity: RtcSummaryIdentity,
+) -> Result<AcceptedAck, ServiceError> {
+    if input.content_type != RTC_CALL_SUMMARY_TYPE || !valid_client_msg_id(&input.client_msg_id) {
+        return Err(ServiceError::InvalidRequest);
+    }
+    let options = MessageOptions {
+        is_offline_push: false,
+        is_sender_sync: false,
+        is_sender_conversation_update: false,
+        ..MessageOptions::user_message_defaults()
+    };
+    let prepared = prepare_server_message(input, options)?;
+    accept_prepared_message(
+        pool, generator, files, runtime, room_id, room_id, input, prepared,
+        AcceptAuthority::RtcSummary(identity),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn accept_prepared_message(
+    pool: &PgPool,
+    generator: &IdGenerator,
+    files: &FilesClient,
+    runtime: &MessageRuntime,
+    sender_id: SnowflakeId,
+    room_id: SnowflakeId,
+    input: &SendMessageInput,
+    mut prepared: PreparedMessage,
+    authority: AcceptAuthority,
+) -> Result<AcceptedAck, ServiceError> {
     let key = MessageStore::idempotency_key(room_id, sender_id, &input.client_msg_id);
     let lease_ms =
         i64::try_from(runtime.store.config().claim_lease.as_millis()).unwrap_or(i64::MAX);
+    let mut timings = AcceptSample::default();
 
     for _ in 0..MAX_ACCEPT_ATTEMPTS {
+        let started = Instant::now();
         let existing_idem = runtime
             .store
             .read_idempotency(&key)
             .await
             .map_err(store_error)?;
+        timings.redis_before_publish += started.elapsed();
 
         if let Some((_, record)) = &existing_idem {
             if record.state == IdempotencyState::Accepted {
@@ -529,7 +801,10 @@ pub(crate) async fn accept_message(
             }
         }
 
-        if let Some(existing) = pg_existing(pool, room_id, sender_id, &input.client_msg_id).await? {
+        let started = Instant::now();
+        let existing = pg_existing(pool, room_id, sender_id, &input.client_msg_id).await?;
+        timings.pg_idempotency += started.elapsed();
+        if let Some(existing) = existing {
             if !pg_matches(&existing, &prepared) {
                 return Err(ServiceError::MessageConflict);
             }
@@ -554,20 +829,21 @@ pub(crate) async fn accept_message(
                 let mut renewed = record;
                 renewed.claim_token = random_correlation_id();
                 renewed.claim_until_ms = now_ms.saturating_add(lease_ms);
-                let renewed_raw = serialize_record(&renewed)?;
-                if !runtime
+                let started = Instant::now();
+                let Some(renewed_raw) = runtime
                     .store
-                    .cas_replace(&key, &raw, &renewed_raw, ttl(&runtime.store))
+                    .claim_send(
+                        &key,
+                        Some(&raw),
+                        &renewed,
+                        &accepted_marker(sender_id, room_id, input, &renewed),
+                    )
                     .await
                     .map_err(store_error)?
-                {
+                else {
                     continue;
-                }
-                if let Err(error) =
-                    ensure_accepted_marker(runtime, sender_id, room_id, input, &renewed).await
-                {
-                    return Err(error);
-                }
+                };
+                timings.redis_before_publish += started.elapsed();
 
                 match renewed.state {
                     IdempotencyState::Claimed => {
@@ -581,11 +857,19 @@ pub(crate) async fn accept_message(
                             sender_id,
                             room_id,
                             input,
-                            &prepared,
+                            &mut prepared,
+                            authority,
+                            timings,
                         )
                         .await;
                     }
                     IdempotencyState::Ready => {
+                        if matches!(authority, AcceptAuthority::User) {
+                            apply_private_chat(
+                                &mut prepared,
+                                renewed.private_chat.unwrap_or(false),
+                            );
+                        }
                         return publish_ready(
                             runtime,
                             sender_id,
@@ -594,6 +878,7 @@ pub(crate) async fn accept_message(
                             &prepared,
                             &renewed_raw,
                             renewed,
+                            timings,
                         )
                         .await;
                     }
@@ -608,15 +893,17 @@ pub(crate) async fn accept_message(
                 }
             }
             None => {
-                let message_id = generator.next()?;
-                let event_id = generator.next()?;
-                let created_at = Utc::now();
+                let (message_id, event_id, created_at) = match authority {
+                    AcceptAuthority::RtcSummary(identity) => (identity.message_id, identity.event_id, identity.created_at),
+                    _ => (generator.next()?, generator.next()?, Utc::now()),
+                };
                 let now_ms = Utc::now().timestamp_millis();
                 let record = IdempotencyRecord {
                     version: 1,
                     state: IdempotencyState::Claimed,
                     request_fingerprint_version: REQUEST_FINGERPRINT_VERSION_V2,
                     request_hash: prepared.request_hash_v2_hex.clone(),
+                    notification_policy_hash: prepared.policy_hash.clone(),
                     message_id,
                     event_id,
                     created_at,
@@ -624,25 +911,37 @@ pub(crate) async fn accept_message(
                     claim_until_ms: now_ms.saturating_add(lease_ms),
                     room_acl_version: None,
                     sender_membership_epoch: None,
+                    private_chat: None,
                     accepted_at: None,
                 };
-                let raw = serialize_record(&record)?;
-                if !runtime
+                let started = Instant::now();
+                let Some(raw) = runtime
                     .store
-                    .set_if_absent(&key, &raw, ttl(&runtime.store))
+                    .claim_send(
+                        &key,
+                        None,
+                        &record,
+                        &accepted_marker(sender_id, room_id, input, &record),
+                    )
                     .await
                     .map_err(store_error)?
-                {
+                else {
                     continue;
-                }
-                if let Err(error) =
-                    ensure_accepted_marker(runtime, sender_id, room_id, input, &record).await
-                {
-                    let _ = runtime.store.release_idempotency(&key, &raw).await;
-                    return Err(error);
-                }
+                };
+                timings.redis_before_publish += started.elapsed();
                 return complete_claim(
-                    runtime, pool, files, &key, raw, record, sender_id, room_id, input, &prepared,
+                    runtime,
+                    pool,
+                    files,
+                    &key,
+                    raw,
+                    record,
+                    sender_id,
+                    room_id,
+                    input,
+                    &mut prepared,
+                    authority,
+                    timings,
                 )
                 .await;
             }
@@ -659,7 +958,7 @@ pub fn runtime_from_env() -> Result<MessageRuntime, SafeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message_metadata::{request_hash_v1, request_hash_v2, MessageSendMetadata};
+    use crate::message_metadata::MessageSendMetadata;
     use chrono::Utc;
     use syncwave_platform::id::SnowflakeId;
 
@@ -676,12 +975,13 @@ mod tests {
         }
     }
 
-    fn legacy_record(prepared: &PreparedMessage) -> IdempotencyRecord {
+    fn record_for(prepared: &PreparedMessage) -> IdempotencyRecord {
         IdempotencyRecord {
             version: 1,
             state: IdempotencyState::Claimed,
-            request_fingerprint_version: 1,
-            request_hash: prepared.request_hash_v1_hex.clone(),
+            request_fingerprint_version: REQUEST_FINGERPRINT_VERSION_V2,
+            request_hash: prepared.request_hash_v2_hex.clone(),
+            notification_policy_hash: None,
             message_id: id(1),
             event_id: id(2),
             created_at: Utc::now(),
@@ -689,6 +989,7 @@ mod tests {
             claim_until_ms: 0,
             room_acl_version: None,
             sender_membership_epoch: None,
+            private_chat: None,
             accepted_at: None,
         }
     }
@@ -702,8 +1003,23 @@ mod tests {
             prepared.metadata.options,
             MessageOptions::user_message_defaults()
         );
-        assert!(prepared.legacy_compatible);
         assert!(prepared.referenced_file.is_none());
+    }
+
+    #[test]
+    fn server_private_chat_setting_only_changes_is_not_private() {
+        let mut prepared =
+            prepare_message(&input("text/plain", "hello", Default::default()), "test")
+                .expect("valid normal text");
+        let original = prepared.metadata.options;
+        apply_private_chat(&mut prepared, true);
+        assert!(!prepared.metadata.options.is_not_private);
+        let mut expected = original;
+        expected.is_not_private = false;
+        assert_eq!(prepared.metadata.options, expected);
+        apply_private_chat(&mut prepared, false);
+        assert!(prepared.metadata.options.is_not_private);
+        assert_eq!(prepared.metadata.options, original);
     }
 
     #[test]
@@ -723,11 +1039,10 @@ mod tests {
         assert!(!prepared.metadata.options.is_sender_sync);
         assert!(!prepared.metadata.options.is_sender_conversation_update);
         assert!(prepared.metadata.options.is_not_notification);
-        assert!(!prepared.legacy_compatible);
     }
 
     #[test]
-    fn custom_and_stream_initial_content_are_accepted_and_typing_stays_gated() {
+    fn custom_stream_and_typing_are_accepted_with_their_contract_dispositions() {
         assert!(prepare_message(
             &input("custom", "{\"kind\":\"x\"}", Default::default()),
             "test"
@@ -740,7 +1055,26 @@ mod tests {
         assert!(stream.metadata.options.is_history);
         assert!(stream.metadata.options.is_persistent);
         let typing = prepare_message(&input("typing", "{}", Default::default()), "test");
-        assert!(matches!(typing, Err(ServiceError::InvalidContentType)));
+        let typing = typing.expect("typing is a final registered ephemeral type");
+        assert!(!typing.metadata.options.is_history);
+        assert!(!typing.metadata.options.is_persistent);
+        assert!(!typing.metadata.options.is_offline_push);
+        assert!(!typing.metadata.options.is_unread_count);
+        assert!(!typing.metadata.options.is_conversation_update);
+        assert!(!typing.metadata.options.is_sender_sync);
+        assert!(!typing.metadata.options.is_sender_conversation_update);
+        let business_notification = prepare_message(
+            &input(
+                "business_notification",
+                "{\"key\":\"order.changed\",\"data\":\"{}\"}",
+                Default::default(),
+            ),
+            "test",
+        );
+        assert!(matches!(
+            business_notification,
+            Err(ServiceError::InvalidContentType)
+        ));
         let invalid_stream = prepare_message(&input("stream", "{}", Default::default()), "test");
         assert!(matches!(invalid_stream, Err(ServiceError::InvalidContent)));
         let invalid_stream_option = prepare_message(
@@ -781,37 +1115,37 @@ mod tests {
     }
 
     #[test]
-    fn versioned_records_compare_their_declared_fingerprint_formula() {
+    fn final_records_compare_the_final_fingerprint() {
         let prepared = prepare_message(&input("text/plain", "hello", Default::default()), "test")
             .expect("default message");
-        let legacy = legacy_record(&prepared);
-        assert!(record_matches(&legacy, &prepared));
+        let record = record_for(&prepared);
+        assert!(record_matches(&record, &prepared));
         let changed = MessageSendMetadata {
             not_offline_push: true,
             ..Default::default()
         };
         let changed_prepared =
             prepare_message(&input("text/plain", "hello", changed), "test").expect("changed");
-        assert!(!record_matches(&legacy, &changed_prepared));
-
-        let current = IdempotencyRecord {
-            request_fingerprint_version: REQUEST_FINGERPRINT_VERSION_V2,
-            request_hash: prepared.request_hash_v2_hex.clone(),
-            ..legacy.clone()
-        };
-        assert!(record_matches(&current, &prepared));
-        assert!(!record_matches(&current, &changed_prepared));
+        assert!(!record_matches(&record, &changed_prepared));
+        assert!(!record_matches(
+            &IdempotencyRecord {
+                request_fingerprint_version: 99,
+                ..record
+            },
+            &prepared
+        ));
     }
 
     #[test]
-    fn legacy_pg_rows_only_match_default_metadata_and_the_v1_hash() {
+    fn pg_rows_require_the_final_fingerprint() {
         let prepared = prepare_message(&input("text/plain", "hello", Default::default()), "test")
             .expect("default message");
         let existing = ExistingPgMessage {
             id: id(1),
             created_at: Utc::now(),
-            request_hash: request_hash_v1("text/plain", "hello").to_vec(),
-            request_fingerprint_version: 1,
+            request_hash: prepared.request_hash_v2.to_vec(),
+            request_fingerprint_version: i32::from(REQUEST_FINGERPRINT_VERSION_V2),
+            options: serde_json::json!({}),
         };
         assert!(pg_matches(&existing, &prepared));
         let changed = prepare_message(
@@ -827,17 +1161,10 @@ mod tests {
         )
         .expect("valid changed request");
         assert!(!pg_matches(&existing, &changed));
-        let v2_hash = request_hash_v2("text/plain", "hello", &Default::default());
-        let current = ExistingPgMessage {
-            request_fingerprint_version: 2,
-            request_hash: v2_hash.to_vec(),
-            ..existing.clone()
-        };
-        assert!(pg_matches(&current, &prepared));
         assert!(!pg_matches(
             &ExistingPgMessage {
                 request_fingerprint_version: 99,
-                ..current
+                ..existing
             },
             &prepared
         ));

@@ -366,6 +366,18 @@ async fn load_access(
     if for_append && message.sender_id != user_id {
         return Err(ServiceError::StreamForbidden);
     }
+    let user_deleted: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM message_user_deletions \
+         WHERE user_id = $1 AND message_id = $2)",
+    )
+    .bind(user_id)
+    .bind(message_id)
+    .fetch_one(pool)
+    .await
+    .map_err(state_db_error)?;
+    if user_deleted {
+        return Err(ServiceError::MessageNotFound);
+    }
     let effective_min = join_seq.max(min_seq);
     if message.room_seq <= effective_min {
         return Err(ServiceError::MessageNotVisible);

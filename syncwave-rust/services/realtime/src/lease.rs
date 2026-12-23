@@ -1,5 +1,5 @@
+use crate::{config::valid_id, presence::valid_platform};
 use futures_util::{stream, StreamExt};
-use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, future::Future, pin::Pin, sync::Arc, time::Duration};
 use syncwave_platform::{health::Dependencies, id::SnowflakeId, SafeError};
 
@@ -51,14 +51,25 @@ pub(crate) trait LeaseRead: Send + Sync {
     fn user_members<'a>(
         &'a self,
         keys: &'a [String],
-    ) -> LeaseFuture<'a, Result<Vec<Vec<String>>, SafeError>> {
-        Box::pin(async move { decode_user_indexes(self.lease_values(keys).await?) })
-    }
+    ) -> LeaseFuture<'a, Result<Vec<Vec<String>>, SafeError>>;
 
     fn lease_values<'a>(
         &'a self,
         keys: &'a [String],
-    ) -> LeaseFuture<'a, Result<Vec<Option<String>>, SafeError>>;
+    ) -> LeaseFuture<'a, Result<Vec<Option<Vec<u8>>>, SafeError>>;
+
+    fn prefetch_leases<'a>(
+        &'a self,
+        _user_keys: &'a [String],
+        _lease_keys: &'a [String],
+    ) -> LeaseFuture<'a, Result<Option<LeasePrefetch>, SafeError>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+pub(crate) struct LeasePrefetch {
+    pub user_members: Vec<Vec<String>>,
+    pub lease_values: Vec<Option<Vec<u8>>>,
 }
 
 pub(crate) fn decode_user_indexes(
@@ -77,10 +88,27 @@ pub(crate) fn decode_user_indexes(
 }
 
 impl LeaseRead for Dependencies {
+    fn user_members<'a>(
+        &'a self,
+        keys: &'a [String],
+    ) -> LeaseFuture<'a, Result<Vec<Vec<String>>, SafeError>> {
+        Box::pin(async move {
+            let mut members = Vec::with_capacity(keys.len());
+            for batch in keys.chunks(REDIS_LEASE_BATCH) {
+                let response = self.redis_business_mget(batch).await?;
+                if response.len() != batch.len() {
+                    return Err(SafeError("realtime_lease_incomplete_batch"));
+                }
+                members.extend(decode_user_indexes(response)?);
+            }
+            Ok(members)
+        })
+    }
+
     fn lease_values<'a>(
         &'a self,
         keys: &'a [String],
-    ) -> LeaseFuture<'a, Result<Vec<Option<String>>, SafeError>> {
+    ) -> LeaseFuture<'a, Result<Vec<Option<Vec<u8>>>, SafeError>> {
         Box::pin(async move {
             let mut values = Vec::with_capacity(keys.len());
             for batch in keys.chunks(REDIS_LEASE_BATCH) {
@@ -107,7 +135,7 @@ impl LeaseRead for Dependencies {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConnectionLease {
     pub connection_id: SnowflakeId,
     pub user_id: SnowflakeId,
@@ -115,10 +143,64 @@ pub struct ConnectionLease {
     pub session_id: SnowflakeId,
     pub node_id: String,
     pub node_generation: SnowflakeId,
-    #[serde(default)]
     pub platform: String,
-    #[serde(default)]
     pub background: bool,
+}
+
+const LEASE_HEADER_BYTES: usize = 43;
+
+impl ConnectionLease {
+    fn encode(&self) -> Result<Vec<u8>, SafeError> {
+        if !valid_id(&self.node_id) || !valid_platform(&self.platform) {
+            return Err(SafeError("realtime_lease_encoding_failed"));
+        }
+        let mut value =
+            Vec::with_capacity(LEASE_HEADER_BYTES + self.node_id.len() + self.platform.len());
+        for id in [
+            self.connection_id,
+            self.user_id,
+            self.device_id,
+            self.session_id,
+            self.node_generation,
+        ] {
+            value.extend_from_slice(&id.get().to_be_bytes());
+        }
+        value.extend_from_slice(&[
+            u8::from(self.background),
+            self.node_id.len() as u8,
+            self.platform.len() as u8,
+        ]);
+        value.extend_from_slice(self.node_id.as_bytes());
+        value.extend_from_slice(self.platform.as_bytes());
+        Ok(value)
+    }
+
+    fn decode(value: &[u8]) -> Option<Self> {
+        let (header, strings) = value.split_at_checked(LEASE_HEADER_BYTES)?;
+        let (node, platform) = strings.split_at_checked(usize::from(header[41]))?;
+        if platform.len() != usize::from(header[42]) || header[40] > 1 {
+            return None;
+        }
+        let node = std::str::from_utf8(node).ok()?;
+        let platform = std::str::from_utf8(platform).ok()?;
+        if !valid_id(node) || !valid_platform(platform) {
+            return None;
+        }
+        let read_id = |offset: usize| {
+            let bytes = header[offset..offset + 8].try_into().ok()?;
+            SnowflakeId::from_raw(i64::from_be_bytes(bytes)).ok()
+        };
+        Some(Self {
+            connection_id: read_id(0)?,
+            user_id: read_id(8)?,
+            device_id: read_id(16)?,
+            session_id: read_id(24)?,
+            node_generation: read_id(32)?,
+            background: header[40] == 1,
+            node_id: node.to_owned(),
+            platform: platform.to_owned(),
+        })
+    }
 }
 
 fn seconds(ttl: Duration) -> u64 {
@@ -147,8 +229,7 @@ impl LeaseStore {
     }
 
     async fn write_lease(&self, lease: &ConnectionLease, ttl: Duration) -> Result<(), SafeError> {
-        let value = serde_json::to_string(lease)
-            .map_err(|_| SafeError("realtime_lease_encoding_failed"))?;
+        let value = lease.encode()?;
         let ttl_seconds = seconds(ttl);
         let index_ttl = ttl_seconds.saturating_mul(2).max(2);
         self.deps
@@ -225,9 +306,12 @@ impl LeaseStore {
                 .deps
                 .redis_business_get(&lease_key)
                 .await?
-                .and_then(|value| serde_json::from_str::<ConnectionLease>(&value).ok());
+                .and_then(|value| ConnectionLease::decode(&value));
             if let Some(lease) = parsed {
-                if lease.node_id == node_id && lease.node_generation != generation {
+                if lease.connection_id == connection_id
+                    && lease.node_id == node_id
+                    && lease.node_generation != generation
+                {
                     let _ = self.deps.redis_business_del(&lease_key).await;
                     let _ = self
                         .deps
@@ -246,7 +330,7 @@ impl LeaseStore {
         &self,
         user_ids: &[SnowflakeId],
     ) -> Result<Vec<ConnectionLease>, SafeError> {
-        load_targets_with(self.deps.as_ref(), user_ids).await
+        load_targets_with(self.deps.as_ref(), user_ids, None).await
     }
 
     pub async fn load_presence(
@@ -267,6 +351,7 @@ const LEASE_LOOKUP_CONCURRENCY: usize = 32;
 pub(crate) async fn load_targets_with<R: LeaseRead + ?Sized>(
     reader: &R,
     user_ids: &[SnowflakeId],
+    last_connections: Option<&mut Vec<SnowflakeId>>,
 ) -> Result<Vec<ConnectionLease>, SafeError> {
     let mut seen_users = HashSet::new();
     let unique_users: Vec<SnowflakeId> = user_ids
@@ -280,7 +365,20 @@ pub(crate) async fn load_targets_with<R: LeaseRead + ?Sized>(
         .copied()
         .map(LeaseStore::user_key)
         .collect();
-    let user_results = reader.user_members(&user_keys).await?;
+    let prefetch = if let Some(previous) = last_connections.as_ref().filter(|ids| !ids.is_empty()) {
+        let keys: Vec<_> = previous
+            .iter()
+            .copied()
+            .map(LeaseStore::lease_key)
+            .collect();
+        reader.prefetch_leases(&user_keys, &keys).await?
+    } else {
+        None
+    };
+    let (user_results, prefetched_values) = match prefetch {
+        Some(data) => (data.user_members, Some(data.lease_values)),
+        None => (reader.user_members(&user_keys).await?, None),
+    };
     if user_keys.len() != user_results.len() {
         return Err(SafeError("realtime_lease_incomplete_batch"));
     }
@@ -296,13 +394,30 @@ pub(crate) async fn load_targets_with<R: LeaseRead + ?Sized>(
         }
     }
 
-    let lease_keys: Vec<_> = member_pairs
-        .iter()
-        .map(|(_, connection_id)| LeaseStore::lease_key(*connection_id))
-        .collect();
-    let lease_results = reader.lease_values(&lease_keys).await?;
-    if lease_keys.len() != lease_results.len() {
+    let current_order_matches = last_connections.as_ref().is_some_and(|previous| {
+        previous
+            .iter()
+            .copied()
+            .eq(member_pairs.iter().map(|(_, connection_id)| *connection_id))
+    });
+    let lease_results = match (prefetched_values, current_order_matches) {
+        (Some(values), true) => values,
+        _ => {
+            let keys: Vec<_> = member_pairs
+                .iter()
+                .map(|(_, connection_id)| LeaseStore::lease_key(*connection_id))
+                .collect();
+            reader.lease_values(&keys).await?
+        }
+    };
+    if member_pairs.len() != lease_results.len() {
         return Err(SafeError("realtime_lease_incomplete_batch"));
+    }
+    if let Some(previous) = last_connections {
+        previous.clear();
+        if member_pairs.len() <= REDIS_LEASE_BATCH {
+            previous.extend(member_pairs.iter().map(|(_, connection_id)| *connection_id));
+        }
     }
 
     let mut targets = Vec::new();
@@ -311,7 +426,7 @@ pub(crate) async fn load_targets_with<R: LeaseRead + ?Sized>(
             stale_members.push((user_id, connection_id.to_string()));
             continue;
         };
-        let Ok(lease) = serde_json::from_str::<ConnectionLease>(&raw) else {
+        let Some(lease) = ConnectionLease::decode(&raw) else {
             stale_members.push((user_id, connection_id.to_string()));
             continue;
         };
@@ -363,46 +478,71 @@ mod tests {
     }
 
     #[test]
-    fn lease_payload_uses_decimal_snowflake_strings() {
-        let lease = lease();
-        let value = serde_json::to_value(&lease).expect("lease encoding");
-        assert_eq!(
-            value["connection_id"],
-            serde_json::json!(lease.connection_id.to_string())
-        );
-        assert_eq!(
-            value["user_id"],
-            serde_json::json!(lease.user_id.to_string())
-        );
-        assert_eq!(
-            value["device_id"],
-            serde_json::json!(lease.device_id.to_string())
-        );
-        assert_eq!(
-            value["session_id"],
-            serde_json::json!(lease.session_id.to_string())
-        );
-        assert_eq!(
-            value["node_generation"],
-            serde_json::json!(lease.node_generation.to_string())
-        );
-        assert_eq!(value["node_id"], "node-a");
-        let decoded: ConnectionLease = serde_json::from_value(value).expect("lease decoding");
-        assert_eq!(decoded.connection_id, lease.connection_id);
-        assert_eq!(decoded.node_generation, lease.node_generation);
+    fn lease_payload_preserves_exact_fields_and_byte_order() {
+        let lease = ConnectionLease {
+            background: true,
+            ..lease()
+        };
+        let value = lease.encode().expect("lease encoding");
+        assert_eq!(&value[0..8], &lease.connection_id.get().to_be_bytes());
+        assert_eq!(&value[8..16], &lease.user_id.get().to_be_bytes());
+        assert_eq!(&value[16..24], &lease.device_id.get().to_be_bytes());
+        assert_eq!(&value[24..32], &lease.session_id.get().to_be_bytes());
+        assert_eq!(&value[32..40], &lease.node_generation.get().to_be_bytes());
+        assert_eq!(&value[40..], b"\x01\x06\x05node-awin32");
+        assert_eq!(ConnectionLease::decode(&value), Some(lease));
     }
 
     #[test]
-    fn legacy_uuid_lease_payload_is_rejected() {
-        let legacy = serde_json::json!({
-            "connection_id": "01a27d62-7daf-7c73-ab5f-6c8e4709ac11",
-            "user_id": "01a27d62-7daf-7c73-ab5f-6c8e4709ac12",
-            "device_id": "01a27d62-7daf-7c73-ab5f-6c8e4709ac13",
-            "session_id": "01a27d62-7daf-7c73-ab5f-6c8e4709ac14",
-            "node_id": "node-a",
-            "node_generation": "01a27d62-7daf-7c73-ab5f-6c8e4709ac15",
-        });
-        assert!(serde_json::from_value::<ConnectionLease>(legacy).is_err());
+    fn lease_payload_rejects_malformed_records() {
+        let value = lease().encode().unwrap();
+        for end in 0..value.len() {
+            assert!(ConnectionLease::decode(&value[..end]).is_none());
+        }
+        let mut trailing = value.clone();
+        trailing.push(0);
+        assert!(ConnectionLease::decode(&trailing).is_none());
+        for (offset, byte) in [(0, 128), (40, 2), (41, 255), (42, 0), (43, b'.'), (49, 255)] {
+            let mut malformed = value.clone();
+            malformed[offset] = byte;
+            assert!(
+                ConnectionLease::decode(&malformed).is_none(),
+                "offset {offset}"
+            );
+        }
+        for offset in [0, 8, 16, 24, 32] {
+            let mut malformed = value.clone();
+            malformed[offset..offset + 8].fill(0);
+            assert!(
+                ConnectionLease::decode(&malformed).is_none(),
+                "offset {offset}"
+            );
+        }
+        let boundary = ConnectionLease {
+            node_id: "x".repeat(64),
+            platform: "😀".repeat(32),
+            ..lease()
+        };
+        let encoded = boundary.encode().unwrap();
+        assert_eq!(ConnectionLease::decode(&encoded), Some(boundary));
+        for platform in [String::new(), "x".repeat(33), "😀".repeat(33)] {
+            assert!(ConnectionLease {
+                platform,
+                ..lease()
+            }
+            .encode()
+            .is_err());
+        }
+        assert!(ConnectionLease {
+            node_id: "x".repeat(65),
+            ..lease()
+        }
+        .encode()
+        .is_err());
+        let mut overlong = value[..49].to_vec();
+        overlong[42] = 33;
+        overlong.extend_from_slice(&[b'x'; 33]);
+        assert!(ConnectionLease::decode(&overlong).is_none());
     }
 
     #[test]
@@ -422,7 +562,7 @@ mod tests {
     #[derive(Default)]
     struct FakeLeaseReader {
         users: std::collections::HashMap<String, Vec<String>>,
-        leases: std::collections::HashMap<String, String>,
+        leases: std::collections::HashMap<String, Vec<u8>>,
         removed: std::sync::Mutex<Vec<(String, String)>>,
         fail: bool,
     }
@@ -446,7 +586,7 @@ mod tests {
         fn lease_values<'a>(
             &'a self,
             keys: &'a [String],
-        ) -> LeaseFuture<'a, Result<Vec<Option<String>>, SafeError>> {
+        ) -> LeaseFuture<'a, Result<Vec<Option<Vec<u8>>>, SafeError>> {
             Box::pin(async move {
                 if self.fail {
                     return Err(SafeError("test_redis_down"));
@@ -493,6 +633,7 @@ mod tests {
         let valid = lease();
         let other_user = id(9_007_199_254_740_999);
         let stale_connection = id(9_223_372_036_854_775_010);
+        let corrupt_connection = id(9_223_372_036_854_775_012);
         let malformed_member = "not-a-snowflake".to_string();
         let other_lease = ConnectionLease {
             connection_id: id(9_223_372_036_854_775_011),
@@ -520,6 +661,7 @@ mod tests {
             vec![
                 valid.connection_id.to_string(),
                 stale_connection.to_string(),
+                corrupt_connection.to_string(),
                 malformed_member.clone(),
                 valid.connection_id.to_string(),
                 mismatched_lease.connection_id.to_string(),
@@ -531,18 +673,21 @@ mod tests {
         );
         reader.leases.insert(
             LeaseStore::lease_key(valid.connection_id),
-            serde_json::to_string(&valid).expect("lease encode"),
+            valid.encode().expect("lease encode"),
         );
         reader.leases.insert(
             LeaseStore::lease_key(other_lease.connection_id),
-            serde_json::to_string(&other_lease).expect("lease encode"),
+            other_lease.encode().expect("lease encode"),
         );
         reader.leases.insert(
             LeaseStore::lease_key(mismatched_lease.connection_id),
-            serde_json::to_string(&mismatched_lease).expect("lease encode"),
+            mismatched_lease.encode().expect("lease encode"),
         );
+        reader
+            .leases
+            .insert(LeaseStore::lease_key(corrupt_connection), vec![255]);
 
-        let targets = load_targets_with(&reader, &[valid.user_id, valid.user_id, other_user])
+        let targets = load_targets_with(&reader, &[valid.user_id, valid.user_id, other_user], None)
             .await
             .expect("targets");
         // Duplicated connection ids collapse; the lease whose user_id does not
@@ -565,11 +710,17 @@ mod tests {
             stale_connection.to_string()
         )));
         assert!(removed.contains(&(LeaseStore::user_key(valid.user_id), malformed_member)));
+        assert!(removed.contains(&(
+            LeaseStore::user_key(valid.user_id),
+            corrupt_connection.to_string()
+        )));
 
         let failing = FakeLeaseReader {
             fail: true,
             ..Default::default()
         };
-        assert!(load_targets_with(&failing, &[valid.user_id]).await.is_err());
+        assert!(load_targets_with(&failing, &[valid.user_id], None)
+            .await
+            .is_err());
     }
 }

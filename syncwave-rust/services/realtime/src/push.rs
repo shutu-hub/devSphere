@@ -7,17 +7,12 @@
 //! gate), online targets come from the existing Realtime Redis connection
 //! leases, and shard ownership is a Redis string key with TTL + token-CAS
 //! heartbeat.
-//!
-//! For eligible persistent `message.created` events it also publishes durable
-//! `notification.offline_push` intents after online node delivery, using the
-//! deterministic `offline_push:{message_id}:{target_user_id}` message ID.
 
 use crate::{
     config::PushConfig,
     internal::{CollaborationClient, MembershipSnapshot},
     lease::{load_targets_with, ConnectionLease},
     message_metadata::MessageMetadata,
-    offline_intent::{self, OfflineIntent, OfflineIntentContext},
     protocol::{
         self, MessageCreatedFrameData, MessageEphemeralFrameData, MessageUpdatedFrameData,
         StreamChunkFrameData, StreamCompletedFrameData,
@@ -49,7 +44,7 @@ use std::{
     time::{Duration, Instant},
 };
 use syncwave_platform::{
-    id::{random_correlation_id, IdGenerator, IdNamespace, SnowflakeId},
+    id::{random_correlation_id, SnowflakeId},
     SafeError,
 };
 use tokio::task::JoinSet;
@@ -59,7 +54,6 @@ const FETCH_EXPIRES: Duration = Duration::from_secs(2);
 const FETCH_ERROR_BACKOFF: Duration = Duration::from_millis(500);
 const NAK_DELAY: Duration = Duration::from_secs(1);
 const DLQ_PUBLISH_TIMEOUT: Duration = Duration::from_secs(5);
-const NOTIFICATION_INTENT_PUBLISH_TIMEOUT: Duration = Duration::from_secs(5);
 const SHUTDOWN_DRAIN: Duration = Duration::from_secs(10);
 const METRICS_INTERVAL: Duration = Duration::from_secs(30);
 const MEMBERSHIP_CACHE_ROOMS_PER_SHARD: usize = 64;
@@ -107,10 +101,6 @@ struct PushMetrics {
     fetch_failures: AtomicU64,
     ownership_conflicts: AtomicU64,
     ownership_lost: AtomicU64,
-    offline_intent_events: AtomicU64,
-    offline_intent_targets: AtomicU64,
-    offline_intents_published: AtomicU64,
-    offline_intent_failures: AtomicU64,
 }
 
 impl PushMetrics {
@@ -169,10 +159,6 @@ impl PushMetrics {
             fetch_failures = load(&self.fetch_failures),
             ownership_conflicts = load(&self.ownership_conflicts),
             ownership_lost = load(&self.ownership_lost),
-            offline_intent_events = load(&self.offline_intent_events),
-            offline_intent_targets = load(&self.offline_intent_targets),
-            offline_intents_published = load(&self.offline_intents_published),
-            offline_intent_failures = load(&self.offline_intent_failures),
         );
     }
 }
@@ -209,7 +195,6 @@ struct CreatedEventData {
     content: String,
     created_at: DateTime<Utc>,
     room_acl_version: i64,
-    #[serde(default)]
     metadata: MessageMetadata,
 }
 
@@ -742,7 +727,6 @@ struct PushState {
     js: jetstream::Context,
     metrics: Arc<PushMetrics>,
     worker_value: String,
-    ids: IdGenerator,
 }
 
 impl PushState {
@@ -770,8 +754,6 @@ impl PushState {
             .await
             .map_err(|_| SafeError("message_push_nats_unavailable"))?;
         let js = jetstream::new(nats.clone());
-        let ids = IdGenerator::new(IdNamespace::Realtime, config.snowflake_instance_id)
-            .map_err(|_| SafeError("message_push_id_generator_failed"))?;
         let worker_value = format!(
             "realtime-push:{}:{}",
             std::process::id(),
@@ -785,7 +767,6 @@ impl PushState {
             js,
             metrics: Arc::new(PushMetrics::default()),
             worker_value,
-            ids,
         })
     }
 
@@ -915,19 +896,8 @@ async fn acquire_assignments(
 #[derive(Default)]
 struct RoutingCache {
     membership: HashMap<SnowflakeId, CachedMembership>,
-}
-
-fn offline_push_created(data: &PushFrameData) -> Option<&MessageCreatedFrameData> {
-    match data {
-        PushFrameData::Created(created)
-            if created.metadata.options.is_offline_push
-                && created.metadata.options.is_history
-                && created.metadata.options.is_persistent =>
-        {
-            Some(created)
-        }
-        _ => None,
-    }
+    last_room: Option<SnowflakeId>,
+    last_connections: Vec<SnowflakeId>,
 }
 
 async fn route_event(
@@ -973,23 +943,24 @@ async fn route_event(
     })?;
     let delivery_members = target_members(&snapshot, &event.data);
     let lease_started = Instant::now();
-    let leases = load_targets_with(state.redis.as_ref(), &delivery_members)
-        .await
-        .map_err(|_| {
-            PushMetrics::inc(&state.metrics.lease_lookup_failures);
-            EventFailure::Retryable("lease_lookup_failed")
-        })?;
+    if cache.last_room != Some(room_id) {
+        cache.last_room = Some(room_id);
+        cache.last_connections.clear();
+    }
+    let leases = load_targets_with(
+        state.redis.as_ref(),
+        &delivery_members,
+        Some(&mut cache.last_connections),
+    )
+    .await
+    .map_err(|_| {
+        PushMetrics::inc(&state.metrics.lease_lookup_failures);
+        EventFailure::Retryable("lease_lookup_failed")
+    })?;
     PushMetrics::record_elapsed(&state.metrics.lease_lookup_us_total, lease_started);
     PushMetrics::inc(&state.metrics.lease_lookup_samples);
     if !owned.load(Ordering::Relaxed) {
         return Err(EventFailure::Retryable("ownership_lost"));
-    }
-    let offline_created = offline_push_created(&event.data);
-    let offline_targets = offline_created
-        .map(|created| offline_intent::plan_targets(&delivery_members, created.sender_id, &leases))
-        .unwrap_or_default();
-    if offline_created.is_some() {
-        PushMetrics::inc(&state.metrics.offline_intent_events);
     }
     if leases.is_empty() {
         PushMetrics::inc(&state.metrics.events_no_targets);
@@ -1034,70 +1005,6 @@ async fn route_event(
         PushMetrics::inc(&state.metrics.online_publish_samples);
     }
 
-    if let Some(created) = offline_created {
-        if !offline_targets.is_empty() {
-            state
-                .metrics
-                .offline_intent_targets
-                .fetch_add(offline_targets.len() as u64, Ordering::Relaxed);
-            let context = OfflineIntentContext {
-                shard,
-                message_id: created.message_id,
-                room_id: created.room_id,
-                room_seq: created.room_seq,
-                sender_id: created.sender_id,
-                // The intent records the membership snapshot Push actually
-                // used to select targets, which may be newer than the ACL
-                // version carried by the message event.
-                room_acl_version: snapshot.acl_version,
-                metadata: &created.metadata,
-            };
-            let intents =
-                offline_intent::build_intents(&context, &offline_targets, &state.ids, Utc::now())
-                    .map_err(|_| {
-                    PushMetrics::inc(&state.metrics.offline_intent_failures);
-                    EventFailure::Retryable("notification_intent_build_failed")
-                })?;
-            publish_offline_intents(state, shard, event.event_id, intents).await?;
-        }
-    }
-    Ok(())
-}
-
-async fn publish_offline_intents(
-    state: &PushState,
-    shard: u32,
-    event_id: SnowflakeId,
-    intents: Vec<OfflineIntent>,
-) -> Result<(), EventFailure> {
-    let target_count = intents.len();
-    for intent in intents {
-        let mut headers = HeaderMap::new();
-        headers.insert("Nats-Msg-Id", intent.nats_msg_id);
-        let publish = tokio::time::timeout(NOTIFICATION_INTENT_PUBLISH_TIMEOUT, async {
-            let ack = state
-                .js
-                .publish_with_headers(intent.subject, headers, intent.payload.into())
-                .await
-                .map_err(|_| ())?;
-            ack.await.map_err(|_| ())?;
-            Ok::<(), ()>(())
-        })
-        .await;
-        if !matches!(publish, Ok(Ok(()))) {
-            PushMetrics::inc(&state.metrics.offline_intent_failures);
-            tracing::warn!(
-                code = "message_push_offline_intent_publish_failed",
-                shard,
-                event_id = event_id.to_string(),
-                targets = target_count
-            );
-            return Err(EventFailure::Retryable(
-                "notification_intent_publish_failed",
-            ));
-        }
-        PushMetrics::inc(&state.metrics.offline_intents_published);
-    }
     Ok(())
 }
 
@@ -1605,7 +1512,7 @@ mod tests {
     }
 
     fn envelope(event_type: &str, event_id: SnowflakeId, data: Value) -> Vec<u8> {
-        envelope_with_schema(1, event_type, event_id, data)
+        envelope_with_schema(crate::shard::MESSAGE_SCHEMA_VERSION, event_type, event_id, data)
     }
 
     fn created_data(room_id: SnowflakeId) -> Value {
@@ -1849,19 +1756,17 @@ mod tests {
         let event_id = id(9_223_372_036_854_775_006);
         let subject = push_subject(shard);
 
-        // Legacy created events (before metadata existed) are upgraded with the
-        // normal history defaults instead of being dropped or sent bare.
-        let mut legacy = created_data(room_id);
-        legacy.as_object_mut().expect("object").remove("metadata");
-        let event = parse_push_event(
-            &envelope("message.created", event_id, legacy),
-            &subject,
-            shard,
-            16,
-        )
-        .expect("legacy created event");
-        let frame = event.data.frame(event_id).expect("legacy frame");
-        assert_eq!(frame["data"]["metadata"], history_metadata());
+        let mut missing_metadata = created_data(room_id);
+        missing_metadata.as_object_mut().expect("object").remove("metadata");
+        assert!(matches!(
+            parse_push_event(
+                &envelope("message.created", event_id, missing_metadata),
+                &subject,
+                shard,
+                16,
+            ),
+            Err("invalid_event_data")
+        ));
 
         let mut created_online = created_data(room_id);
         created_online["metadata"]["options"]["is_history"] = json!(false);
@@ -1995,22 +1900,6 @@ mod tests {
             Err("unsupported_schema_version")
         ));
 
-        let legacy_envelope = serde_json::to_vec(&json!({
-            "schema_version": 1,
-            "event_id": event_id.to_string(),
-            "event_type": "message.created",
-            "occurred_at": "2026-12-17T00:00:00Z",
-            "trace_id": "trace",
-            "aggregate_id": room_id.to_string(),
-            "aggregate_version": 1,
-            "data": created_data(room_id),
-        }))
-        .expect("encoding");
-        assert!(matches!(
-            parse_push_event(&legacy_envelope, &subject, shard, 16),
-            Err("invalid_envelope")
-        ));
-
         let wrong_type = envelope("message.accepted", event_id, created_data(room_id));
         assert!(matches!(
             parse_push_event(&wrong_type, &subject, shard, 16),
@@ -2043,19 +1932,6 @@ mod tests {
             Err("invalid_event_data")
         ));
 
-        let legacy_uuid = serde_json::to_vec(&json!({
-            "schema_version": 1,
-            "event_id": "01a27d62-7daf-7c73-ab5f-6c8e4709ac11",
-            "event_type": "message.created",
-            "occurred_at": "2026-12-17T00:00:00Z",
-            "trace_id": "trace",
-            "data": created_data(room_id),
-        }))
-        .expect("encoding");
-        assert!(matches!(
-            parse_push_event(&legacy_uuid, &subject, shard, 16),
-            Err("invalid_envelope")
-        ));
     }
 
     #[test]
@@ -2654,34 +2530,5 @@ mod tests {
         assert_eq!(push_dlq_subject(7), "events.message.dlq.push.7");
         assert_eq!(STREAM_MESSAGE_TO_PUSH, "SYNCWAVE_MESSAGE_TO_PUSH");
         assert_eq!(STREAM_MESSAGE_DLQ, "SYNCWAVE_MESSAGE_DLQ");
-    }
-
-    #[test]
-    fn offline_push_requires_a_created_history_message_with_the_offline_option() {
-        let room_id = id(9_007_199_254_740_993);
-        let shard = shard_for_room(room_id, 16);
-        let subject = push_subject(shard);
-
-        let created = envelope(
-            "message.created",
-            id(9_223_372_036_854_775_004),
-            created_data(room_id),
-        );
-        let created = parse_push_event(&created, &subject, shard, 16).expect("created event");
-        assert!(offline_push_created(&created.data).is_some());
-
-        let mut disabled = created_data(room_id);
-        disabled["metadata"]["options"]["is_offline_push"] = json!(false);
-        let disabled = envelope("message.created", id(9_223_372_036_854_775_004), disabled);
-        let disabled = parse_push_event(&disabled, &subject, shard, 16).expect("disabled event");
-        assert!(offline_push_created(&disabled.data).is_none());
-
-        let completed = envelope(
-            "stream.completed",
-            id(9_223_372_036_854_775_005),
-            stream_completed_data(room_id, true),
-        );
-        let completed = parse_push_event(&completed, &subject, shard, 16).expect("completed event");
-        assert!(offline_push_created(&completed.data).is_none());
     }
 }

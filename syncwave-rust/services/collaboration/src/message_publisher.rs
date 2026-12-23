@@ -29,7 +29,7 @@ pub struct MessagePublisher {
     nats_user: String,
     nats_password: String,
     shards: u32,
-    client: Arc<Mutex<Option<async_nats::Client>>>,
+    context: Mutex<Option<Arc<jetstream::Context>>>,
 }
 
 impl MessagePublisher {
@@ -45,7 +45,7 @@ impl MessagePublisher {
             nats_user,
             nats_password,
             shards,
-            client: Arc::new(Mutex::new(None)),
+            context: Mutex::new(None),
         })
     }
 
@@ -59,10 +59,10 @@ impl MessagePublisher {
             .map_err(|_| MessagePublishError::Unavailable)
     }
 
-    async fn client(&self) -> Result<async_nats::Client, MessagePublishError> {
-        let mut slot = self.client.lock().await;
+    async fn context(&self) -> Result<Arc<jetstream::Context>, MessagePublishError> {
+        let mut slot = self.context.lock().await;
         if slot.is_none() {
-            *slot = Some(self.connect().await?);
+            *slot = Some(Arc::new(jetstream::new(self.connect().await?)));
         }
         Ok(slot
             .as_ref()
@@ -70,19 +70,24 @@ impl MessagePublisher {
             .clone())
     }
 
-    async fn invalidate(&self) {
-        *self.client.lock().await = None;
+    async fn invalidate(&self, expected: &Arc<jetstream::Context>) {
+        let mut slot = self.context.lock().await;
+        if slot
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, expected))
+        {
+            *slot = None;
+        }
     }
 
     pub async fn ensure_ready(&self) -> Result<(), SafeError> {
-        let client = self
-            .client()
+        let js = self
+            .context()
             .await
             .map_err(|_| SafeError("message_nats_unavailable"))?;
-        let js = jetstream::new(client);
         for stream in [STREAM_MESSAGE_TO_REDIS, STREAM_MESSAGE_TO_PUSH] {
             if js.get_stream(stream).await.is_err() {
-                self.invalidate().await;
+                self.invalidate(&js).await;
                 return Err(SafeError("message_stream_unavailable"));
             }
         }
@@ -100,8 +105,7 @@ impl MessagePublisher {
         let payload = serde_json::to_vec(envelope).map_err(|_| MessagePublishError::Unavailable)?;
         let mut headers = HeaderMap::new();
         headers.insert("Nats-Msg-Id", nats_msg_id.to_string());
-        let client = self.client().await?;
-        let js = jetstream::new(client);
+        let js = self.context().await?;
         let result = tokio::time::timeout(NATS_TIMEOUT, async {
             let ack_future = js
                 .publish_with_headers(subject, headers, payload.into())
@@ -116,7 +120,7 @@ impl MessagePublisher {
         if matches!(result, Ok(Ok(()))) {
             Ok(())
         } else {
-            self.invalidate().await;
+            self.invalidate(&js).await;
             Err(MessagePublishError::Unavailable)
         }
     }

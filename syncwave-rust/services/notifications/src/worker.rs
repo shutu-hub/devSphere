@@ -1,14 +1,9 @@
-//! Offline-intent worker.
-//!
-//! The worker claims Redis shard ownership, consumes the durable intent
-//! stream, persists intents/tasks before ACKing, and rechecks Identity,
-//! Collaboration and Realtime current facts before leaving provider tasks
-//! pending. Provider clients are configured in 9.7; task dispatch, leasing,
-//! attempts and retries belong to 9.8.
+//! Durable notification fan-out, permission prechecks, and provider dispatch.
 
 use crate::{
     config::NotificationsWorkerConfig,
-    intent::{dead_letter_snapshot, parse_intent, DeadLetterIntent, OfflinePush},
+    fanout::{FanoutReceipt, FanoutStore},
+    intent::{parse_fanout, OfflinePush},
     owner_redis::OwnerRedis,
     precheck::{
         self, EligibilityOutcome, IdentitySetting, PrecheckClients, PrecheckError, TargetQuery,
@@ -18,11 +13,9 @@ use crate::{
     schema,
     store::{
         AttemptFinalization, AttemptFinalizeOutcome, AttemptTransition, DeadLetterInsert, DueTask,
-        EnsureOutcome, IntentStore, IntentStoreError, LeaseRecovery, PendingTask, ReceivedIntent,
+        IntentStore, IntentStoreError, LeaseRecovery, PendingTask, ReceivedIntent,
     },
-    topology::{
-        consumer_name, dlq_subject, intent_subject, owner_key, STREAM_NOTIFICATION_INTENTS,
-    },
+    topology::{consumer_name, dlq_subject, fanout_subject, owner_key, STREAM_NOTIFICATION_FANOUT},
 };
 use async_nats::{
     jetstream::{
@@ -54,7 +47,6 @@ const DLQ_PUBLISH_TIMEOUT: Duration = Duration::from_secs(5);
 const WORKER_PG_MAX_CONNECTIONS: u32 = 8;
 const PRECHECK_TIMEOUT_CODE: &str = "provider_precheck_timeout";
 const PERMISSION_CODE: &str = "permission_recheck_failed";
-const INVALID_INTENT_CODE: &str = "notification_intent_invalid";
 const TOKEN_INVALID_CODE: &str = "push_token_invalid";
 const FOREGROUND_SKIP_CODE: &str = "foreground_online";
 const TASK_DISPATCH_BATCH: i64 = 20;
@@ -67,6 +59,7 @@ struct WorkerContext {
     js: jetstream::Context,
     redis: OwnerRedis,
     store: IntentStore,
+    fanouts: FanoutStore,
     ids: IdGenerator,
     prechecks: PrecheckClients,
     providers: ProviderClients,
@@ -105,7 +98,8 @@ pub async fn run() -> Result<(), SafeError> {
     let ctx = Arc::new(WorkerContext {
         js: runtime.js.clone(),
         redis: runtime.redis.clone(),
-        store: IntentStore::new(pool, enabled_providers),
+        store: IntentStore::new(pool.clone()),
+        fanouts: FanoutStore::new(pool, enabled_providers),
         ids,
         prechecks,
         providers,
@@ -114,7 +108,7 @@ pub async fn run() -> Result<(), SafeError> {
 
     let stream = ctx
         .js
-        .get_stream(STREAM_NOTIFICATION_INTENTS)
+        .get_stream(STREAM_NOTIFICATION_FANOUT)
         .await
         .map_err(|_| SafeError("notifications_intent_stream_unavailable"))?;
     let mut consumers = Vec::with_capacity(ctx.config.runtime.shards as usize);
@@ -189,6 +183,7 @@ pub async fn run() -> Result<(), SafeError> {
     let mut tasks = JoinSet::new();
     for (shard, consumer, token) in assignments {
         tasks.spawn(run_shard(ctx.clone(), shard, consumer, token.clone()));
+        tasks.spawn(run_fanout_shard(ctx.clone(), shard, token.clone()));
         tasks.spawn(run_task_shard(
             ctx.clone(),
             shard,
@@ -318,7 +313,7 @@ async fn run_shard(
                         nak_message(&message, shard, stream_sequence).await;
                         break;
                     }
-                    process_message(&ctx, shard, message, &stop).await;
+                    process_fanout_message(&ctx, shard, message).await;
                 }
                 Err(_) => {
                     tracing::warn!(code = "notifications_intent_message_receive_failed", shard);
@@ -1138,138 +1133,105 @@ async fn publish_task_dlq(
     }
 }
 
-async fn process_message(
-    ctx: &WorkerContext,
-    shard: u32,
-    message: jetstream::Message,
-    stop: &CancellationToken,
-) {
-    let (delivered, stream_sequence) = message_info(&message);
-    let raw = message.payload.clone();
-    let subject = message.subject.to_string();
-    let parsed = parse_intent(&raw, shard, ctx.config.runtime.shards);
-    let intent = match parsed {
-        Ok(intent) => intent,
-        Err(_) => {
-            let Some(source_id) = fallback_source_id(ctx, stream_sequence) else {
-                tracing::error!(
-                    code = "notifications_intent_dlq_source_unavailable",
-                    shard,
-                    delivered,
-                    stream_sequence
-                );
-                nak_message(&message, shard, stream_sequence).await;
-                return;
-            };
-            let snapshot = dead_letter_snapshot(
-                source_id,
-                INVALID_INTENT_CODE,
-                stream_sequence,
-                &subject,
-                None,
-            );
-            if publish_intent_dlq(ctx, shard, source_id, INVALID_INTENT_CODE, &snapshot).await {
-                tracing::warn!(
-                    code = "notifications_intent_malformed",
-                    shard,
-                    delivered,
-                    stream_sequence
-                );
-                ack_message(&message, shard, stream_sequence).await;
-            } else {
-                nak_message(&message, shard, stream_sequence).await;
+async fn process_fanout_message(ctx: &WorkerContext, shard: u32, message: jetstream::Message) {
+    let (delivered, sequence) = message_info(&message);
+    let expected_subject = fanout_subject(shard);
+    let source = (message.subject.as_str() == expected_subject)
+        .then(|| parse_fanout(&message.payload, shard, ctx.config.runtime.shards))
+        .flatten();
+    let outcome = if let Some(source) = source {
+        match ctx.fanouts.accept(&source, shard).await {
+            Ok(FanoutReceipt::Inserted) => Ok(true),
+            Ok(FanoutReceipt::Duplicate) => {
+                tracing::debug!(code = "notifications_fanout_duplicate", shard, sequence);
+                Ok(false)
             }
-            return;
+            Ok(FanoutReceipt::Conflict) => {
+                let snapshot = serde_json::json!({
+                    "message_id": source.message_id,
+                    "event_id": source.event_id,
+                    "stream_sequence": sequence,
+                    "shard": shard,
+                });
+                ctx.store
+                    .ensure_dead_letter(
+                        &ctx.ids,
+                        "fanout",
+                        source.event_id,
+                        "fanout_source_conflict",
+                        &snapshot,
+                    )
+                    .await
+            }
+            Err(error) => Err(error),
         }
+    } else if let Some(source_id) = fallback_source_id(ctx, sequence) {
+        let snapshot = serde_json::json!({
+            "stream_sequence": sequence,
+            "shard": shard,
+        });
+        ctx.store
+            .ensure_dead_letter(
+                &ctx.ids,
+                "fanout",
+                source_id,
+                "fanout_source_invalid",
+                &snapshot,
+            )
+            .await
+    } else {
+        Err(IntentStoreError)
     };
-
-    match ctx.store.ensure_intent(&ctx.ids, &intent, shard).await {
+    match outcome {
+        Ok(_) => ack_message(&message, shard, sequence).await,
         Err(_) => {
             tracing::warn!(
-                code = "notifications_intent_persist_failed",
+                code = "notifications_fanout_intake_failed",
                 shard,
                 delivered,
-                stream_sequence
+                sequence
             );
-            nak_message(&message, shard, stream_sequence).await;
+            nak_message(&message, shard, sequence).await;
         }
-        Ok(EnsureOutcome::IntentIdConflict) => {
-            let snapshot = dead_letter_snapshot(
-                intent.intent_id,
-                INVALID_INTENT_CODE,
-                stream_sequence,
-                &subject,
-                Some(DeadLetterIntent::from(&intent)),
-            );
-            if publish_intent_dlq(ctx, shard, intent.intent_id, INVALID_INTENT_CODE, &snapshot)
-                .await
-            {
-                tracing::warn!(
-                    code = "notifications_intent_id_conflict",
-                    shard,
-                    delivered,
-                    stream_sequence,
-                    intent_id = %intent.intent_id
-                );
-                ack_message(&message, shard, stream_sequence).await;
-            } else {
-                nak_message(&message, shard, stream_sequence).await;
-            }
+    }
+}
+
+async fn run_fanout_shard(ctx: Arc<WorkerContext>, shard: u32, stop: CancellationToken) {
+    let mut sweep = tokio::time::interval(ctx.config.sweep_interval);
+    sweep.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => break,
+            _ = sweep.tick() => {}
         }
-        Ok(EnsureOutcome::Ready {
-            intent_id,
-            state,
-            created,
-            tasks_created,
-        }) => {
-            if created {
-                if state == "no_target" {
-                    tracing::info!(
-                        code = "notifications_intent_no_target",
-                        shard,
-                        intent_id = %intent_id
-                    );
-                } else {
-                    tracing::info!(
-                        code = "notifications_intent_received",
-                        shard,
-                        intent_id = %intent_id,
-                        tasks = tasks_created
-                    );
-                }
-            } else {
-                tracing::info!(
-                    code = "notifications_intent_duplicate",
-                    shard,
-                    intent_id = %intent_id,
-                    state = %state
-                );
-            }
-            // The intent and any new tasks are committed before ACK. Pending
-            // work is then retried by the durable sweep (or immediately here)
-            // without consuming provider attempts.
-            ack_message(&message, shard, stream_sequence).await;
-            if state == "received" && !stop.is_cancelled() {
-                match ctx.store.load_received_intent(intent_id).await {
-                    Ok(Some(received)) => {
-                        if process_intent(ctx, shard, &received, stop).await.is_err() {
-                            tracing::warn!(
-                                code = "notifications_intent_state_unavailable",
-                                shard,
-                                intent_id = %received.intent_id
-                            );
+        match ctx.fanouts.due(shard).await {
+            Ok(sources) => {
+                for source in sources {
+                    if stop.is_cancelled() {
+                        break;
+                    }
+                    let result = if precheck_expired(source.started_at, ctx.config.precheck_window)
+                    {
+                        ctx.fanouts.expire(&ctx.ids, &source, shard).await
+                    } else {
+                        match ctx.prechecks.fanout_candidates(&source).await {
+                            Ok(users) if !stop.is_cancelled() => {
+                                ctx.fanouts
+                                    .apply_page(&ctx.ids, &source, shard, &users)
+                                    .await
+                            }
+                            Ok(_) => break,
+                            Err(_) => ctx.fanouts.defer(&source).await,
                         }
-                    }
-                    Ok(None) => {}
-                    Err(_) => {
-                        tracing::warn!(
-                            code = "notifications_intent_state_unavailable",
-                            shard,
-                            intent_id = %intent_id
-                        );
+                    };
+                    if result.is_err() {
+                        tracing::warn!(code = "notifications_fanout_state_unavailable", shard);
+                        break;
                     }
                 }
             }
+            Err(_) => tracing::warn!(code = "notifications_fanout_queue_unavailable", shard),
         }
     }
 }
@@ -1596,18 +1558,17 @@ async fn timeout_intent(
     if stop.is_cancelled() {
         return Ok(());
     }
-    let snapshot = dead_letter_snapshot(
-        intent.intent_id,
-        PRECHECK_TIMEOUT_CODE,
-        0,
-        &intent_subject(shard),
-        Some(DeadLetterIntent {
-            intent_id: intent.intent_id,
-            message_id: intent.message_id,
-            room_id: intent.room_id,
-            target_user_id: intent.target_user_id,
-        }),
-    );
+    let snapshot = serde_json::json!({
+        "dlq_version": 1,
+        "failed_at": Utc::now(),
+        "source_type": "intent",
+        "source_id": intent.intent_id,
+        "reason": PRECHECK_TIMEOUT_CODE,
+        "intent_id": intent.intent_id,
+        "message_id": intent.message_id,
+        "room_id": intent.room_id,
+        "target_user_id": intent.target_user_id,
+    });
     if !publish_intent_dlq(
         ctx,
         shard,
@@ -1649,7 +1610,7 @@ async fn publish_intent_dlq(
 ) -> bool {
     if ctx
         .store
-        .ensure_dead_letter(&ctx.ids, source_id, reason, snapshot)
+        .ensure_dead_letter(&ctx.ids, "intent", source_id, reason, snapshot)
         .await
         .is_err()
     {

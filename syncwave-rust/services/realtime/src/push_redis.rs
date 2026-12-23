@@ -5,7 +5,8 @@
 //! writes Collaboration message state.
 
 use crate::lease::{
-    decode_user_indexes, LeaseFuture, LeaseRead, REDIS_LEASE_BATCH, USER_INDEX_MUTATION,
+    decode_user_indexes, LeaseFuture, LeasePrefetch, LeaseRead, REDIS_LEASE_BATCH,
+    USER_INDEX_MUTATION,
 };
 use redis::aio::MultiplexedConnection;
 use std::sync::{
@@ -27,6 +28,8 @@ struct LeaseQueryMetrics {
     indexes_us: AtomicU64,
     values: AtomicU64,
     values_us: AtomicU64,
+    paired: AtomicU64,
+    paired_us: AtomicU64,
 }
 
 fn record_query(start: Instant, count: &AtomicU64, micros: &AtomicU64) {
@@ -60,6 +63,8 @@ impl PushRedis {
             index_read_us = queries.indexes_us.load(Ordering::Relaxed),
             lease_reads = queries.values.load(Ordering::Relaxed),
             lease_read_us = queries.values_us.load(Ordering::Relaxed),
+            paired_reads = queries.paired.load(Ordering::Relaxed),
+            paired_read_us = queries.paired_us.load(Ordering::Relaxed),
         );
     }
 
@@ -95,12 +100,15 @@ impl PushRedis {
         }
     }
 
-    async fn read_values(&self, keys: &[String]) -> Result<Vec<Option<String>>, SafeError> {
+    async fn read_values<T: redis::FromRedisValue>(
+        &self,
+        keys: &[String],
+    ) -> Result<Vec<Option<T>>, SafeError> {
         let mut values = Vec::with_capacity(keys.len());
         for batch in keys.chunks(REDIS_LEASE_BATCH) {
             let mut command = redis::cmd("MGET");
             command.arg(batch);
-            let response: Vec<Option<String>> = self.query(command).await?;
+            let response: Vec<Option<T>> = self.query(command).await?;
             if response.len() != batch.len() {
                 return Err(SafeError("realtime_lease_incomplete_batch"));
             }
@@ -175,6 +183,52 @@ impl PushRedis {
 }
 
 impl LeaseRead for PushRedis {
+    fn prefetch_leases<'a>(
+        &'a self,
+        user_keys: &'a [String],
+        lease_keys: &'a [String],
+    ) -> LeaseFuture<'a, Result<Option<LeasePrefetch>, SafeError>> {
+        Box::pin(async move {
+            if user_keys.is_empty()
+                || user_keys.len() > REDIS_LEASE_BATCH
+                || lease_keys.is_empty()
+                || lease_keys.len() > REDIS_LEASE_BATCH
+            {
+                return Ok(None);
+            }
+            let started = Instant::now();
+            let mut connection = self.connection().await?;
+            let (indexes, lease_values): (Vec<Option<String>>, Vec<Option<Vec<u8>>>) =
+                match redis::pipe()
+                    .cmd("MGET")
+                    .arg(user_keys)
+                    .cmd("MGET")
+                    .arg(lease_keys)
+                    .query_async(&mut connection)
+                    .await
+                {
+                    Ok(value) => value,
+                    Err(_) => {
+                        self.reset().await;
+                        return Err(SafeError("message_push_redis_unavailable"));
+                    }
+                };
+            if indexes.len() != user_keys.len() || lease_values.len() != lease_keys.len() {
+                return Err(SafeError("realtime_lease_incomplete_batch"));
+            }
+            let user_members = decode_user_indexes(indexes)?;
+            record_query(
+                started,
+                &self.lease_queries.paired,
+                &self.lease_queries.paired_us,
+            );
+            Ok(Some(LeasePrefetch {
+                user_members,
+                lease_values,
+            }))
+        })
+    }
+
     fn remove_user_member<'a>(
         &'a self,
         key: &'a str,
@@ -212,7 +266,7 @@ impl LeaseRead for PushRedis {
     fn lease_values<'a>(
         &'a self,
         keys: &'a [String],
-    ) -> LeaseFuture<'a, Result<Vec<Option<String>>, SafeError>> {
+    ) -> LeaseFuture<'a, Result<Vec<Option<Vec<u8>>>, SafeError>> {
         Box::pin(async move {
             let started = Instant::now();
             let values = self.read_values(keys).await?;

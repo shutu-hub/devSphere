@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use reqwest::{redirect::Policy, StatusCode};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
-use syncwave_platform::{id::SnowflakeId, SafeError};
+use syncwave_platform::{id::SnowflakeId, rtc_delivery::{CallScope, DeliveryProjection, DeliveryRequest}, SafeError};
 
 use crate::message_metadata::MessageSendMetadata;
 
@@ -420,6 +420,20 @@ impl CollaborationClient {
         } else {
             Err(error_from_response(status, &bytes))
         }
+    }
+
+    pub(crate) async fn rtc_audience(&self, call: SnowflakeId, scope: CallScope) -> Result<Vec<SnowflakeId>, CollabCallError> {
+        let (_, bytes) = self.request(reqwest::Method::POST, format!("/internal/v1/rtc/calls/{call}/audience"),
+            Some(serde_json::to_value(scope).map_err(|_| CollabCallError::unavailable())?)).await?;
+        let users: Vec<_> = serde_json::from_slice(&bytes).map_err(|_| CollabCallError::unavailable())?;
+        if users.len() > syncwave_platform::rtc_delivery::MAX_AUDIENCE { return Err(CollabCallError::unavailable()); }
+        Ok(users)
+    }
+
+    pub(crate) async fn rtc_delivery(&self, call: SnowflakeId, request: &DeliveryRequest) -> Result<Vec<DeliveryProjection>, CollabCallError> {
+        let (_, bytes) = self.request(reqwest::Method::POST, format!("/internal/v1/rtc/calls/{call}/delivery"),
+            Some(serde_json::to_value(request).map_err(|_| CollabCallError::unavailable())?)).await?;
+        serde_json::from_slice(&bytes).map_err(|_| CollabCallError::unavailable())
     }
 
     pub async fn send_message(

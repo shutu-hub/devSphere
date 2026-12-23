@@ -1,6 +1,6 @@
 use crate::topology::{
-    consumer_name, intent_subject, DLQ_SUBJECT_PREFIX, STREAM_NOTIFICATION_DLQ,
-    STREAM_NOTIFICATION_INTENTS,
+    consumer_name, fanout_subject, DLQ_SUBJECT_PREFIX, FANOUT_SUBJECT_PREFIX,
+    STREAM_NOTIFICATION_DLQ, STREAM_NOTIFICATION_FANOUT,
 };
 use async_nats::jetstream::{
     self,
@@ -11,7 +11,7 @@ use std::time::Duration;
 use syncwave_platform::SafeError;
 
 const CONSUMER_ACK_WAIT: Duration = Duration::from_secs(30);
-const CONSUMER_MAX_DELIVER: i64 = 10;
+const CONSUMER_MAX_DELIVER: i64 = -1;
 const CONSUMER_MAX_ACK_PENDING: i64 = 1;
 
 /// Validates the durable offline-intent infrastructure before a worker owns a
@@ -22,7 +22,7 @@ pub(crate) async fn validate_notification_setup(
     shards: u32,
 ) -> Result<(), SafeError> {
     let intents = js
-        .get_stream(STREAM_NOTIFICATION_INTENTS)
+        .get_stream(STREAM_NOTIFICATION_FANOUT)
         .await
         .map_err(|_| SafeError("notifications_intent_stream_unavailable"))?;
     let dlq = js
@@ -31,7 +31,7 @@ pub(crate) async fn validate_notification_setup(
         .map_err(|_| SafeError("notifications_dlq_stream_unavailable"))?;
 
     let intent_config = &intents.cached_info().config;
-    if intent_config.subjects != ["events.notification.intent.>"]
+    if intent_config.subjects != [format!("{FANOUT_SUBJECT_PREFIX}.>")]
         || intent_config.retention != RetentionPolicy::WorkQueue
         || intent_config.discard != DiscardPolicy::New
         || intent_config.storage != StorageType::File
@@ -60,7 +60,7 @@ pub(crate) async fn validate_notification_setup(
             || config.max_deliver != CONSUMER_MAX_DELIVER
             || config.max_ack_pending != CONSUMER_MAX_ACK_PENDING
             || config.deliver_policy != DeliverPolicy::All
-            || config.filter_subject != intent_subject(shard)
+            || config.filter_subject != fanout_subject(shard)
             || !config.filter_subjects.is_empty()
         {
             return Err(SafeError("notifications_intent_consumer_config_invalid"));

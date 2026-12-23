@@ -11,6 +11,7 @@ const DEFAULT_CONVERSATION_LIMIT: i64 = 50;
 const MAX_CONVERSATION_LIMIT: i64 = 200;
 const MAX_EX_BYTES: usize = 4096;
 const MAX_DESTRUCT_TIME: i32 = 2_592_000;
+const MAX_OFFLINE_PUSH_CANDIDATES: usize = 1000;
 
 const CONVERSATION_SELECT: &str = r#"
 SELECT
@@ -38,6 +39,10 @@ SELECT
           AND unread.room_seq > GREATEST(rm.join_seq, rm.min_seq, rm.last_read_seq)
           AND unread.room_seq <= r.last_seq
           AND unread.recalled_at IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM message_user_deletions d
+              WHERE d.user_id = $1 AND d.message_id = unread.id
+          )
           AND COALESCE((unread.options->>'is_unread_count')::boolean, true)
     ), 0) AS unread_count,
     CASE
@@ -50,6 +55,10 @@ SELECT
               AND unread.room_seq > GREATEST(rm.join_seq, rm.min_seq, rm.last_read_seq)
               AND unread.room_seq <= r.last_seq
               AND unread.recalled_at IS NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM message_user_deletions d
+                  WHERE d.user_id = $1 AND d.message_id = unread.id
+              )
               AND COALESCE((unread.options->>'is_unread_count')::boolean, true)
         ), 0)::integer
         ELSE 0
@@ -76,6 +85,10 @@ LEFT JOIN LATERAL (
     WHERE lm.room_id = r.id
       AND lm.room_seq > GREATEST(rm.join_seq, rm.min_seq)
       AND lm.room_seq <= r.last_seq
+      AND NOT EXISTS (
+          SELECT 1 FROM message_user_deletions d
+          WHERE d.user_id = $1 AND d.message_id = lm.id
+      )
     ORDER BY lm.room_seq DESC
     LIMIT 1
 ) lm ON true
@@ -139,6 +152,18 @@ pub struct ConversationAllResponse {
 pub struct ConversationIdsResponse {
     pub room_ids: Vec<SnowflakeId>,
     pub snapshot_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OfflinePushCandidatesRequest {
+    pub room_id: SnowflakeId,
+    pub user_ids: Vec<SnowflakeId>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OfflinePushCandidatesResponse {
+    pub user_ids: Vec<SnowflakeId>,
 }
 
 #[derive(Debug, Serialize)]
@@ -436,6 +461,23 @@ fn validate_kind(kind: Option<&str>) -> Result<(), ServiceError> {
     Ok(())
 }
 
+pub fn validate_offline_push_candidates_request(
+    request: &OfflinePushCandidatesRequest,
+) -> Result<(), ServiceError> {
+    if request.user_ids.is_empty() || request.user_ids.len() > MAX_OFFLINE_PUSH_CANDIDATES {
+        return Err(ServiceError::InvalidRequest);
+    }
+    let mut seen = HashSet::with_capacity(request.user_ids.len());
+    if request
+        .user_ids
+        .iter()
+        .any(|user_id| !seen.insert(*user_id))
+    {
+        return Err(ServiceError::InvalidRequest);
+    }
+    Ok(())
+}
+
 fn parse_limit(limit: Option<i64>) -> Result<i64, ServiceError> {
     let limit = limit.unwrap_or(DEFAULT_CONVERSATION_LIMIT);
     if !(1..=MAX_CONVERSATION_LIMIT).contains(&limit) {
@@ -589,6 +631,52 @@ async fn rows_to_views(
         views.push(row.into_view());
     }
     Ok(views)
+}
+
+async fn rows_to_views_from_store(
+    rows: Vec<ConversationRow>,
+    message_store: &MessageStore,
+) -> Result<Vec<ConversationView>, ServiceError> {
+    let mut views = Vec::with_capacity(rows.len());
+    for mut row in rows {
+        let current = message_store
+            .current_sequence(row.room_id)
+            .await
+            .map_err(|_| ServiceError::MessageStateUnavailable)?;
+        row.max_seq = row.max_seq.max(current);
+        views.push(row.into_view());
+    }
+    Ok(views)
+}
+
+pub(crate) async fn sync_conversations_page(
+    tx: &mut Transaction<'_, Postgres>,
+    message_store: &MessageStore,
+    user_id: SnowflakeId,
+    after_room: Option<SnowflakeId>,
+    limit: i64,
+) -> Result<(Vec<ConversationView>, bool, Option<SnowflakeId>), ServiceError> {
+    if !(1..=MAX_CONVERSATION_LIMIT).contains(&limit) {
+        return Err(ServiceError::InvalidRequest);
+    }
+    let mut rows = sqlx::query_as::<_, ConversationRow>(&format!(
+        "WITH conversations AS ({CONVERSATION_SELECT}) \
+         SELECT * FROM conversations \
+         WHERE ($2::bigint IS NULL OR room_id > $2::bigint) \
+         ORDER BY room_id ASC LIMIT $3"
+    ))
+    .bind(user_id)
+    .bind(after_room)
+    .bind(limit + 1)
+    .fetch_all(&mut **tx)
+    .await?;
+    let has_more = rows.len() > limit as usize;
+    if has_more {
+        rows.truncate(limit as usize);
+    }
+    let next_after = rows.last().map(|row| row.room_id).or(after_room);
+    let views = rows_to_views_from_store(rows, message_store).await?;
+    Ok((views, has_more, next_after))
 }
 
 async fn fetch_current(
@@ -817,6 +905,39 @@ pub async fn owner_conversation_ids(
         room_ids: rows.into_iter().map(|row| row.room_id).collect(),
         snapshot_at: Utc::now(),
     })
+}
+
+/// Reads the authoritative active membership + per-conversation receive
+/// option subset. The caller still has to apply Identity's global receive
+/// settings and final message/ACL/visibility checks before delivering.
+pub async fn offline_push_candidates(
+    pool: &PgPool,
+    request: &OfflinePushCandidatesRequest,
+) -> Result<Vec<SnowflakeId>, sqlx::Error> {
+    let candidate_ids: Vec<i64> = request
+        .user_ids
+        .iter()
+        .copied()
+        .map(SnowflakeId::get)
+        .collect();
+    let eligible: Vec<SnowflakeId> = sqlx::query_scalar(
+        "SELECT member.user_id FROM room_members AS member \
+         JOIN rooms AS room ON room.id = member.room_id \
+         WHERE room.id = $1 AND room.status = 'active' \
+           AND member.left_at IS NULL AND member.recv_msg_opt = 0 \
+           AND member.user_id = ANY($2)",
+    )
+    .bind(request.room_id)
+    .bind(candidate_ids)
+    .fetch_all(pool)
+    .await?;
+    let eligible: HashSet<SnowflakeId> = eligible.into_iter().collect();
+    Ok(request
+        .user_ids
+        .iter()
+        .copied()
+        .filter(|user_id| eligible.contains(user_id))
+        .collect())
 }
 
 pub async fn conversation_changes(
@@ -1113,9 +1234,13 @@ pub async fn conversation_read_state(
                     SELECT count(*) FROM messages unread \
                     WHERE unread.room_id = r.id \
                       AND unread.room_seq > GREATEST(rm.join_seq, rm.min_seq, rm.last_read_seq) \
-                      AND unread.room_seq <= r.last_seq \
-                      AND unread.recalled_at IS NULL \
-                      AND COALESCE((unread.options->>'is_unread_count')::boolean, true) \
+                    AND unread.room_seq <= r.last_seq \
+                    AND unread.recalled_at IS NULL \
+                    AND NOT EXISTS ( \
+                        SELECT 1 FROM message_user_deletions d \
+                        WHERE d.user_id = $2 AND d.message_id = unread.id \
+                    ) \
+                    AND COALESCE((unread.options->>'is_unread_count')::boolean, true) \
                 ), 0) AS unread_count, \
                 rm.preferences_version, rm.membership_epoch \
          FROM rooms r \
@@ -1212,10 +1337,15 @@ pub async fn advance_conversation_read(
         ConversationReadTarget::Messages(message_ids) => {
             let messages = sqlx::query_as::<_, ReadMessageRow>(
                 "SELECT room_seq, recalled_at FROM messages \
-                 WHERE room_id = $1 AND id = ANY($2::bigint[])",
+                 WHERE room_id = $1 AND id = ANY($2::bigint[]) \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM message_user_deletions d \
+                       WHERE d.user_id = $3 AND d.message_id = messages.id \
+                   )",
             )
             .bind(room_id)
             .bind(&message_ids)
+            .bind(user_id)
             .fetch_all(&mut *tx)
             .await?;
             if messages.len() != message_ids.len() {
@@ -1269,12 +1399,17 @@ pub async fn advance_conversation_read(
            AND unread.room_seq > GREATEST($2::bigint, $3::bigint) \
            AND unread.room_seq <= $4::bigint \
            AND unread.recalled_at IS NULL \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM message_user_deletions d \
+               WHERE d.user_id = $5 AND d.message_id = unread.id \
+           ) \
            AND COALESCE((unread.options->>'is_unread_count')::boolean, true)",
     )
     .bind(room_id)
     .bind(effective_min)
     .bind(last_read_seq)
     .bind(row.persisted_max_seq)
+    .bind(user_id)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;

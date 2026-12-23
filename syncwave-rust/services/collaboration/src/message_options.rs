@@ -1,9 +1,7 @@
-//! Frozen message option classification.
+//! Effective message and notification options used to route outbound events.
 //!
-//! See `docs/engineering/im-message-options-disposition-contract.md` for
-//! the full client and notification matrix.
-//!
-//! Normal user messages enable every option by default.
+//! An empty options map on a normal user message enables history, persistence,
+//! and delivery. Clients opt into special handling through explicit flags.
 
 use serde::{Deserialize, Serialize};
 
@@ -41,7 +39,7 @@ pub struct MessageOptions {
 }
 
 impl MessageOptions {
-    /// Default options for a normal user message.
+    /// Effective values for a normal user message with an empty options map.
     pub const fn user_message_defaults() -> Self {
         Self {
             is_not_notification: true,
@@ -58,8 +56,7 @@ impl MessageOptions {
         }
     }
 
-    /// Default options for notifications:
-    /// all options are false except sender sync.
+    /// Notification defaults enable sender sync. All other options start disabled.
     pub const fn notification_defaults() -> Self {
         Self {
             is_not_notification: false,
@@ -84,7 +81,11 @@ impl MessageOptions {
     ///
     /// A stream message must keep its persistent identity; combining it with
     /// `is_online_only=true` is rejected instead of silently creating an
-    /// ephemeral/non-history stream.
+    /// ephemeral/non-history stream. Typing and `custom_online_only` are always
+    /// ephemeral. `custom_not_trigger_conversation` and reaction updates keep
+    /// their persistent history identity even if `is_online_only` is present,
+    /// while forcing their contract-defined notification/conversation fields
+    /// off.
     pub fn for_user_message(
         kind: UserMessageKind,
         flags: ClientMessageFlags,
@@ -94,8 +95,23 @@ impl MessageOptions {
             return Err(MessageOptionRejection::StreamRequiresPersistence);
         }
         let mut options = Self::user_message_defaults();
-        if kind == UserMessageKind::Typing || flags.is_online_only {
+        let forced_ephemeral = matches!(
+            kind,
+            UserMessageKind::Typing | UserMessageKind::CustomOnlineOnly
+        );
+        if forced_ephemeral || (flags.is_online_only && kind == UserMessageKind::Normal) {
             options.make_ephemeral();
+        }
+        if matches!(
+            kind,
+            UserMessageKind::CustomNotTriggerConversation
+                | UserMessageKind::ReactionModifier
+                | UserMessageKind::ReactionDeleter
+        ) {
+            options.is_unread_count = false;
+            options.is_offline_push = false;
+            options.is_conversation_update = false;
+            options.is_sender_conversation_update = false;
         }
         if flags.not_offline_push {
             options.is_offline_push = false;
@@ -123,7 +139,7 @@ impl MessageOptions {
         options
     }
 
-    /// Classifies the message by notification and history flags.
+    /// Routes messages and notifications to history or online-only delivery.
     pub const fn bucket(&self) -> MessageBucket {
         match (self.is_not_notification, self.is_history) {
             (true, true) => MessageBucket::HistoryMessage,
@@ -150,9 +166,7 @@ impl MessageOptions {
         }
     }
 
-    /// Until a future matrix explicitly separates the two flags, every allowed
-    /// supported combination keeps `history` and `persistent` equal. Consumers
-    /// must reject a value that silently breaks that invariant.
+    /// Consumers must reject options that disagree on history and persistence.
     pub const fn history_and_persistence_agree(&self) -> bool {
         self.is_history == self.is_persistent
     }
@@ -187,6 +201,10 @@ pub enum UserMessageKind {
     Normal,
     Typing,
     Stream,
+    CustomNotTriggerConversation,
+    CustomOnlineOnly,
+    ReactionModifier,
+    ReactionDeleter,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -204,7 +222,7 @@ pub struct NotificationPolicy {
     pub offline_push: bool,
 }
 
-/// The queue category selected by the computed options.
+/// The queue category selected by the effective message options.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageBucket {
@@ -324,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn user_defaults_enable_all_message_options() {
+    fn user_defaults_apply_when_the_options_map_is_empty() {
         let options = MessageOptions::user_message_defaults();
         assert!(options.is_history);
         assert!(options.is_persistent);
@@ -399,8 +417,8 @@ mod tests {
                 );
             }
         }
-        assert_eq!(ids.len(), 24);
-        assert_eq!(combinations.len(), 24);
+        assert_eq!(ids.len(), 56);
+        assert_eq!(combinations.len(), 56);
         assert_eq!(
             fixture
                 .client_cases
@@ -531,5 +549,50 @@ mod tests {
         .expect_err("stream requires persistent history");
         assert_eq!(rejection.code(), "invalid_option");
         assert_eq!(rejection.reason(), "stream_requires_persistence");
+    }
+
+    #[test]
+    fn new_content_classes_apply_the_frozen_contract_overrides() {
+        let flags = ClientMessageFlags {
+            is_online_only: true,
+            not_offline_push: true,
+        };
+        for kind in [
+            UserMessageKind::CustomNotTriggerConversation,
+            UserMessageKind::ReactionModifier,
+            UserMessageKind::ReactionDeleter,
+        ] {
+            let options = MessageOptions::for_user_message(kind, flags, false)
+                .expect("special persistent content");
+            assert!(options.is_history);
+            assert!(options.is_persistent);
+            assert!(options.is_sender_sync);
+            assert!(!options.is_unread_count);
+            assert!(!options.is_offline_push);
+            assert!(!options.is_conversation_update);
+            assert!(!options.is_sender_conversation_update);
+            assert_eq!(options.bucket(), MessageBucket::HistoryMessage);
+        }
+        for kind in [UserMessageKind::Typing, UserMessageKind::CustomOnlineOnly] {
+            let options =
+                MessageOptions::for_user_message(kind, ClientMessageFlags::default(), false)
+                    .expect("always-ephemeral content");
+            assert!(!options.is_history);
+            assert!(!options.is_persistent);
+            assert!(!options.is_offline_push);
+            assert!(!options.is_unread_count);
+            assert!(!options.is_conversation_update);
+            assert!(!options.is_sender_sync);
+            assert!(!options.is_sender_conversation_update);
+            assert_eq!(options.bucket(), MessageBucket::OnlineOnlyMessage);
+        }
+        let special_private = MessageOptions::for_user_message(
+            UserMessageKind::ReactionModifier,
+            ClientMessageFlags::default(),
+            true,
+        )
+        .expect("private reaction");
+        assert!(!special_private.is_not_private);
+        assert!(special_private.is_history);
     }
 }

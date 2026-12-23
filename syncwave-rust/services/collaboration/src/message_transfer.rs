@@ -13,10 +13,7 @@
 use crate::{
     content::validate_message_content,
     message_config::MessageStoreConfig,
-    message_metadata::{
-        request_hash_v1, request_hash_v2_from_server, valid_request_fingerprint_version,
-        MessageSendMetadata,
-    },
+    message_metadata::{request_hash_v2_from_server, valid_request_fingerprint_version},
     message_options::MessageDisposition,
     message_pipeline::{
         shard_for_room, subject_for, supported_message_schema_version, MessageAcceptedData,
@@ -32,7 +29,12 @@ use crate::{
     },
     service::valid_client_msg_id,
 };
-use async_nats::jetstream::{self, consumer::PullConsumer, AckKind};
+use async_nats::jetstream::{
+    self,
+    consumer::{AckPolicy, PullConsumer},
+    AckKind,
+};
+use chrono::Utc;
 use futures_util::StreamExt;
 use sqlx::PgPool;
 use std::{
@@ -47,6 +49,63 @@ const STAGE: MessageStage = MessageStage::Seq;
 const FETCH_WAIT: Duration = Duration::from_secs(1);
 const PULL_BATCH: usize = 16;
 const RETRY_WAIT: Duration = Duration::from_secs(1);
+const TIMING_BATCH: usize = 128;
+
+#[derive(Default)]
+struct SeqState {
+    samples: Vec<SeqSample>,
+    last_position: Option<(SnowflakeId, i64)>,
+}
+
+struct SeqSample {
+    queue: Duration,
+    redis: Duration,
+    push: Duration,
+    persist: Duration,
+    publish_owner_check: Duration,
+    push_puback: Duration,
+    persist_puback: Duration,
+    ack: Duration,
+    prepared_together: bool,
+}
+
+impl SeqState {
+    fn push(&mut self, shard: u32, sample: SeqSample) {
+        self.samples.push(sample);
+        if self.samples.len() < TIMING_BATCH {
+            return;
+        }
+        let percentile = |read: fn(&SeqSample) -> Duration| {
+            let mut us: Vec<_> = self
+                .samples
+                .iter()
+                .map(|sample| read(sample).as_micros())
+                .collect();
+            let index = (us.len() * 99).div_ceil(100) - 1;
+            let (_, value, _) = us.select_nth_unstable(index);
+            u64::try_from(*value).unwrap_or(u64::MAX)
+        };
+        tracing::info!(
+            code = "message_seq_stage_timings",
+            shard,
+            samples = self.samples.len(),
+            prepared_together = self
+                .samples
+                .iter()
+                .filter(|sample| sample.prepared_together)
+                .count(),
+            queue_p99_us = percentile(|sample| sample.queue),
+            prepare_and_cache_p99_us = percentile(|sample| sample.redis),
+            to_push_p99_us = percentile(|sample| sample.push),
+            to_persist_p99_us = percentile(|sample| sample.persist),
+            publish_owner_check_p99_us = percentile(|sample| sample.publish_owner_check),
+            push_puback_p99_us = percentile(|sample| sample.push_puback),
+            persist_puback_p99_us = percentile(|sample| sample.persist_puback),
+            ack_p99_us = percentile(|sample| sample.ack),
+        );
+        self.samples.clear();
+    }
+}
 
 enum PersistedState {
     Absent,
@@ -103,7 +162,12 @@ pub async fn run() -> Result<(), SafeError> {
 
     let mut consumers: Vec<(u32, PullConsumer)> = Vec::new();
     for shard in config.shard_start..config.shard_end {
-        consumers.push((shard, get_consumer(&client, STAGE, shard).await?));
+        let consumer = get_consumer(&client, STAGE, shard).await?;
+        let settings = &consumer.cached_info().config;
+        if settings.ack_policy != AckPolicy::Explicit || settings.max_ack_pending != 1 {
+            return Err(SafeError("message_seq_consumer_order_invalid"));
+        }
+        consumers.push((shard, consumer));
         // Fail startup if a fanout target consumer is missing. Publishing
         // into a stream with no durable target would strand valid accepted
         // messages and hide deployment errors.
@@ -269,21 +333,12 @@ fn decode_accepted(
     if validate_message_content(&data.content_type, &data.content).is_err() {
         return Err("invalid_content");
     }
-    let actual_hash = match data.request_fingerprint_version {
-        1 => {
-            let send = MessageSendMetadata::from_server(&data.metadata, data.client_flags);
-            if !send.is_legacy_compatible() {
-                return Err("request_hash_mismatch");
-            }
-            hex::encode(request_hash_v1(&data.content_type, &data.content))
-        }
-        _ => hex::encode(request_hash_v2_from_server(
-            &data.content_type,
-            &data.content,
-            &data.metadata,
-            data.client_flags,
-        )),
-    };
+    let actual_hash = hex::encode(request_hash_v2_from_server(
+        &data.content_type,
+        &data.content,
+        &data.metadata,
+        data.client_flags,
+    ));
     if actual_hash != data.request_hash {
         return Err("request_hash_mismatch");
     }
@@ -401,6 +456,7 @@ async fn handle_message(
     worker_id: &str,
     stop: &CancellationToken,
     message: async_nats::jetstream::Message,
+    state: &mut SeqState,
 ) -> Result<(), SafeError> {
     let (delivered, stream_sequence) = message
         .info()
@@ -569,53 +625,14 @@ async fn handle_message(
         return Ok(());
     }
 
-    let created_data = loop {
-        if stop.is_cancelled() {
-            nak_message(message).await;
-            return Ok(());
-        }
-        ensure_owner(store, shard, worker_id).await?;
-        match store
-            .prepare_sequence(data.room_id, data.message_id, envelope.event_id)
-            .await
-        {
-            Ok(prepared) => break prepared,
-            Err(MessageStoreError::CorruptState) => {
-                return dead_letter(
-                    store,
-                    js,
-                    shard,
-                    worker_id,
-                    stop,
-                    message,
-                    &raw,
-                    &subject,
-                    stream_sequence,
-                    delivered,
-                    "prepare_conflict",
-                    Some(&failure),
-                )
-                .await;
-            }
-            Err(error) => {
-                tracing::warn!(
-                    code = "message_seq_prepare_retry",
-                    reason = %error,
-                    shard,
-                    stream_sequence
-                );
-                if wait_or_stop(stop, RETRY_WAIT).await {
-                    nak_message(message).await;
-                    return Ok(());
-                }
-            }
-        }
-    };
-
-    let cache = CachedMessage {
+    let queue = (Utc::now() - envelope.occurred_at)
+        .to_std()
+        .unwrap_or_default();
+    let redis_started = Instant::now();
+    let mut cache = CachedMessage {
         id: data.message_id,
         room_id: data.room_id,
-        room_seq: created_data.room_seq,
+        room_seq: 0,
         sender_id: data.sender_id,
         client_msg_id: data.client_msg_id.clone(),
         content_type: data.content_type.clone(),
@@ -626,21 +643,95 @@ async fn handle_message(
         created_at: data.created_at,
         updated_at: data.created_at,
     };
-    loop {
+
+    let next_position = state
+        .last_position
+        .filter(|(room_id, _)| delivered == 1 && *room_id == data.room_id)
+        .and_then(|(_, seq)| seq.checked_add(1));
+    let prepared_together = if let Some(next_seq) = next_position {
         if stop.is_cancelled() {
             nak_message(message).await;
             return Ok(());
         }
-        ensure_owner(store, shard, worker_id).await?;
-        if store.cache_message(&cache).await.is_ok() {
-            break;
+        cache.room_seq = next_seq;
+        match store
+            .prepare_cached_next(&cache, envelope.event_id, shard, worker_id)
+            .await
+        {
+            Ok(prepared) => prepared,
+            Err(MessageStoreError::OwnerLost) => return Err(SafeError("message_owner_lost")),
+            Err(error) => {
+                tracing::warn!(code = "message_seq_prepare_cache_probe_failed", shard, reason = %error);
+                false
+            }
         }
-        tracing::warn!(code = "message_seq_cache_retry", shard, stream_sequence);
-        if wait_or_stop(stop, RETRY_WAIT).await {
-            nak_message(message).await;
-            return Ok(());
+    } else {
+        false
+    };
+
+    if !prepared_together {
+        let prepared = loop {
+            if stop.is_cancelled() {
+                nak_message(message).await;
+                return Ok(());
+            }
+            match store
+                .prepare_sequence(
+                    data.room_id,
+                    data.message_id,
+                    envelope.event_id,
+                    shard,
+                    worker_id,
+                )
+                .await
+            {
+                Ok(prepared) => break prepared,
+                Err(MessageStoreError::OwnerLost) => return Err(SafeError("message_owner_lost")),
+                Err(MessageStoreError::CorruptState) => {
+                    return dead_letter(
+                        store,
+                        js,
+                        shard,
+                        worker_id,
+                        stop,
+                        message,
+                        &raw,
+                        &subject,
+                        stream_sequence,
+                        delivered,
+                        "prepare_conflict",
+                        Some(&failure),
+                    )
+                    .await;
+                }
+                Err(error) => {
+                    tracing::warn!(code = "message_seq_prepare_retry", reason = %error, shard, stream_sequence);
+                    if wait_or_stop(stop, RETRY_WAIT).await {
+                        nak_message(message).await;
+                        return Ok(());
+                    }
+                }
+            }
+        };
+        cache.room_seq = prepared.room_seq;
+        loop {
+            if stop.is_cancelled() {
+                nak_message(message).await;
+                return Ok(());
+            }
+            match store.cache_message(&cache, shard, worker_id).await {
+                Ok(()) => break,
+                Err(MessageStoreError::OwnerLost) => return Err(SafeError("message_owner_lost")),
+                Err(_) => {}
+            }
+            tracing::warn!(code = "message_seq_cache_retry", shard, stream_sequence);
+            if wait_or_stop(stop, RETRY_WAIT).await {
+                nak_message(message).await;
+                return Ok(());
+            }
         }
     }
+    let redis_elapsed = redis_started.elapsed();
 
     let created_envelope = MessageEnvelope {
         schema_version: MESSAGE_SCHEMA_VERSION,
@@ -648,11 +739,7 @@ async fn handle_message(
         event_type: "message.created".to_string(),
         occurred_at: envelope.occurred_at,
         trace_id: envelope.trace_id.clone(),
-        data: MessageCreatedData::from_accepted(
-            data.message_id,
-            created_data.room_seq,
-            data.clone(),
-        ),
+        data: MessageCreatedData::from_accepted(data.message_id, cache.room_seq, data.clone()),
     };
     let payload = match serde_json::to_vec(&created_envelope) {
         Ok(payload) => payload,
@@ -675,24 +762,31 @@ async fn handle_message(
         }
     };
 
+    let push_started = Instant::now();
+    let mut push_elapsed = None;
     let mut to_push_done = false;
-    loop {
+    let mut publish_owner_check = Duration::ZERO;
+    let mut push_puback = Duration::ZERO;
+    let mut persist_puback = Duration::ZERO;
+    let (push_elapsed, persist_elapsed) = loop {
         if stop.is_cancelled() {
             nak_message(message).await;
             return Ok(());
         }
+        let owner_check_started = Instant::now();
         ensure_owner(store, shard, worker_id).await?;
-        if !to_push_done
-            && publish_durable(
+        publish_owner_check += owner_check_started.elapsed();
+        if !to_push_done {
+            let puback_started = Instant::now();
+            let published = publish_durable(
                 js,
                 &subject_for(MessageStage::Push, shard),
                 &data.message_id.to_string(),
                 &payload,
             )
-            .await
-            .is_ok()
-        {
-            to_push_done = true;
+            .await;
+            push_puback += puback_started.elapsed();
+            to_push_done = published.is_ok();
         }
         if !to_push_done {
             tracing::warn!(code = "message_seq_to_push_retry", shard, stream_sequence);
@@ -702,16 +796,21 @@ async fn handle_message(
             }
             continue;
         }
-        if publish_durable(
+        let push_elapsed = *push_elapsed.get_or_insert_with(|| push_started.elapsed());
+        let puback_started = Instant::now();
+        let published = publish_durable(
             js,
             &subject_for(MessageStage::Persist, shard),
             &data.message_id.to_string(),
             &payload,
         )
-        .await
-        .is_ok()
-        {
-            break;
+        .await;
+        persist_puback += puback_started.elapsed();
+        if published.is_ok() {
+            break (
+                push_elapsed,
+                push_started.elapsed().saturating_sub(push_elapsed),
+            );
         }
         tracing::warn!(
             code = "message_seq_to_persist_retry",
@@ -722,9 +821,30 @@ async fn handle_message(
             nak_message(message).await;
             return Ok(());
         }
-    }
+    };
 
-    double_ack(message, "message_seq_ack_failed").await;
+    let ack_started = Instant::now();
+    // Both downstream PubAcks are durable now. The broker's one-message
+    // pending limit holds the next input until it processes this ACK. If the
+    // ACK is lost, JetStream redelivers through the existing PG/Redis checks.
+    if message.ack().await.is_err() {
+        tracing::warn!(code = "message_seq_ack_failed", shard, stream_sequence);
+    }
+    state.last_position = Some((cache.room_id, cache.room_seq));
+    state.push(
+        shard,
+        SeqSample {
+            queue,
+            redis: redis_elapsed,
+            push: push_elapsed,
+            persist: persist_elapsed,
+            publish_owner_check,
+            push_puback,
+            persist_puback,
+            ack: ack_started.elapsed(),
+            prepared_together,
+        },
+    );
     Ok(())
 }
 
@@ -739,6 +859,7 @@ async fn run_shard(
     stop: CancellationToken,
 ) -> Result<(), SafeError> {
     let js = jetstream::new(client);
+    let mut state = SeqState::default();
     let heartbeat = store.config().owner_heartbeat;
     let mut last_renew = Instant::now();
     while !stop.is_cancelled() {
@@ -772,7 +893,7 @@ async fn run_shard(
             match item {
                 Ok(message) => {
                     handle_message(
-                        &store, &js, &pool, shard, shards, &worker_id, &stop, message,
+                        &store, &js, &pool, shard, shards, &worker_id, &stop, message, &mut state,
                     )
                     .await?;
                 }

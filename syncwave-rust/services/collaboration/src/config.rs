@@ -1,3 +1,7 @@
+use crate::rtc::{MediaNodeCredentials, MediaTokenIssuer};
+use crate::rtc_media_events::WebhookKeys;
+use crate::rtc_media_reconcile::MediaReconciler;
+use std::sync::Arc;
 use syncwave_platform::{
     id::{parse_instance_id, INSTANCE_ENV},
     SafeError,
@@ -16,6 +20,10 @@ pub struct CollaborationSettings {
     pub files_caller_token: String,
     pub social_caller_token: String,
     pub notifications_service_token: String,
+    pub(crate) rtc_media_nodes: MediaNodeCredentials,
+    pub(crate) rtc_issuer: Option<Arc<MediaTokenIssuer>>,
+    pub(crate) rtc_webhooks: WebhookKeys,
+    pub(crate) rtc_reconciler: Option<MediaReconciler>,
 }
 
 #[derive(Clone)]
@@ -125,6 +133,34 @@ impl CollaborationSettings {
                 return Err(SafeError("config_duplicate_credentials"));
             }
         }
+        let rtc_media_nodes =
+            MediaNodeCredentials::load(get("SYNCWAVE_RTC_MEDIA_NODES").as_deref(), &credentials)?;
+        let media_key = get("SYNCWAVE_RTC_LIVEKIT_API_KEY");
+        let media_secret = get("SYNCWAVE_RTC_LIVEKIT_API_SECRET");
+        let rtc_reconciler = MediaReconciler::load(
+            get("SYNCWAVE_RTC_OBSERVATION_NODES").as_deref(),
+            &rtc_media_nodes,
+            media_secret.as_deref(),
+            &credentials,
+        )?;
+        let mut callback_reserved = credentials.to_vec();
+        if let Some(reconciler) = &rtc_reconciler {
+            callback_reserved.extend(reconciler.tokens());
+        }
+        let rtc_webhooks = WebhookKeys::load(
+            get("SYNCWAVE_RTC_WEBHOOK_NODES").as_deref(),
+            &rtc_media_nodes,
+            media_key.as_deref(),
+            media_secret.as_deref(),
+            &callback_reserved,
+        )?;
+        let rtc_issuer = MediaTokenIssuer::load(
+            media_key,
+            media_secret,
+            get("SYNCWAVE_RTC_SIGNALING_URLS"),
+            &rtc_media_nodes,
+            &credentials,
+        )?;
         Ok(Self {
             identity_internal_url: identity_internal_url.trim_end_matches('/').to_string(),
             identity_service_token,
@@ -136,6 +172,10 @@ impl CollaborationSettings {
             files_caller_token,
             social_caller_token,
             notifications_service_token,
+            rtc_media_nodes,
+            rtc_issuer,
+            rtc_webhooks,
+            rtc_reconciler,
         })
     }
 }

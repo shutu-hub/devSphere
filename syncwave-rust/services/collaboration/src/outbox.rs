@@ -1,5 +1,6 @@
 use async_nats::HeaderMap;
 use chrono::{DateTime, Utc};
+use futures_util::future::join_all;
 use serde_json::{json, Value};
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use std::{collections::VecDeque, env, time::Duration};
@@ -12,9 +13,12 @@ use url::Url;
 
 const EVENTS_STREAM: &str = "SYNCWAVE_COLLABORATION_EVENTS";
 const FILES_REF_EVENTS_STREAM: &str = "SYNCWAVE_FILES_REF_EVENTS";
+const NOTIFICATION_FANOUT_STREAM: &str = "SYNCWAVE_NOTIFICATION_FANOUT";
+pub(crate) const NOTIFICATION_FANOUT_EVENT: &str = "notification.message_fanout";
 const DEFAULT_LEASE_MS: u64 = 30_000;
 const DEFAULT_POLL_MS: u64 = 500;
 const DEFAULT_BATCH: i64 = 50;
+const NOTIFICATION_BATCH_LIMIT: i64 = 16;
 const DEFAULT_PUBLISH_TIMEOUT_MS: u64 = 5_000;
 const DEFAULT_MAX_ATTEMPTS: i32 = 5;
 const DEFAULT_BACKOFF_BASE_MS: u64 = 1_000;
@@ -203,6 +207,7 @@ fn subject_for(event_type: &str) -> Option<&'static str> {
     match event_type {
         "room.created" => Some("events.collaboration.room.created"),
         "room.member.changed" => Some("events.collaboration.room.member.changed"),
+        crate::rtc_outbox::CALL_CHANGED => Some("events.collaboration.call.changed"),
         // File reference events go only to the independent Files reference
         // stream; they are never published to events.collaboration.>.
         "file.reference.confirmed" => Some("events.files.file_reference.confirmed"),
@@ -237,48 +242,69 @@ struct OutboxWorker {
     config: OutboxConfig,
     pool: PgPool,
     js: async_nats::jetstream::Context,
+    notification_shards: u32,
+}
+
+enum PublishOutcome {
+    Published,
+    Retry,
+    Invalid(&'static str),
 }
 
 impl OutboxWorker {
-    async fn claim_batch(&self) -> Result<VecDeque<OutboxRow>, SafeError> {
+    async fn claim_batch(&self, notification: bool) -> Result<VecDeque<OutboxRow>, SafeError> {
         let mut tx = self
             .pool
             .begin()
             .await
             .map_err(|_| SafeError("outbox_database_unavailable"))?;
-        sqlx::query(
-            "UPDATE outbox_events SET status = 'failed', failed_at = now(), \
+        if !notification {
+            sqlx::query(
+                "UPDATE outbox_events SET status = 'failed', failed_at = now(), \
              last_error = 'outbox_max_attempts', claim_expires_at = NULL \
              WHERE status = 'pending' AND attempts >= $1 \
+             AND event_type <> 'notification.message_fanout' \
              AND claim_expires_at IS NOT NULL AND claim_expires_at <= now()",
-        )
-        .bind(self.config.max_attempts)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| SafeError("outbox_store_error"))?;
-        let rows = sqlx::query_as::<_, OutboxRow>(
+            )
+            .bind(self.config.max_attempts)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| SafeError("outbox_store_error"))?;
+        }
+        // Each clause is constant so PostgreSQL can use the matching partial index.
+        let lane = if notification {
+            "event_type = 'notification.message_fanout'"
+        } else {
+            "event_type <> 'notification.message_fanout' AND attempts < $2"
+        };
+        let query = format!(
             "WITH candidates AS ( \
                SELECT id FROM outbox_events \
-               WHERE status = 'pending' AND available_at <= now() AND attempts < $2 \
+               WHERE status = 'pending' AND available_at <= now() AND {lane} \
                  AND (claim_expires_at IS NULL OR claim_expires_at <= now()) \
                ORDER BY available_at, id LIMIT $3 FOR UPDATE SKIP LOCKED \
              ) \
              UPDATE outbox_events e \
              SET claimed_by = $1, claim_generation = e.claim_generation + 1, \
                  claim_expires_at = now() + ($4 * interval '1 millisecond'), \
-                 attempts = e.attempts + 1 \
+                 attempts = LEAST(e.attempts + 1, $2) \
              FROM candidates c WHERE e.id = c.id \
              RETURNING e.id, e.event_type, e.schema_version, e.aggregate_id, \
                        e.aggregate_version, e.trace_id, e.payload, e.created_at, \
-                       e.claim_generation, e.attempts",
-        )
-        .bind(&self.config.worker_id)
-        .bind(self.config.max_attempts)
-        .bind(self.config.batch_size)
-        .bind(self.config.lease_ms)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(|_| SafeError("outbox_store_error"))?;
+                       e.claim_generation, e.attempts"
+        );
+        let rows = sqlx::query_as::<_, OutboxRow>(&query)
+            .bind(&self.config.worker_id)
+            .bind(self.config.max_attempts)
+            .bind(if notification {
+                self.config.batch_size.min(NOTIFICATION_BATCH_LIMIT)
+            } else {
+                self.config.batch_size
+            })
+            .bind(self.config.lease_ms)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|_| SafeError("outbox_store_error"))?;
         tx.commit()
             .await
             .map_err(|_| SafeError("outbox_store_error"))?;
@@ -307,12 +333,48 @@ impl OutboxWorker {
         Ok(())
     }
 
+    async fn mark_notification_batch_published(
+        &self,
+        rows: &[&OutboxRow],
+    ) -> Result<(), SafeError> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let ids = rows.iter().map(|row| row.id.get()).collect::<Vec<_>>();
+        let generations = rows
+            .iter()
+            .map(|row| row.claim_generation)
+            .collect::<Vec<_>>();
+        let result = sqlx::query(
+            "UPDATE outbox_events AS event
+             SET status = 'published', published_at = now(),
+                 last_error = NULL, claim_expires_at = NULL
+             FROM unnest($2::bigint[], $3::bigint[]) AS confirmed(id, generation)
+             WHERE event.id = confirmed.id AND event.claim_generation = confirmed.generation
+                 AND event.claimed_by = $1 AND event.status = 'pending'",
+        )
+        .bind(&self.config.worker_id)
+        .bind(ids)
+        .bind(generations)
+        .execute(&self.pool)
+        .await
+        .map_err(|_| SafeError("outbox_store_error"))?;
+        if result.rows_affected() != rows.len() as u64 {
+            tracing::warn!(
+                code = "outbox_notification_batch_fenced",
+                expected = rows.len(),
+                written = result.rows_affected(),
+            );
+        }
+        Ok(())
+    }
+
     async fn mark_retry_or_failed(
         &self,
         row: &OutboxRow,
         code: &'static str,
     ) -> Result<(), SafeError> {
-        if row.attempts >= self.config.max_attempts {
+        if row.event_type != NOTIFICATION_FANOUT_EVENT && row.attempts >= self.config.max_attempts {
             return self.mark_failed(row, code).await;
         }
         let exponent = (row.attempts - 1).clamp(0, 10) as u32;
@@ -382,8 +444,95 @@ impl OutboxWorker {
         Ok(())
     }
 
-    async fn run_once(&self, stop: &CancellationToken) -> Result<usize, SafeError> {
-        let mut rows = self.claim_batch().await?;
+    async fn publish_row(&self, row: &OutboxRow, notification: bool) -> PublishOutcome {
+        if !supported_schema_version(row.schema_version) {
+            return PublishOutcome::Invalid("outbox_unsupported_schema_version");
+        }
+        let subject = if notification {
+            serde_json::from_value::<SnowflakeId>(row.payload["room_id"].clone())
+                .ok()
+                .map(|room_id| {
+                    let shard =
+                        crate::message_pipeline::shard_for_room(room_id, self.notification_shards);
+                    format!("events.notification.fanout.{shard}")
+                })
+        } else {
+            subject_for(&row.event_type).map(str::to_owned)
+        };
+        let Some(subject) = subject else {
+            return PublishOutcome::Invalid("outbox_unknown_event_type");
+        };
+        let Ok(payload) = encode_envelope(row) else {
+            return PublishOutcome::Invalid("outbox_payload_encoding_failed");
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("Nats-Msg-Id", row.id.to_string());
+        let publish = tokio::time::timeout(self.config.publish_timeout, async {
+            let ack = self
+                .js
+                .publish_with_headers(subject, headers, payload.into())
+                .await
+                .map_err(|_| ())?;
+            ack.await.map_err(|_| ())?;
+            Ok::<(), ()>(())
+        })
+        .await;
+        if matches!(publish, Ok(Ok(()))) {
+            PublishOutcome::Published
+        } else {
+            tracing::warn!(
+                code = "outbox_publish_failed",
+                event_id = %row.id,
+                attempts = row.attempts
+            );
+            PublishOutcome::Retry
+        }
+    }
+
+    async fn run_notification_batch(
+        &self,
+        stop: &CancellationToken,
+        rows: VecDeque<OutboxRow>,
+    ) -> Result<usize, SafeError> {
+        if stop.is_cancelled() {
+            for row in &rows {
+                self.release_claim(row).await?;
+            }
+            return Ok(0);
+        }
+        // Independent sources share one bounded publication window. On
+        // shutdown finish already-issued requests and only mark real PubAcks.
+        let outcomes = join_all(rows.iter().map(|row| self.publish_row(row, true))).await;
+        let successes = rows
+            .iter()
+            .zip(&outcomes)
+            .filter_map(|(row, outcome)| {
+                matches!(outcome, PublishOutcome::Published).then_some(row)
+            })
+            .collect::<Vec<_>>();
+        self.mark_notification_batch_published(&successes).await?;
+        for (row, outcome) in rows.iter().zip(outcomes) {
+            match outcome {
+                PublishOutcome::Published => {}
+                PublishOutcome::Retry => {
+                    self.mark_retry_or_failed(row, "outbox_publish_failed")
+                        .await?
+                }
+                PublishOutcome::Invalid(code) => self.mark_failed(row, code).await?,
+            }
+        }
+        Ok(rows.len())
+    }
+
+    async fn run_once(
+        &self,
+        stop: &CancellationToken,
+        notification: bool,
+    ) -> Result<usize, SafeError> {
+        let mut rows = self.claim_batch(notification).await?;
+        if notification {
+            return self.run_notification_batch(stop, rows).await;
+        }
         let mut processed = 0usize;
         while let Some(row) = rows.pop_front() {
             if stop.is_cancelled() {
@@ -392,55 +541,40 @@ impl OutboxWorker {
                 }
                 break;
             }
-            if !supported_schema_version(row.schema_version) {
-                self.mark_failed(&row, "outbox_unsupported_schema_version")
-                    .await?;
-                processed += 1;
-                continue;
-            }
-            let Some(subject) = subject_for(&row.event_type) else {
-                self.mark_failed(&row, "outbox_unknown_event_type").await?;
-                processed += 1;
-                continue;
-            };
-            let Ok(payload) = encode_envelope(&row) else {
-                self.mark_failed(&row, "outbox_payload_encoding_failed")
-                    .await?;
-                processed += 1;
-                continue;
-            };
-            let mut headers = HeaderMap::new();
-            let message_id = row.id.to_string();
-            headers.insert("Nats-Msg-Id", message_id);
-            let publish = tokio::time::timeout(self.config.publish_timeout, async {
-                let ack = self
-                    .js
-                    .publish_with_headers(subject, headers, payload.into())
-                    .await
-                    .map_err(|_| ())?;
-                ack.await.map_err(|_| ())?;
-                Ok::<(), ()>(())
-            })
-            .await;
-            if matches!(publish, Ok(Ok(()))) {
-                self.mark_published(&row).await?;
-            } else {
-                tracing::warn!(
-                    code = "outbox_publish_failed",
-                    event_id = %row.id,
-                    attempts = row.attempts
-                );
-                self.mark_retry_or_failed(&row, "outbox_publish_failed")
-                    .await?;
+            match self.publish_row(&row, false).await {
+                PublishOutcome::Published => self.mark_published(&row).await?,
+                PublishOutcome::Retry => {
+                    self.mark_retry_or_failed(&row, "outbox_publish_failed")
+                        .await?
+                }
+                PublishOutcome::Invalid(code) => self.mark_failed(&row, code).await?,
             }
             processed += 1;
         }
         Ok(processed)
     }
+
+    async fn run_lane(&self, stop: &CancellationToken, notification: bool) {
+        while !stop.is_cancelled() {
+            match self.run_once(stop, notification).await {
+                Ok(0) => {}
+                Ok(_) if notification => continue,
+                Ok(count) => {
+                    tracing::info!(worker = %self.config.worker_id, processed = count, code = "outbox_batch");
+                }
+                Err(error) => tracing::error!(code = error.0, notification),
+            }
+            tokio::select! {
+                _ = stop.cancelled() => break,
+                _ = tokio::time::sleep(self.config.poll_interval) => {}
+            }
+        }
+    }
 }
 
 pub async fn run() -> Result<(), SafeError> {
     let config = OutboxConfig::from_env()?;
+    let notification_shards = crate::message_config::load_shards_from_env()?;
     let pool = PgPoolOptions::new()
         .max_connections(2)
         .acquire_timeout(Duration::from_secs(2))
@@ -481,7 +615,16 @@ pub async fn run() -> Result<(), SafeError> {
     js.get_stream(FILES_REF_EVENTS_STREAM)
         .await
         .map_err(|_| SafeError("outbox_files_stream_unavailable"))?;
-    let worker = OutboxWorker { config, pool, js };
+    // The notification stream can be unavailable without blocking other Outbox work.
+    if js.get_stream(NOTIFICATION_FANOUT_STREAM).await.is_err() {
+        tracing::warn!(code = "outbox_notification_stream_unavailable");
+    }
+    let worker = OutboxWorker {
+        config,
+        pool,
+        js,
+        notification_shards,
+    };
     let stop = CancellationToken::new();
     let signal_stop = stop.clone();
     tokio::spawn(async move {
@@ -489,22 +632,7 @@ pub async fn run() -> Result<(), SafeError> {
         signal_stop.cancel();
     });
     tracing::info!(worker = %worker.config.worker_id, code = "outbox_started");
-    loop {
-        if stop.is_cancelled() {
-            break;
-        }
-        match worker.run_once(&stop).await {
-            Ok(0) => {}
-            Ok(count) => {
-                tracing::info!(worker = %worker.config.worker_id, processed = count, code = "outbox_batch");
-            }
-            Err(error) => tracing::error!(code = error.0),
-        }
-        tokio::select! {
-            _ = stop.cancelled() => break,
-            _ = tokio::time::sleep(worker.config.poll_interval) => {}
-        }
-    }
+    tokio::join!(worker.run_lane(&stop, false), worker.run_lane(&stop, true));
     tracing::info!(worker = %worker.config.worker_id, code = "outbox_stopped");
     Ok(())
 }

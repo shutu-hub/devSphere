@@ -1,4 +1,4 @@
-//! Redis-backed message state for the pipeline:
+//! Redis-backed message state for the delivery pipeline:
 //! per-room sequence authority, short-lived prepared/cached messages, the
 //! idempotency state machine, and worker shard ownership.
 //!
@@ -28,6 +28,26 @@ if redis.call('GET', KEYS[1]) == ARGV[1] then
     return 1
 end
 return 0
+"#;
+
+const CLAIM_SEND_SCRIPT: &str = r#"
+local current = redis.call('GET', KEYS[1])
+if ARGV[1] == '' then
+    if current then return 0 end
+elseif current ~= ARGV[1] then
+    return 0
+end
+redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[4])
+redis.call('SET', KEYS[2], ARGV[3], 'PX', ARGV[4])
+return 1
+"#;
+
+const RELEASE_SEND_CLAIM_SCRIPT: &str = r#"
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then
+    return 0
+end
+redis.call('DEL', KEYS[1], KEYS[2])
+return 1
 "#;
 
 const OWNER_RENEW_SCRIPT: &str = r#"
@@ -73,6 +93,10 @@ return 0
 "#;
 
 const PREPARE_SEQUENCE_SCRIPT: &str = r#"
+if redis.call('GET', KEYS[3]) ~= ARGV[5] then
+    return ''
+end
+redis.call('PEXPIRE', KEYS[3], ARGV[6])
 local existing = redis.call('GET', KEYS[1])
 if existing then
     return existing
@@ -87,8 +111,27 @@ return value
 "#;
 
 const CACHE_MESSAGE_SCRIPT: &str = r#"
+if redis.call('GET', KEYS[3]) ~= ARGV[4] then
+    return 0
+end
+redis.call('PEXPIRE', KEYS[3], ARGV[5])
 redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[3])
 redis.call('SET', KEYS[2], ARGV[2], 'PX', ARGV[3])
+return 1
+"#;
+
+const PREPARE_CACHED_NEXT_SCRIPT: &str = r#"
+if redis.call('GET', KEYS[3]) ~= ARGV[1] then
+    return -1
+end
+if redis.call('EXISTS', KEYS[1]) ~= 0 or redis.call('GET', KEYS[2]) ~= ARGV[3] then
+    return 0
+end
+redis.call('PEXPIRE', KEYS[3], ARGV[2])
+redis.call('INCR', KEYS[2])
+redis.call('SET', KEYS[1], ARGV[4], 'PX', ARGV[5])
+redis.call('SET', KEYS[4], ARGV[6], 'PX', ARGV[8])
+redis.call('SET', KEYS[5], ARGV[7], 'PX', ARGV[8])
 return 1
 "#;
 
@@ -135,6 +178,7 @@ return 1
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageStoreError {
     Unavailable,
+    OwnerLost,
     MissingSequence,
     MissingCachedMessage,
     CorruptState,
@@ -144,6 +188,7 @@ impl fmt::Display for MessageStoreError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Unavailable => "message_state_unavailable",
+            Self::OwnerLost => "message_owner_lost",
             Self::MissingSequence => "message_sequence_missing",
             Self::MissingCachedMessage => "message_cache_missing",
             Self::CorruptState => "message_state_corrupt",
@@ -457,6 +502,46 @@ impl MessageStore {
         self.delete_exact(key, expected_raw).await
     }
 
+    pub async fn claim_send(
+        &self,
+        key: &str,
+        expected_raw: Option<&str>,
+        record: &IdempotencyRecord,
+        marker: &AcceptedMarker,
+    ) -> Result<Option<String>, MessageStoreError> {
+        let raw = serde_json::to_string(record).map_err(|_| MessageStoreError::CorruptState)?;
+        let marker = serde_json::to_string(marker).map_err(|_| MessageStoreError::CorruptState)?;
+        let acquired: i64 = self
+            .eval(
+                CLAIM_SEND_SCRIPT,
+                &[key.to_owned(), Self::accepted_marker_key(record.message_id)],
+                &[
+                    expected_raw.unwrap_or_default().to_owned(),
+                    raw.clone(),
+                    marker,
+                    ttl_ms(self.config.idempotency_ttl).to_string(),
+                ],
+            )
+            .await?;
+        Ok((acquired == 1).then_some(raw))
+    }
+
+    pub async fn release_send_claim(
+        &self,
+        key: &str,
+        expected_raw: &str,
+        message_id: SnowflakeId,
+    ) -> Result<bool, MessageStoreError> {
+        let released: i64 = self
+            .eval(
+                RELEASE_SEND_CLAIM_SCRIPT,
+                &[key.to_owned(), Self::accepted_marker_key(message_id)],
+                &[expected_raw.to_owned()],
+            )
+            .await?;
+        Ok(released == 1)
+    }
+
     pub fn failure_key(
         room_id: SnowflakeId,
         sender_id: SnowflakeId,
@@ -689,22 +774,29 @@ impl MessageStore {
         room_id: SnowflakeId,
         message_id: SnowflakeId,
         event_id: SnowflakeId,
+        shard: u32,
+        worker_id: &str,
     ) -> Result<SequencePreparation, MessageStoreError> {
         let prepare_key = Self::prepare_key(message_id);
         let seq_key = Self::sequence_key(room_id);
         let result: Option<String> = self
             .eval(
                 PREPARE_SEQUENCE_SCRIPT,
-                &[prepare_key, seq_key],
+                &[prepare_key, seq_key, owner_key(MessageStage::Seq, shard)],
                 &[
                     room_id.to_string(),
                     message_id.to_string(),
                     event_id.to_string(),
                     ttl_ms(self.config.prepare_ttl).to_string(),
+                    worker_id.to_string(),
+                    ttl_ms(self.config.owner_ttl).to_string(),
                 ],
             )
             .await?;
         let raw = result.ok_or(MessageStoreError::MissingSequence)?;
+        if raw.is_empty() {
+            return Err(MessageStoreError::OwnerLost);
+        }
         let preparation: SequencePreparation =
             serde_json::from_str(&raw).map_err(|_| MessageStoreError::CorruptState)?;
         if preparation.room_id != room_id
@@ -727,33 +819,87 @@ impl MessageStore {
             .is_some())
     }
 
-    pub async fn cache_message(&self, message: &CachedMessage) -> Result<(), MessageStoreError> {
+    pub async fn cache_message(
+        &self,
+        message: &CachedMessage,
+        shard: u32,
+        worker_id: &str,
+    ) -> Result<(), MessageStoreError> {
         if message.room_seq <= 0 {
             return Err(MessageStoreError::CorruptState);
         }
-        let raw_message =
-            serde_json::to_string(message).map_err(|_| MessageStoreError::CorruptState)?;
-        let index = CachedMessageIndex {
-            room_id: message.room_id,
-            room_seq: message.room_seq,
-        };
-        let raw_index =
-            serde_json::to_string(&index).map_err(|_| MessageStoreError::CorruptState)?;
-        let _: i64 = self
+        let (raw_message, raw_index) = message.redis_values()?;
+        let written: i64 = self
             .eval(
                 CACHE_MESSAGE_SCRIPT,
                 &[
                     Self::room_message_key(message.room_id, message.room_seq),
                     Self::message_id_key(message.id),
+                    owner_key(MessageStage::Seq, shard),
                 ],
                 &[
+                    raw_message,
+                    raw_index,
+                    ttl_ms(self.config.cache_ttl).to_string(),
+                    worker_id.to_string(),
+                    ttl_ms(self.config.owner_ttl).to_string(),
+                ],
+            )
+            .await?;
+        if written == 1 {
+            Ok(())
+        } else {
+            Err(MessageStoreError::OwnerLost)
+        }
+    }
+
+    pub async fn prepare_cached_next(
+        &self,
+        message: &CachedMessage,
+        event_id: SnowflakeId,
+        shard: u32,
+        worker_id: &str,
+    ) -> Result<bool, MessageStoreError> {
+        if message.room_seq <= 0 {
+            return Err(MessageStoreError::CorruptState);
+        }
+        let preparation = SequencePreparation {
+            room_id: message.room_id,
+            message_id: message.id,
+            event_id,
+            room_seq: message.room_seq,
+        };
+        let raw_preparation =
+            serde_json::to_string(&preparation).map_err(|_| MessageStoreError::CorruptState)?;
+        let (raw_message, raw_index) = message.redis_values()?;
+        let result: i64 = self
+            .eval(
+                PREPARE_CACHED_NEXT_SCRIPT,
+                &[
+                    Self::prepare_key(message.id),
+                    Self::sequence_key(message.room_id),
+                    owner_key(MessageStage::Seq, shard),
+                    Self::room_message_key(message.room_id, message.room_seq),
+                    Self::message_id_key(message.id),
+                ],
+                &[
+                    worker_id.to_owned(),
+                    ttl_ms(self.config.owner_ttl).to_string(),
+                    (message.room_seq - 1).to_string(),
+                    raw_preparation,
+                    ttl_ms(self.config.prepare_ttl).to_string(),
                     raw_message,
                     raw_index,
                     ttl_ms(self.config.cache_ttl).to_string(),
                 ],
             )
             .await?;
-        Ok(())
+        match result {
+            1 => Ok(true),
+            0 => Ok(false),
+            -1 => Err(MessageStoreError::OwnerLost),
+            _ => Err(MessageStoreError::CorruptState),
+        }
     }
 
     pub async fn cached_message(
@@ -959,9 +1105,10 @@ fn ttl_ms(ttl: Duration) -> u64 {
 pub struct IdempotencyRecord {
     pub version: u8,
     pub state: IdempotencyState,
-    #[serde(default = "crate::message_metadata::legacy_request_fingerprint_version")]
     pub request_fingerprint_version: u8,
     pub request_hash: String,
+    #[serde(default)]
+    pub notification_policy_hash: Option<String>,
     pub message_id: SnowflakeId,
     pub event_id: SnowflakeId,
     pub created_at: DateTime<Utc>,
@@ -969,6 +1116,8 @@ pub struct IdempotencyRecord {
     pub claim_until_ms: i64,
     pub room_acl_version: Option<i64>,
     pub sender_membership_epoch: Option<i64>,
+    #[serde(default)]
+    pub private_chat: Option<bool>,
     pub accepted_at: Option<DateTime<Utc>>,
 }
 
@@ -1044,6 +1193,19 @@ pub struct CachedMessage {
     pub updated_at: DateTime<Utc>,
 }
 
+impl CachedMessage {
+    fn redis_values(&self) -> Result<(String, String), MessageStoreError> {
+        let index = CachedMessageIndex {
+            room_id: self.room_id,
+            room_seq: self.room_seq,
+        };
+        Ok((
+            serde_json::to_string(self).map_err(|_| MessageStoreError::CorruptState)?,
+            serde_json::to_string(&index).map_err(|_| MessageStoreError::CorruptState)?,
+        ))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CachedMessageIndex {
     room_id: SnowflakeId,
@@ -1056,4 +1218,175 @@ pub enum SequenceSeedOutcome {
     AlreadyAtLeast(i64),
     ExistingLower { current: i64, expected: i64 },
     NeedsRetry,
+}
+
+#[cfg(all(test, feature = "integration"))]
+mod send_claim_integration {
+    use super::*;
+    use syncwave_platform::id::{random_correlation_id, IdGenerator, IdNamespace};
+
+    #[tokio::test]
+    async fn real_cached_sequence_checks_owner_and_reuses_prepared_message() {
+        let store =
+            MessageStore::from_env("collaboration", MessageStoreConfig::from_env().unwrap())
+                .expect("real Redis fixture");
+        let ids = IdGenerator::new(IdNamespace::Test, 6402).unwrap();
+        let time = Utc::now();
+        let room_id = ids.next().unwrap();
+        let mut message = CachedMessage {
+            id: ids.next().unwrap(),
+            room_id,
+            room_seq: 2,
+            sender_id: ids.next().unwrap(),
+            client_msg_id: random_correlation_id(),
+            content_type: "text/plain".into(),
+            content: "original synthetic cached text".into(),
+            version: 1,
+            recalled_at: None,
+            recalled_by: None,
+            created_at: time,
+            updated_at: time,
+        };
+        let event_id = ids.next().unwrap();
+        let owner = random_correlation_id();
+        let shard = 901;
+        store.initialize_sequence(room_id).await.unwrap();
+        assert!(store
+            .acquire_owner(MessageStage::Seq, shard, &owner)
+            .await
+            .unwrap());
+        assert!(!store
+            .prepare_cached_next(&message, event_id, shard, &owner)
+            .await
+            .unwrap());
+        assert_eq!(store.current_sequence(room_id).await.unwrap(), 0);
+        assert!(!store.has_preparation(message.id).await.unwrap());
+
+        message.room_seq = 1;
+        assert_eq!(
+            store
+                .prepare_cached_next(&message, event_id, shard, "displaced")
+                .await
+                .unwrap_err(),
+            MessageStoreError::OwnerLost,
+        );
+        assert!(store
+            .prepare_cached_next(&message, event_id, shard, &owner)
+            .await
+            .unwrap());
+        assert_eq!(store.current_sequence(room_id).await.unwrap(), 1);
+        let recovered = store
+            .prepare_sequence(room_id, message.id, event_id, shard, &owner)
+            .await
+            .unwrap();
+        assert_eq!(recovered.room_seq, 1);
+        message.room_seq = 2;
+        message.content = "an attempted overwrite".into();
+        assert!(!store
+            .prepare_cached_next(&message, event_id, shard, &owner)
+            .await
+            .unwrap());
+        assert_eq!(store.current_sequence(room_id).await.unwrap(), 1);
+        assert_eq!(
+            store
+                .cached_message_by_id(message.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .content,
+            "original synthetic cached text",
+        );
+        assert!(store
+            .release_owner(MessageStage::Seq, shard, &owner)
+            .await
+            .unwrap());
+        assert!(store
+            .delete_exact(&MessageStore::sequence_key(room_id), "1")
+            .await
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn real_send_claim_keeps_the_marker_owned_by_the_current_claim() {
+        let store =
+            MessageStore::from_env("collaboration", MessageStoreConfig::from_env().unwrap())
+                .expect("real Redis fixture");
+        let ids = IdGenerator::new(IdNamespace::Test, 6401).unwrap();
+        let marker = AcceptedMarker {
+            room_id: ids.next().unwrap(),
+            sender_id: ids.next().unwrap(),
+            client_msg_id: random_correlation_id(),
+            created_at: Utc::now(),
+        };
+        let key =
+            MessageStore::idempotency_key(marker.room_id, marker.sender_id, &marker.client_msg_id);
+        let mut claim = IdempotencyRecord {
+            version: 1,
+            state: IdempotencyState::Claimed,
+            request_fingerprint_version: 2,
+            request_hash: "00".repeat(32),
+            notification_policy_hash: None,
+            message_id: ids.next().unwrap(),
+            event_id: ids.next().unwrap(),
+            created_at: marker.created_at,
+            claim_token: random_correlation_id(),
+            claim_until_ms: Utc::now().timestamp_millis() - 1,
+            room_acl_version: None,
+            sender_membership_epoch: None,
+            private_chat: None,
+            accepted_at: None,
+        };
+        let original = store
+            .claim_send(&key, None, &claim, &marker)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut competing = claim.clone();
+        competing.message_id = ids.next().unwrap();
+        assert!(store
+            .claim_send(&key, None, &competing, &marker)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(store
+            .accepted_marker(competing.message_id)
+            .await
+            .unwrap()
+            .is_none());
+
+        claim.claim_token = random_correlation_id();
+        claim.claim_until_ms = Utc::now().timestamp_millis() + 10_000;
+        let renewed = store
+            .claim_send(&key, Some(&original), &claim, &marker)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!store
+            .release_send_claim(&key, &original, claim.message_id)
+            .await
+            .unwrap());
+        assert_eq!(
+            store.read_idempotency(&key).await.unwrap().unwrap().0,
+            renewed
+        );
+        assert_eq!(
+            store
+                .accepted_marker(claim.message_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .client_msg_id,
+            marker.client_msg_id,
+        );
+        assert!(store
+            .release_send_claim(&key, &renewed, claim.message_id)
+            .await
+            .unwrap());
+        assert!(store.read_idempotency(&key).await.unwrap().is_none());
+        assert!(store
+            .accepted_marker(claim.message_id)
+            .await
+            .unwrap()
+            .is_none());
+    }
 }
