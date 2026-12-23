@@ -14,14 +14,22 @@ test('trusted Windows runtime accepts local JSONL, closes, and keeps a temporary
   await writeFile(wrongExecutable, 'invalid candidate -- never spawned');
   assert.equal(await verifyCodexRuntime(wrongExecutable), false);
   let closed = false;
+  let loginReady = false;
   const localKey = `sk-syncwave-local-only-${randomBytes(18).toString('hex')}`;
   const client = await CodexClient.open({
-    executable, profile, key: localKey, onNotification() {}, onClosed() { closed = true; },
+    executable, profile, key: localKey,
+    onNotification(method, params) {
+      if (method === 'account/login/completed') loginReady = params.success === true;
+    },
+    onClosed() { closed = true; },
     handleTool: async () => { throw new Error('No chat grant was issued'); },
   });
   t.after(() => client.close());
+  assert.equal(loginReady, true, 'open must settle after account policy refresh');
   const created = await client.request('thread/start', {
     cwd: path.join(profile, 'workspace'), ephemeral: true, sandbox: 'read-only', approvalPolicy: 'never',
+    isolatedDynamicTools: true, environments: [], baseInstructions: 'Test-only isolated thread.',
+    developerInstructions: 'No tool access in this fixture.', dynamicTools: [],
   });
   assert.equal(created.thread.ephemeral, true);
   assert.equal(created.thread.path, null);
