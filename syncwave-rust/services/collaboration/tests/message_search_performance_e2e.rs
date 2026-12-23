@@ -11,8 +11,7 @@
 //!    user, starts the real Collaboration server and measures 1/5/10
 //!    concurrent search calls plus EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON).
 //!
-//! The corpus and budgets are documented in
-//! `docs/engineering/im-messages-acceptance-plan.md` (MSG-PERF-01).
+//! The message search acceptance plan defines the corpus and budgets (MSG-PERF-01).
 
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, TimeZone, Utc};
 use reqwest::{Client, StatusCode};

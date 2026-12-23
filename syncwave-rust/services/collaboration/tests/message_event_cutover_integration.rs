@@ -396,7 +396,7 @@ async fn create_test_consumers(js: &jetstream::Context) {
             durable_name: Some(name.clone()),
             ack_policy: AckPolicy::Explicit,
             ack_wait: CONSUMER_ACK_WAIT,
-            max_ack_pending: 2,
+            max_ack_pending: if stage == MessageStage::Seq { 1 } else { 2 },
             max_deliver: -1,
             deliver_policy: DeliverPolicy::All,
             filter_subject: subject_for(stage, TEST_SHARD),
@@ -715,11 +715,26 @@ async fn v1_backlog_and_v2_switch_survive_real_nats_restart_without_loss() {
     let message_backlog = next_id(&generator);
     let event_backlog = next_id(&generator);
 
+    let seed_owner = "cutover-prepare-fixture";
+    assert!(store
+        .acquire_owner(MessageStage::Seq, TEST_SHARD, seed_owner)
+        .await
+        .unwrap());
     let prepared_backlog = store
-        .prepare_sequence(room_backlog, message_backlog, event_backlog)
+        .prepare_sequence(
+            room_backlog,
+            message_backlog,
+            event_backlog,
+            TEST_SHARD,
+            seed_owner,
+        )
         .await
         .expect("seed pre-cutover prepared sequence");
     assert_eq!(prepared_backlog.room_seq, 1);
+    assert!(store
+        .release_owner(MessageStage::Seq, TEST_SHARD, seed_owner)
+        .await
+        .unwrap());
 
     let flags = ClientMessageFlags::default();
     let v1_event = accepted_envelope(
@@ -829,8 +844,8 @@ async fn v1_backlog_and_v2_switch_survive_real_nats_restart_without_loss() {
         .await;
     }
 
-    // Take the first delivery of both accepted events without ACKing. These
-    // deliveries and the broker's JetStream state must survive the real restart.
+    // Take the first delivery without ACKing. The pending item and the
+    // following buffered inputs must survive the real restart.
     {
         let stream = setup_js
             .get_stream(STREAM_MESSAGE_TO_REDIS)
@@ -840,8 +855,8 @@ async fn v1_backlog_and_v2_switch_survive_real_nats_restart_without_loss() {
             .get_consumer::<pull::Config>(&consumer_for(MessageStage::Seq, TEST_SHARD))
             .await
             .expect("message-seq test consumer");
-        let first = fetch_messages(&consumer, 2, Duration::from_secs(10)).await;
-        assert_eq!(first.len(), 2, "both v1 accepted events delivered once");
+        let first = fetch_messages(&consumer, 1, Duration::from_secs(10)).await;
+        assert_eq!(first.len(), 1, "first v1 accepted event delivered once");
         assert!(first
             .iter()
             .all(|message| message.info().expect("message info").delivered == 1));
@@ -867,8 +882,8 @@ async fn v1_backlog_and_v2_switch_survive_real_nats_restart_without_loss() {
             .get_consumer::<pull::Config>(&consumer_for(MessageStage::Seq, TEST_SHARD))
             .await
             .expect("recovered message-seq test consumer");
-        let redelivered = fetch_messages(&consumer, 2, Duration::from_secs(15)).await;
-        assert_eq!(redelivered.len(), 2, "redelivery after broker restart");
+        let redelivered = fetch_messages(&consumer, 1, Duration::from_secs(15)).await;
+        assert_eq!(redelivered.len(), 1, "redelivery after broker restart");
         assert!(redelivered
             .iter()
             .all(|message| message.info().expect("message info").delivered >= 2));

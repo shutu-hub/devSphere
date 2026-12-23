@@ -786,14 +786,14 @@ async fn expanded_file_attachments_survive_pre_persistence_and_confirm_release()
         ("image", "attachment.png", png, "image payload"),
         (
             "voice",
-            "voice-note.ogg",
-            b"OggS\x00\x02syncwave voice attachment".to_vec(),
+            "voice-note.wav",
+            wav_voice_fixture(250),
             "voice payload",
         ),
         (
             "video",
             "clip.mp4",
-            b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2".to_vec(),
+            mp4_video_fixture(1_500),
             "video payload",
         ),
         (
@@ -1253,4 +1253,46 @@ async fn expanded_file_attachments_survive_pre_persistence_and_confirm_release()
     deps.close().await;
     collab_pool.close().await;
     files_pool.close().await;
+}
+
+fn wav_voice_fixture(duration_ms: u32) -> Vec<u8> {
+    let byte_rate = 16_000u32;
+    let data_len = byte_rate * duration_ms / 1_000;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+    bytes.extend_from_slice(b"WAVE");
+    bytes.extend_from_slice(b"fmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&16_000u32.to_le_bytes());
+    bytes.extend_from_slice(&byte_rate.to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_len.to_le_bytes());
+    bytes.extend(std::iter::repeat_n(0u8, data_len as usize));
+    bytes
+}
+
+fn mp4_video_fixture(duration_ms: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&24u32.to_be_bytes());
+    bytes.extend_from_slice(b"ftyp");
+    bytes.extend_from_slice(b"isom");
+    bytes.extend_from_slice(&0u32.to_be_bytes());
+    bytes.extend_from_slice(b"isom");
+    bytes.extend_from_slice(b"iso2");
+    let mut mvhd = vec![0u8; 100];
+    mvhd[12..16].copy_from_slice(&1_000u32.to_be_bytes());
+    mvhd[16..20].copy_from_slice(&duration_ms.to_be_bytes());
+    let mut moov = Vec::new();
+    moov.extend_from_slice(&(8u32 + 8 + mvhd.len() as u32).to_be_bytes());
+    moov.extend_from_slice(b"moov");
+    moov.extend_from_slice(&(8u32 + mvhd.len() as u32).to_be_bytes());
+    moov.extend_from_slice(b"mvhd");
+    moov.extend_from_slice(&mvhd);
+    bytes.extend_from_slice(&moov);
+    bytes
 }

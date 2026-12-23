@@ -912,15 +912,24 @@ impl HintObserver {
 async fn read_lease_value(
     connection: &mut redis::aio::MultiplexedConnection,
     connection_id: SnowflakeId,
-) -> Value {
+) -> (SnowflakeId, String, bool) {
     let key = format!("syncwave:realtime:lease:{connection_id}");
-    let raw: Option<String> = redis::cmd("GET")
+    let raw: Option<Vec<u8>> = redis::cmd("GET")
         .arg(&key)
         .query_async(connection)
         .await
         .expect("read realtime Redis lease");
     let raw = raw.expect("realtime lease must exist");
-    serde_json::from_str(&raw).expect("realtime lease must be JSON")
+    assert!(raw.len() >= 43, "realtime lease header");
+    let stored_id = i64::from_be_bytes(raw[0..8].try_into().unwrap());
+    assert_eq!(stored_id, connection_id.get());
+    let user_id = SnowflakeId::from_raw(i64::from_be_bytes(raw[8..16].try_into().unwrap()))
+        .expect("positive lease user ID");
+    let platform_offset = 43 + usize::from(raw[41]);
+    assert_eq!(raw.len(), platform_offset + usize::from(raw[42]));
+    let platform = String::from_utf8(raw[platform_offset..].to_vec()).expect("lease platform");
+    assert!(raw[40] <= 1, "realtime lease background flag");
+    (user_id, platform, raw[40] == 1)
 }
 
 async fn wait_all_offline(
@@ -1321,10 +1330,11 @@ async fn real_dual_gateway_presence_http_and_subscriptions_are_consistent() {
         .get_multiplexed_async_connection()
         .await
         .expect("connect realtime business Redis");
-    let lease = read_lease_value(&mut redis_connection, t_reconnect_ws.connection_id()).await;
-    assert_eq!(lease["user_id"], target.id.to_string());
-    assert_eq!(lease["platform"], "win32");
-    assert_eq!(lease["background"], true);
+    let (user_id, platform, background) =
+        read_lease_value(&mut redis_connection, t_reconnect_ws.connection_id()).await;
+    assert_eq!(user_id, target.id);
+    assert_eq!(platform, "win32");
+    assert!(background);
     a_ws.expect_no_update().await;
     b_ws.expect_no_update().await;
     let status = online_status(
@@ -1396,9 +1406,10 @@ async fn real_dual_gateway_presence_http_and_subscriptions_are_consistent() {
     assert_updated(&update, target.id, &expected_web);
     let update = b_ws.expect_update().await;
     assert_updated(&update, target.id, &expected_web);
-    let lease = read_lease_value(&mut redis_connection, t_after_revoke_ws.connection_id()).await;
-    assert_eq!(lease["platform"], "web");
-    assert_eq!(lease["background"], false);
+    let (_, platform, background) =
+        read_lease_value(&mut redis_connection, t_after_revoke_ws.connection_id()).await;
+    assert_eq!(platform, "web");
+    assert!(!background);
 
     let snapshot = a_ws.subscribe("sub-a-unsub", &[], &[target.id]).await;
     assert_snapshot(

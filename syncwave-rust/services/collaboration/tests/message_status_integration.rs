@@ -194,6 +194,7 @@ fn accepted_record(message_id: SnowflakeId, event_id: SnowflakeId) -> Idempotenc
         state: IdempotencyState::Accepted,
         request_fingerprint_version: 2,
         request_hash: "ab".repeat(32),
+        notification_policy_hash: None,
         message_id,
         event_id,
         created_at: now,
@@ -201,6 +202,7 @@ fn accepted_record(message_id: SnowflakeId, event_id: SnowflakeId) -> Idempotenc
         claim_until_ms: 0,
         room_acl_version: Some(1),
         sender_membership_epoch: Some(1),
+        private_chat: None,
         accepted_at: Some(now),
     }
 }

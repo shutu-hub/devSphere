@@ -314,7 +314,7 @@ fn enqueued_count(stdout: &str) -> u64 {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires isolated real PostgreSQL with all 12 Collaboration migrations"]
+#[ignore = "requires isolated real PostgreSQL with all current final Collaboration migrations"]
 async fn search_projection_is_durable_retryable_rebuildable_and_permission_safe() {
     let pg_url = required("SYNCWAVE_POSTGRES_URL");
     let pool = PgPoolOptions::new()

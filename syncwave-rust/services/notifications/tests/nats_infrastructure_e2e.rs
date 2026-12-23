@@ -8,7 +8,7 @@ use async_nats::jetstream::{
 use futures_util::StreamExt;
 use std::time::Duration;
 
-const STREAM_INTENTS: &str = "SYNCWAVE_NOTIFICATION_INTENTS";
+const STREAM_INTENTS: &str = "SYNCWAVE_NOTIFICATION_FANOUT";
 const STREAM_DLQ: &str = "SYNCWAVE_NOTIFICATION_DLQ";
 const NODE_STREAM: &str = "SYNCWAVE_MESSAGE_TO_PUSH";
 
@@ -61,6 +61,8 @@ async fn notification_streams_consumers_and_acl_are_real() {
     let notifications_js = jetstream::new(notifications.clone());
     let push = connect(push_user, &push_password, &url).await;
     let push_js = jetstream::new(push.clone());
+    let outbox = connect("outbox", &required("NATS_OUTBOX_PASSWORD"), &url).await;
+    let outbox_js = jetstream::new(outbox);
 
     let intents = notifications_js
         .get_stream(STREAM_INTENTS)
@@ -69,7 +71,7 @@ async fn notification_streams_consumers_and_acl_are_real() {
     let intents_info = intents.cached_info();
     assert_eq!(
         intents_info.config.subjects,
-        vec!["events.notification.intent.>".to_string()]
+        vec!["events.notification.fanout.>".to_string()]
     );
     assert_eq!(intents_info.config.retention, RetentionPolicy::WorkQueue);
     assert_eq!(intents_info.config.discard, DiscardPolicy::New);
@@ -89,7 +91,7 @@ async fn notification_streams_consumers_and_acl_are_real() {
     assert_eq!(dlq_info.config.storage, StorageType::File);
 
     for shard in 0..shards {
-        let name = format!("notification-intent-{shard}");
+        let name = format!("notification-fanout-{shard}");
         let consumer = intents
             .get_consumer::<pull::Config>(&name)
             .await
@@ -98,12 +100,12 @@ async fn notification_streams_consumers_and_acl_are_real() {
         assert_eq!(config.durable_name.as_deref(), Some(name.as_str()));
         assert_eq!(config.ack_policy, AckPolicy::Explicit);
         assert_eq!(config.ack_wait, Duration::from_secs(30));
-        assert_eq!(config.max_deliver, 10);
+        assert_eq!(config.max_deliver, -1);
         assert_eq!(config.max_ack_pending, 1);
         assert_eq!(config.deliver_policy, DeliverPolicy::All);
         assert_eq!(
             config.filter_subject,
-            format!("events.notification.intent.{shard}")
+            format!("events.notification.fanout.{shard}")
         );
         assert!(config.filter_subjects.is_empty());
     }
@@ -117,17 +119,13 @@ async fn notification_streams_consumers_and_acl_are_real() {
         "notifications must not read the message stream",
     )
     .await;
-    let push_intent_stream = push_js
-        .get_stream(STREAM_INTENTS)
-        .await
-        .expect("realtime-push may read only the intent stream info it publishes to");
-    assert!(
-        push_intent_stream
-            .get_consumer::<pull::Config>("notification-intent-0")
-            .await
-            .is_err(),
-        "realtime-push must not consume notification shard consumers"
-    );
+    get_stream_denied(&push_js, STREAM_INTENTS, "realtime-push cannot read notification fan-out").await;
+    publish_denied(
+        &push_js,
+        "events.notification.fanout.0",
+        "realtime-push cannot publish notification fan-out",
+    )
+    .await;
     publish_denied(
         &push_js,
         "events.notification.dlq.0",
@@ -136,7 +134,7 @@ async fn notification_streams_consumers_and_acl_are_real() {
     .await;
     publish_denied(
         &notifications_js,
-        "events.notification.intent.0",
+        "events.notification.fanout.0",
         "notifications must not publish intent messages",
     )
     .await;
@@ -169,7 +167,7 @@ async fn notification_streams_consumers_and_acl_are_real() {
         intents
             .create_consumer(pull::Config {
                 durable_name: Some(format!("notifications-forbidden-{}", std::process::id())),
-                filter_subject: "events.notification.intent.0".to_string(),
+                filter_subject: "events.notification.fanout.0".to_string(),
                 ..Default::default()
             })
             .await
@@ -181,18 +179,18 @@ async fn notification_streams_consumers_and_acl_are_real() {
         "notifications must not create durable consumers"
     );
 
-    // Real producer/consumer path: realtime-push publishes an intent with a
+    // Real producer/consumer path: Collaboration Outbox publishes with a
     // JetStream PubAck; notifications consumes it through the durable shard
     // consumer and acknowledges it.
     let payload = format!("notifications-acl-probe-{}", std::process::id()).into_bytes();
-    let ack = push_js
-        .publish("events.notification.intent.0", payload.clone().into())
+    let ack = outbox_js
+        .publish("events.notification.fanout.0", payload.clone().into())
         .await
-        .expect("realtime-push may publish offline intents");
+        .expect("Collaboration Outbox may publish notification fan-out");
     ack.await.expect("intent publish PubAck");
 
     let consumer = intents
-        .get_consumer::<pull::Config>("notification-intent-0")
+        .get_consumer::<pull::Config>("notification-fanout-0")
         .await
         .expect("notifications consumer handle");
     let mut batch = consumer
@@ -201,7 +199,7 @@ async fn notification_streams_consumers_and_acl_are_real() {
         .expires(Duration::from_secs(5))
         .messages()
         .await
-        .expect("pull request on notification-intent-0");
+        .expect("pull request on notification-fanout-0");
     let message = batch
         .next()
         .await

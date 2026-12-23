@@ -37,7 +37,7 @@ use syncwave_collaboration::{
         EVENT_MESSAGE_ACCEPTED, EVENT_MESSAGE_CREATED, EVENT_MESSAGE_EPHEMERAL,
         MESSAGE_SCHEMA_VERSION, STREAM_MESSAGE_DLQ,
     },
-    message_store::{AcceptedMarker, MessageStore, MessageStoreError},
+    message_store::{AcceptedMarker, CachedMessage, MessageStore, MessageStoreError},
     message_transfer,
     message_worker::{connect_runtime_postgres, get_consumer},
 };
@@ -95,7 +95,7 @@ fn test_consumer_config(name: &str, subject: String) -> pull::Config {
         durable_name: Some(name.to_string()),
         ack_policy: AckPolicy::Explicit,
         ack_wait: CONSUMER_ACK_WAIT,
-        max_ack_pending: 2,
+        max_ack_pending: 1,
         max_deliver: -1,
         deliver_policy: DeliverPolicy::All,
         filter_subject: subject,
@@ -427,7 +427,7 @@ async fn history_and_ephemeral_dispatch_redelivery_and_prepared_recovery_are_rea
     let generator = IdGenerator::new(IdNamespace::Test, 6399).expect("test id generator");
     let ephemeral_room = room_for_shard(&generator, &store, SHARD_HISTORY).await;
     let persistent_room = room_for_shard(&generator, &store, SHARD_HISTORY).await;
-    let persisted_redelivery_room = room_for_shard(&generator, &store, SHARD_REDELIVERY).await;
+    let persisted_redelivery_room = room_for_shard(&generator, &store, SHARD_HISTORY).await;
     let prepared_recovery_room = room_for_shard(&generator, &store, SHARD_REDELIVERY).await;
 
     let ephemeral_event =
@@ -448,15 +448,66 @@ async fn history_and_ephemeral_dispatch_redelivery_and_prepared_recovery_are_rea
     );
 
     insert_persisted_message(&pool, &persisted_redelivery_event.data).await;
+    let seed_owner = "dispatch-prepare-fixture";
+    assert!(store
+        .acquire_owner(MessageStage::Seq, SHARD_REDELIVERY, seed_owner)
+        .await
+        .unwrap());
+    let seed = &prepared_recovery_event.data;
+    assert_eq!(
+        store
+            .prepare_sequence(
+                prepared_recovery_room,
+                seed.message_id,
+                prepared_recovery_event.event_id,
+                SHARD_REDELIVERY,
+                "displaced-owner",
+            )
+            .await
+            .unwrap_err(),
+        MessageStoreError::OwnerLost,
+    );
     let prepared = store
         .prepare_sequence(
             prepared_recovery_room,
             prepared_recovery_event.data.message_id,
             prepared_recovery_event.event_id,
+            SHARD_REDELIVERY,
+            seed_owner,
         )
         .await
         .expect("seed crashed sequence preparation");
     assert_eq!(prepared.room_seq, 1);
+    let cache = CachedMessage {
+        id: seed.message_id,
+        room_id: seed.room_id,
+        room_seq: prepared.room_seq,
+        sender_id: seed.sender_id,
+        client_msg_id: seed.client_msg_id.clone(),
+        content_type: seed.content_type.clone(),
+        content: seed.content.clone(),
+        version: 1,
+        recalled_at: None,
+        recalled_by: None,
+        created_at: seed.created_at,
+        updated_at: seed.created_at,
+    };
+    assert_eq!(
+        store
+            .cache_message(&cache, SHARD_REDELIVERY, "displaced-owner")
+            .await
+            .unwrap_err(),
+        MessageStoreError::OwnerLost,
+    );
+    assert!(store
+        .cached_message(cache.room_id, cache.room_seq)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(store
+        .release_owner(MessageStage::Seq, SHARD_REDELIVERY, seed_owner)
+        .await
+        .unwrap());
     store
         .write_accepted_marker(
             ephemeral_event.data.message_id,
@@ -470,38 +521,26 @@ async fn history_and_ephemeral_dispatch_redelivery_and_prepared_recovery_are_rea
         .await
         .expect("seed accepted read-through marker");
 
-    // Both inputs are written to the real to_redis stream before the worker
-    // exists. Fetch them once without acking, then let the broker redeliver
-    // them. The worker therefore receives delivered > 1 for both.
-    publish_accepted(&api_js, SHARD_REDELIVERY, &persisted_redelivery_event).await;
-    publish_accepted(&api_js, SHARD_REDELIVERY, &prepared_recovery_event).await;
-
-    let seq_redelivery = get_consumer(&setup_client, MessageStage::Seq, SHARD_REDELIVERY)
-        .await
-        .expect("real seq consumer for test shard");
-    let first_batch = fetch_messages(&seq_redelivery, 2, Duration::from_secs(10)).await;
-    assert_eq!(first_batch.len(), 2, "first JetStream delivery");
-    assert!(first_batch.iter().all(|message| delivered(message) == 1));
-    drop(first_batch);
-    tokio::time::sleep(CONSUMER_ACK_WAIT + Duration::from_millis(500)).await;
-
-    let second_batch = fetch_messages(&seq_redelivery, 2, Duration::from_secs(10)).await;
-    assert_eq!(second_batch.len(), 2, "redelivered JetStream batch");
-    assert!(
-        second_batch.iter().all(|message| delivered(message) >= 2),
-        "real JetStream redelivery count must advance"
-    );
-    let redelivered_ids: Vec<String> = second_batch
-        .iter()
-        .map(|message| {
-            let envelope: MessageEnvelope<MessageAcceptedData> =
-                serde_json::from_slice(&message.payload).expect("redelivered accepted envelope");
-            envelope.data.message_id.to_string()
-        })
-        .collect();
-    assert!(redelivered_ids.contains(&persisted_redelivery_event.data.message_id.to_string()));
-    assert!(redelivered_ids.contains(&prepared_recovery_event.data.message_id.to_string()));
-    drop(second_batch);
+    // Deliver each input without ACK on its own shard, then let the real
+    // broker redeliver. The worker starts with the production pending limit.
+    for (shard, accepted) in [
+        (SHARD_HISTORY, &persisted_redelivery_event),
+        (SHARD_REDELIVERY, &prepared_recovery_event),
+    ] {
+        publish_accepted(&api_js, shard, accepted).await;
+        let consumer = get_consumer(&setup_client, MessageStage::Seq, shard)
+            .await
+            .expect("real seq consumer for test shard");
+        let first = wait_for_event(&consumer, "first delivery", Duration::from_secs(10)).await;
+        assert_eq!(delivered(&first), 1);
+        drop(first);
+        tokio::time::sleep(CONSUMER_ACK_WAIT + Duration::from_millis(500)).await;
+        let replay = wait_for_event(&consumer, "broker redelivery", Duration::from_secs(10)).await;
+        assert!(delivered(&replay) >= 2);
+        let envelope: MessageEnvelope<MessageAcceptedData> =
+            serde_json::from_slice(&replay.payload).expect("redelivered accepted envelope");
+        assert_eq!(envelope.data.message_id, accepted.data.message_id);
+    }
 
     env::set_var("SYNCWAVE_MESSAGE_SHARDS", TEST_SHARDS.to_string());
     env::set_var("SYNCWAVE_MESSAGE_SHARD_START", SHARD_HISTORY.to_string());
@@ -536,6 +575,12 @@ async fn history_and_ephemeral_dispatch_redelivery_and_prepared_recovery_are_rea
     let persist_redelivery = get_consumer(&persist_client, MessageStage::Persist, SHARD_REDELIVERY)
         .await
         .expect("redelivery persist consumer");
+    assert!(fetch_messages(&push_history, 1, Duration::from_secs(1))
+        .await
+        .is_empty());
+    assert!(fetch_messages(&persist_history, 1, Duration::from_secs(1))
+        .await
+        .is_empty());
 
     // Prepared recovery: the worker must reuse the seeded sequence and publish
     // one created event to both branches. The persisted redelivery input must

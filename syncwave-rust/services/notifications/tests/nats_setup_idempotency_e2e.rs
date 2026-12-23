@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-const STREAM_INTENTS: &str = "SYNCWAVE_NOTIFICATION_INTENTS";
+const STREAM_INTENTS: &str = "SYNCWAVE_NOTIFICATION_FANOUT";
 const STREAM_DLQ: &str = "SYNCWAVE_NOTIFICATION_DLQ";
 
 fn required(name: &str) -> String {
@@ -91,13 +91,13 @@ async fn nats_setup_rerun_is_idempotent_and_retains_real_notification_consumers(
             "setup attempt {run} did not confirm all notification shard consumers: {stdout}"
         );
         assert!(
-            stdout.contains("ack_wait 30s, max_ack_pending=1, max_deliver=10"),
+            stdout.contains("ack_wait 30s, max_ack_pending=1, max_deliver=-1"),
             "setup attempt {run} did not confirm consumer policy: {stdout}"
         );
         println!("task-9.11 nats_p1_setup attempt {run} output:\n{stdout}");
         if run == 2 {
             assert!(
-                stdout.contains("updated stream SYNCWAVE_NOTIFICATION_INTENTS"),
+                stdout.contains("updated stream SYNCWAVE_NOTIFICATION_FANOUT"),
                 "second setup attempt must update existing streams idempotently: {stdout}"
             );
         }
@@ -118,7 +118,7 @@ async fn nats_setup_rerun_is_idempotent_and_retains_real_notification_consumers(
     let intents_info = intents.cached_info();
     assert_eq!(
         intents_info.config.subjects,
-        vec!["events.notification.intent.>".to_string()]
+        vec!["events.notification.fanout.>".to_string()]
     );
     assert_eq!(intents_info.config.retention, RetentionPolicy::WorkQueue);
     assert_eq!(intents_info.config.discard, DiscardPolicy::New);
@@ -137,7 +137,7 @@ async fn nats_setup_rerun_is_idempotent_and_retains_real_notification_consumers(
     assert_eq!(dlq_info.config.storage, StorageType::File);
 
     for shard in 0..shards {
-        let name = format!("notification-intent-{shard}");
+        let name = format!("notification-fanout-{shard}");
         let consumer = intents
             .get_consumer::<pull::Config>(&name)
             .await
@@ -146,12 +146,12 @@ async fn nats_setup_rerun_is_idempotent_and_retains_real_notification_consumers(
         assert_eq!(config.durable_name.as_deref(), Some(name.as_str()));
         assert_eq!(config.ack_policy, AckPolicy::Explicit);
         assert_eq!(config.ack_wait, Duration::from_secs(30));
-        assert_eq!(config.max_deliver, 10);
+        assert_eq!(config.max_deliver, -1);
         assert_eq!(config.max_ack_pending, 1);
         assert_eq!(config.deliver_policy, DeliverPolicy::All);
         assert_eq!(
             config.filter_subject,
-            format!("events.notification.intent.{shard}")
+            format!("events.notification.fanout.{shard}")
         );
         assert!(config.filter_subjects.is_empty());
     }

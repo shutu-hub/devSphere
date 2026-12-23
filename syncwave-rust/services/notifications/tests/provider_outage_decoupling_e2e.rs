@@ -45,8 +45,9 @@ const JPUSH_MASTER_SECRET: &str = "task99-jpush-secret";
 const JPUSH_PUSH_INTENT: &str = "intent:#Intent;end";
 const OWNER_TTL_MS: u64 = 9_000;
 const OWNER_HEARTBEAT_MS: u64 = 3_000;
-const TASK_LEASE_MS: u64 = 3_000;
-const HTTP_TIMEOUT_MS: u64 = 1_500;
+const TASK_LEASE_MS: u64 = 8_000;
+// Windows can take about two seconds to report a refused loopback connection.
+const HTTP_TIMEOUT_MS: u64 = 5_000;
 const TASK_INITIAL_BACKOFF_MS: u64 = 30_000;
 const TASK_MAX_BACKOFF_MS: u64 = 60_000;
 const TASK_DISPATCH_INTERVAL_MS: u64 = 100;
@@ -459,7 +460,17 @@ impl ManagedChild {
     fn spawn(label: &'static str, binary: &Path, env_map: BTreeMap<String, String>) -> Self {
         let mut command = Command::new(binary);
         command.env_clear();
-        for name in ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL"] {
+        for name in [
+            "PATH",
+            "HOME",
+            "TMPDIR",
+            "LANG",
+            "LC_ALL",
+            "SystemRoot",
+            "SystemDrive",
+            "TEMP",
+            "TMP",
+        ] {
             if let Ok(value) = env::var(name) {
                 command.env(name, value);
             }
@@ -477,6 +488,26 @@ impl ManagedChild {
             panic!("{} exited early: {status}", self.label);
         }
     }
+}
+
+fn outbox_env(shards: u32) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        (
+            "SYNCWAVE_POSTGRES_URL".into(),
+            required("SYNCWAVE_TEST_COLLABORATION_POSTGRES_URL"),
+        ),
+        (
+            "SYNCWAVE_NATS_URL".into(),
+            required("SYNCWAVE_TEST_NATS_URL"),
+        ),
+        ("SYNCWAVE_OUTBOX_NATS_USER".into(), "outbox".into()),
+        (
+            "SYNCWAVE_OUTBOX_NATS_PASSWORD".into(),
+            required("NATS_OUTBOX_PASSWORD"),
+        ),
+        ("SYNCWAVE_MESSAGE_SHARDS".into(), shards.to_string()),
+        ("RUST_LOG".into(), "info".into()),
+    ])
 }
 
 impl Drop for ManagedChild {
@@ -983,6 +1014,696 @@ async fn wait_provider_retry_tasks(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fanout_restarts_after_a_committed_page_and_rechecks_modified_membership() {
+    let identity = required("SYNCWAVE_TEST_IDENTITY_URL");
+    let collaboration = required("SYNCWAVE_TEST_COLLABORATION_URL");
+    let db = connect_postgres(&required("SYNCWAVE_TEST_NOTIFICATIONS_POSTGRES_URL")).await;
+    let mut redis = connect_redis(&required("SYNCWAVE_TEST_NOTIFICATIONS_REDIS_URL")).await;
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap();
+    let sender = create_user(&client, &identity, &["web"]).await;
+    let first = create_user(&client, &identity, &["ios"]).await;
+    let mut members = futures_util::stream::iter(0..100)
+        .map(|_| create_user(&client, &identity, &["web"]))
+        .buffer_unordered(6)
+        .collect::<Vec<_>>()
+        .await;
+    let removed = create_user(&client, &identity, &["ios"]).await;
+    let retained = create_user(&client, &identity, &["ios"]).await;
+    members.sort_by_key(|user| user.id);
+    let first_page_end = members[98].id;
+    assert!(first.id < members[0].id && members[99].id < removed.id && removed.id < retained.id);
+    let candidates = [(&first, "ios"), (&removed, "ios"), (&retained, "ios")]
+        .into_iter()
+        .chain(members.iter().map(|user| (user, "web")))
+        .collect::<Vec<_>>();
+    futures_util::stream::iter(candidates.iter())
+        .map(|(user, platform)| {
+            make_friends(
+                &client,
+                &collaboration,
+                sender.token("web"),
+                user.token(platform),
+                user.id,
+            )
+        })
+        .buffer_unordered(6)
+        .collect::<Vec<_>>()
+        .await;
+    let ids = IdGenerator::new(IdNamespace::Test, TEST_ID_INSTANCE).unwrap();
+    for user in [&first, &removed, &retained] {
+        insert_jpush_token(&db, &ids, user, "ios").await;
+    }
+    let member_ids = candidates
+        .iter()
+        .map(|(user, _)| user.id)
+        .collect::<Vec<_>>();
+    let room = create_group(
+        &client,
+        &collaboration,
+        sender.token("web"),
+        &unique("fanout-resume-"),
+        &member_ids,
+    )
+    .await;
+    let shards: u32 = required("SYNCWAVE_TEST_COLLABORATION_SHARDS")
+        .parse()
+        .unwrap();
+    let owner = notification_owner_key(shard_for_room(room, shards));
+    let unavailable_provider = format!("http://127.0.0.1:{}/v3/push", free_unused_port());
+    let mut worker_env = notifications_worker_env(shards, &unavailable_provider);
+    worker_env.insert(
+        "SYNCWAVE_NOTIFICATIONS_SWEEP_INTERVAL_MS".into(),
+        "10000".into(),
+    );
+    let binary = PathBuf::from(env!("CARGO_BIN_EXE_notifications-worker"));
+    let mut worker = ManagedChild::spawn("fanout-first-page", &binary, worker_env.clone());
+    wait_owner_key(&mut redis, &owner, &mut worker, "first fanout process").await;
+    let (message_id, _) = send_accepted(
+        &client,
+        &collaboration,
+        sender.token("web"),
+        room,
+        "local notification fanout cursor",
+    )
+    .await;
+
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    let saved_generation = loop {
+        worker.assert_running();
+        let row: Option<(String, Option<SnowflakeId>, i64, i32)> = sqlx::query_as(
+            "SELECT state, after_user_id, generation, targets FROM notification_fanouts WHERE message_id = $1",
+        ).bind(message_id).fetch_optional(&db).await.unwrap();
+        if let Some((state, Some(cursor), generation, targets)) = row {
+            assert_eq!(state, "pending");
+            assert_eq!(cursor, first_page_end);
+            assert_eq!(targets, 1);
+            break generation;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the first durable fanout page must commit"
+        );
+        sleep(Duration::from_millis(50)).await;
+    };
+    drop(worker);
+    let original_intent: SnowflakeId = sqlx::query_scalar(
+        "SELECT intent_id FROM notification_intents WHERE message_id = $1 AND target_user_id = $2",
+    )
+    .bind(message_id)
+    .bind(first.id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    http_json(
+        &client,
+        Method::DELETE,
+        format!(
+            "{collaboration}/v1/rooms/{room}/members/{}?expected_epoch=1",
+            removed.id
+        ),
+        Some(sender.token("web")),
+        None,
+        "remove second-page recipient",
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+
+    wait_for_owner_release(&mut redis, &owner).await;
+    worker_env.insert(
+        "SYNCWAVE_NOTIFICATIONS_SWEEP_INTERVAL_MS".into(),
+        SWEEP_INTERVAL_MS.to_string(),
+    );
+    let mut worker = ManagedChild::spawn("fanout-resume-page", &binary, worker_env);
+    wait_owner_key(&mut redis, &owner, &mut worker, "resumed fanout process").await;
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    loop {
+        worker.assert_running();
+        let (state, generation, targets): (String, i64, i32) = sqlx::query_as(
+            "SELECT state, generation, targets FROM notification_fanouts WHERE message_id = $1",
+        )
+        .bind(message_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        if state == "expanded" {
+            assert_eq!(
+                generation,
+                saved_generation + 1,
+                "resume from the saved page"
+            );
+            assert_eq!(targets, 2);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the resumed fanout must reach the last page"
+        );
+        sleep(Duration::from_millis(50)).await;
+    }
+    let intents: Vec<(SnowflakeId, SnowflakeId)> = sqlx::query_as(
+        "SELECT target_user_id, intent_id FROM notification_intents WHERE message_id = $1 ORDER BY target_user_id",
+    ).bind(message_id).fetch_all(&db).await.unwrap();
+    assert_eq!(intents.len(), 2);
+    assert_eq!(intents[0], (first.id, original_intent));
+    assert_eq!(intents[1].0, retained.id);
+    let tasks: Vec<SnowflakeId> = sqlx::query_scalar(
+        "SELECT target_user_id FROM notification_tasks WHERE message_id = $1 ORDER BY target_user_id",
+    ).bind(message_id).fetch_all(&db).await.unwrap();
+    assert_eq!(tasks, vec![first.id, retained.id]);
+    eprintln!(
+        "fanout process restart: committed cursor preserved, 2 tasks, revoked recipient omitted"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "run explicitly in the Windows notification capacity fixture after quiescing its default worker"]
+async fn fanout_expands_a_500_member_room_with_offline_devices() {
+    const OFFLINE_DEVICES: usize = 120;
+    const MESSAGES: usize = 10;
+    let identity = required("SYNCWAVE_TEST_IDENTITY_URL");
+    let collaboration = required("SYNCWAVE_TEST_COLLABORATION_URL");
+    let realtime = required("SYNCWAVE_TEST_REALTIME_URL");
+    assert_eq!(identity, "http://127.0.0.1:38101");
+    assert_eq!(collaboration, "http://127.0.0.1:38102");
+    assert_eq!(realtime, "http://127.0.0.1:38104");
+    let notifications_url = required("SYNCWAVE_TEST_NOTIFICATIONS_POSTGRES_URL");
+    let collaboration_url = required("SYNCWAVE_TEST_COLLABORATION_POSTGRES_URL");
+    for raw in [&notifications_url, &collaboration_url] {
+        let url = Url::parse(raw).expect("fixture PostgreSQL URL");
+        assert_eq!(url.host_str(), Some("127.0.0.1"));
+        assert_eq!(url.port(), Some(38132));
+    }
+    let notifications_db = connect_postgres(&notifications_url).await;
+    let collaboration_db = connect_postgres(&collaboration_url).await;
+    let mut redis = connect_redis(&required("SYNCWAVE_TEST_NOTIFICATIONS_REDIS_URL")).await;
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap();
+
+    let burst = env::var("SYNCWAVE_TEST_FANOUT_OFFLINE_BURST").as_deref() == Ok("1");
+    let dual_gateway = env::var("SYNCWAVE_TEST_FANOUT_DUAL_GATEWAY").as_deref() == Ok("1");
+    assert!(!dual_gateway || burst);
+    let platforms: &[&str] = if dual_gateway {
+        &["ios", "web"]
+    } else {
+        &["ios"]
+    };
+    let sender = create_user(&client, &identity, &["web"]).await;
+    let receiver = create_user(&client, &identity, &["web"]).await;
+    let mut offline = futures_util::stream::iter(0..498)
+        .map(|_| create_user(&client, &identity, platforms))
+        .buffer_unordered(12)
+        .collect::<Vec<_>>()
+        .await;
+    offline.sort_by_key(|user| user.id);
+    let members = std::iter::once((&receiver, "web"))
+        .chain(offline.iter().map(|user| (user, "ios")))
+        .collect::<Vec<_>>();
+    futures_util::stream::iter(members.iter())
+        .map(|(member, platform)| {
+            make_friends(
+                &client,
+                &collaboration,
+                sender.token("web"),
+                member.token(platform),
+                member.id,
+            )
+        })
+        .buffer_unordered(12)
+        .collect::<Vec<_>>()
+        .await;
+    let ids = IdGenerator::new(IdNamespace::Test, TEST_ID_INSTANCE).unwrap();
+    let mut eligible = Vec::new();
+    for member in offline.iter().step_by(4).take(OFFLINE_DEVICES) {
+        insert_jpush_token(&notifications_db, &ids, member, "ios").await;
+        eligible.push(member.id);
+    }
+    assert_eq!(eligible.len(), OFFLINE_DEVICES);
+    let member_ids = members.iter().map(|(user, _)| user.id).collect::<Vec<_>>();
+    let room = create_group(
+        &client,
+        &collaboration,
+        sender.token("web"),
+        &unique("fanout-load-"),
+        &member_ids,
+    )
+    .await;
+    let mut online_connections = Vec::new();
+    if dual_gateway {
+        let users = std::iter::once(&sender)
+            .chain(std::iter::once(&receiver))
+            .chain(offline.iter())
+            .collect::<Vec<_>>();
+        assert_eq!(users.len(), 500);
+        let connections = futures_util::stream::iter(users.into_iter().enumerate())
+            .map(|(index, user)| {
+                let client = &client;
+                let identity = &identity;
+                let endpoint = if index < 250 {
+                    "http://127.0.0.1:38103"
+                } else {
+                    realtime.as_str()
+                };
+                async move {
+                    let socket = open_ws(client, identity, endpoint, user, "web").await;
+                    (index, user.id, socket)
+                }
+            })
+            .buffer_unordered(24)
+            .collect::<Vec<_>>()
+            .await;
+        let mut ids = std::collections::BTreeSet::new();
+        let mut per_gateway = [0, 0];
+        for (index, user, socket) in connections {
+            {
+                let frames = socket.frames.lock().expect("gateway probe frames");
+                let ready = frames
+                    .iter()
+                    .find(|frame| frame["type"] == "connection.ready")
+                    .unwrap();
+                assert_eq!(snowflake(&ready["user_id"]), user);
+                assert!(ids.insert(snowflake(&ready["connection_id"])));
+            }
+            per_gateway[usize::from(index >= 250)] += 1;
+            online_connections.push(socket);
+        }
+        assert_eq!(per_gateway, [250, 250]);
+    } else {
+        online_connections.push(open_ws(&client, &identity, &realtime, &receiver, "web").await);
+    }
+    let shards = required("SYNCWAVE_TEST_COLLABORATION_SHARDS")
+        .parse::<u32>()
+        .unwrap();
+    assert_eq!(shards, 16);
+    let local_provider = format!("http://127.0.0.1:{}/v3/push", free_unused_port());
+    let binary = PathBuf::from(required("SYNCWAVE_TEST_PINNED_NOTIFICATIONS_WORKER"));
+    let mut worker_env = notifications_worker_env(shards, &local_provider);
+    if burst {
+        worker_env.remove("SYNCWAVE_NOTIFICATIONS_SWEEP_INTERVAL_MS");
+        worker_env.remove("SYNCWAVE_NOTIFICATIONS_TASK_DISPATCH_INTERVAL_MS");
+        worker_env.remove("SYNCWAVE_NOTIFICATIONS_PRECHECK_WINDOW_MS");
+    }
+    let mut worker = ManagedChild::spawn("fanout-capacity-loopback-only", &binary, worker_env);
+    wait_owner_key(
+        &mut redis,
+        &notification_owner_key(shard_for_room(room, shards)),
+        &mut worker,
+        "fanout capacity worker",
+    )
+    .await;
+
+    if burst {
+        const SENDERS: usize = 50;
+        let senders = std::iter::once((&sender, "web"))
+            .chain(
+                offline
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| index % 4 != 0)
+                    .map(|(_, member)| (member, "ios")),
+            )
+            .take(SENDERS)
+            .collect::<Vec<_>>();
+        assert_eq!(senders.len(), SENDERS);
+        let started = Instant::now();
+        let accepted_ids = futures_util::stream::iter(senders)
+            .map(|(actor, platform)| {
+                send_accepted(
+                    &client,
+                    &collaboration,
+                    actor.token(platform),
+                    room,
+                    "synthetic offline fanout burst",
+                )
+            })
+            .buffer_unordered(SENDERS)
+            .map(|(message, _)| message.get())
+            .collect::<Vec<_>>()
+            .await;
+        let accepted_all = started.elapsed();
+        assert_eq!(
+            accepted_ids
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            SENDERS
+        );
+        let online_deadline = Instant::now() + FRAME_TIMEOUT;
+        let room_text = room.to_string();
+        let mut online_receptions;
+        loop {
+            online_receptions = 0;
+            for socket in &online_connections {
+                assert!(
+                    !socket.task.is_finished(),
+                    "a fixture Gateway connection closed"
+                );
+                let frames = socket.frames.lock().expect("gateway probe frames");
+                online_receptions += frames
+                    .iter()
+                    .filter(|frame| {
+                        frame["type"] == "message.created" && frame["data"]["room_id"] == room_text
+                    })
+                    .count();
+            }
+            if online_receptions >= SENDERS * online_connections.len() {
+                break;
+            }
+            assert!(
+                Instant::now() < online_deadline,
+                "all online fixtures must receive the burst"
+            );
+            sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(online_receptions, SENDERS * online_connections.len());
+        let expected = accepted_ids
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>();
+        for socket in &online_connections {
+            let frames = socket.frames.lock().expect("gateway probe frames");
+            let actual = frames
+                .iter()
+                .filter(|frame| {
+                    frame["type"] == "message.created" && frame["data"]["room_id"] == room_text
+                })
+                .map(|frame| snowflake(&frame["data"]["message_id"]).get())
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(actual, expected);
+        }
+        let online_all = started.elapsed();
+        let deadline = Instant::now() + Duration::from_secs(90);
+        let durable_all = loop {
+            let sequences: Vec<i64> = sqlx::query_scalar(
+                "SELECT room_seq FROM messages WHERE room_id=$1 AND id=ANY($2) ORDER BY room_seq",
+            )
+            .bind(room)
+            .bind(&accepted_ids)
+            .fetch_all(&collaboration_db)
+            .await
+            .unwrap();
+            if sequences.len() == SENDERS {
+                assert_eq!(sequences, (1..=SENDERS as i64).collect::<Vec<_>>());
+                break started.elapsed();
+            }
+            assert!(Instant::now() < deadline, "all burst messages must persist");
+            sleep(Duration::from_millis(25)).await;
+        };
+        let expanded_count = || {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM notification_fanouts
+                 WHERE room_id=$1 AND message_id=ANY($2) AND state='expanded' AND generation=5 AND targets=$3",
+            )
+            .bind(room)
+            .bind(&accepted_ids)
+            .bind(OFFLINE_DEVICES as i32)
+            .fetch_one(&notifications_db)
+        };
+        let expanded_at_im_completion = expanded_count().await.unwrap();
+        let expanded_all = loop {
+            worker.assert_running();
+            if expanded_count().await.unwrap() == SENDERS as i64 {
+                break started.elapsed();
+            }
+            assert!(Instant::now() < deadline, "every burst source must expand");
+            sleep(Duration::from_millis(100)).await;
+        };
+        for table in ["notification_intents", "notification_tasks"] {
+            let counts: Vec<i64> = sqlx::query_scalar(&format!(
+                "SELECT count(*) FROM {table} WHERE message_id=ANY($1) GROUP BY message_id",
+            ))
+            .bind(&accepted_ids)
+            .fetch_all(&notifications_db)
+            .await
+            .unwrap();
+            assert_eq!(counts, vec![OFFLINE_DEVICES as i64; SENDERS]);
+            let expected_ids = eligible.iter().map(|user| user.get()).collect::<Vec<_>>();
+            let unexpected: i64 = sqlx::query_scalar(&format!(
+                "SELECT count(*) FROM {table} WHERE message_id=ANY($1) AND NOT (target_user_id=ANY($2))",
+            ))
+            .bind(&accepted_ids)
+            .bind(expected_ids)
+            .fetch_one(&notifications_db)
+            .await
+            .unwrap();
+            assert_eq!(unexpected, 0);
+        }
+        eprintln!(
+            "{}",
+            json!({
+                "scenario": "offline_fanout_burst", "members": 500, "senders": SENDERS,
+            "onlineFixtureRecipients": online_connections.len(), "onlineReceptions": online_receptions,
+            "gatewayConnections": if dual_gateway { vec![250, 250] } else { vec![0, 1] },
+            "offlineDevices": OFFLINE_DEVICES, "pagingPerMessage": 5,
+                "intents": SENDERS * OFFLINE_DEVICES, "tasks": SENDERS * OFFLINE_DEVICES,
+                "burstAcceptedAllMs": accepted_all.as_secs_f64() * 1000.0,
+                "burstOnlineAllObservedMs": online_all.as_secs_f64() * 1000.0,
+                "burstDurableAllObservedMs": durable_all.as_secs_f64() * 1000.0,
+                "expandedAtIMCompletion": expanded_at_im_completion,
+                "burstExpandedAllObservedMs": expanded_all.as_secs_f64() * 1000.0,
+            })
+        );
+        return;
+    }
+
+    for index in 1..=MESSAGES {
+        let started = Instant::now();
+        let (message_id, _) = send_accepted(
+            &client,
+            &collaboration,
+            sender.token("web"),
+            room,
+            "synthetic fanout capacity scope",
+        )
+        .await;
+        let accepted = Instant::now();
+        wait_for_frame(
+            &online_connections[0],
+            "actual Gateway message.created",
+            |frame| {
+                frame["type"].as_str() == Some("message.created")
+                    && frame["data"]["message_id"].as_str() == Some(message_id.to_string().as_str())
+            },
+        )
+        .await;
+        let online = accepted.elapsed();
+        let expiry = Instant::now() + WAIT_TIMEOUT;
+        let durable = loop {
+            let sequence = sqlx::query_scalar::<_, i64>(
+                "SELECT room_seq FROM messages WHERE id=$1 AND room_id=$2",
+            )
+            .bind(message_id)
+            .bind(room)
+            .fetch_optional(&collaboration_db)
+            .await
+            .unwrap();
+            if let Some(sequence) = sequence {
+                assert_eq!(sequence, index as i64);
+                break accepted.elapsed();
+            }
+            assert!(Instant::now() < expiry, "message must persist");
+            sleep(Duration::from_millis(20)).await;
+        };
+        let (paging, targets) = loop {
+            worker.assert_running();
+            let state: Option<(String, i64, i32)> = sqlx::query_as(
+                "SELECT state,generation,targets FROM notification_fanouts WHERE message_id=$1",
+            )
+            .bind(message_id)
+            .fetch_optional(&notifications_db)
+            .await
+            .unwrap();
+            if let Some((status, generation, targets)) = state {
+                if status == "expanded" {
+                    break (generation, targets);
+                }
+                assert_eq!(status, "pending");
+            }
+            assert!(
+                Instant::now() < expiry,
+                "fanout must exhaust authorized paging"
+            );
+            sleep(Duration::from_millis(40)).await;
+        };
+        let expanded = accepted.elapsed();
+        assert_eq!(paging, 5);
+        assert_eq!(targets as usize, OFFLINE_DEVICES);
+        for table in ["notification_intents", "notification_tasks"] {
+            let observed: Vec<SnowflakeId> = sqlx::query_scalar(&format!(
+                "SELECT target_user_id FROM {table} WHERE message_id=$1 ORDER BY target_user_id",
+            ))
+            .bind(message_id)
+            .fetch_all(&notifications_db)
+            .await
+            .unwrap();
+            assert_eq!(observed, eligible);
+        }
+        eprintln!(
+            "{}",
+            json!({
+                "round": index, "members": 500, "offlineDevices": OFFLINE_DEVICES,
+                "generations": paging, "intents": targets, "tasks": targets,
+                "acceptMs": (accepted - started).as_secs_f64() * 1000.0,
+                "onlineMs": online.as_secs_f64() * 1000.0, "durableObservedMs": durable.as_secs_f64() * 1000.0,
+                "fanoutExpandedObservedMs": expanded.as_secs_f64() * 1000.0,
+            })
+        );
+    }
+}
+
+async fn wait_for_owner_release(redis: &mut MultiplexedConnection, owner: &str) {
+    let deadline = Instant::now() + READY_TIMEOUT;
+    loop {
+        let held: Option<String> = redis::cmd("GET")
+            .arg(owner)
+            .query_async(redis)
+            .await
+            .unwrap();
+        if held.is_none() {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the terminated worker's lease must expire"
+        );
+        sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replay_of_a_timed_out_fanout_rechecks_the_live_authority_once() {
+    let identity = required("SYNCWAVE_TEST_IDENTITY_URL");
+    let collaboration = required("SYNCWAVE_TEST_COLLABORATION_URL");
+    let db_url = required("SYNCWAVE_TEST_NOTIFICATIONS_POSTGRES_URL");
+    let db = connect_postgres(&db_url).await;
+    let mut redis = connect_redis(&required("SYNCWAVE_TEST_NOTIFICATIONS_REDIS_URL")).await;
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap();
+    let sender = create_user(&client, &identity, &["web"]).await;
+    let recipient = create_user(&client, &identity, &["web"]).await;
+    make_friends(
+        &client,
+        &collaboration,
+        sender.token("web"),
+        recipient.token("web"),
+        recipient.id,
+    )
+    .await;
+    let room = create_group(
+        &client,
+        &collaboration,
+        sender.token("web"),
+        &unique("fanout-replay-"),
+        &[recipient.id],
+    )
+    .await;
+    let shards: u32 = required("SYNCWAVE_TEST_COLLABORATION_SHARDS")
+        .parse()
+        .unwrap();
+    let owner = notification_owner_key(shard_for_room(room, shards));
+    let unavailable = format!("http://127.0.0.1:{}", free_unused_port());
+    let healthy = notifications_worker_env(shards, &format!("{unavailable}/v3/push"));
+    let mut failing = healthy.clone();
+    failing.insert("SYNCWAVE_COLLABORATION_INTERNAL_URL".into(), unavailable);
+    failing.insert(
+        "SYNCWAVE_NOTIFICATIONS_PRECHECK_WINDOW_MS".into(),
+        "3000".into(),
+    );
+    failing.insert(
+        "SYNCWAVE_NOTIFICATIONS_HTTP_TIMEOUT_MS".into(),
+        "1000".into(),
+    );
+    let binary = PathBuf::from(env!("CARGO_BIN_EXE_notifications-worker"));
+    let mut worker = ManagedChild::spawn("fanout-unavailable-authority", &binary, failing);
+    wait_owner_key(
+        &mut redis,
+        &owner,
+        &mut worker,
+        "unavailable authority worker",
+    )
+    .await;
+    let (message_id, _) = send_accepted(
+        &client,
+        &collaboration,
+        sender.token("web"),
+        room,
+        "local fanout replay probe",
+    )
+    .await;
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    let dead_letter = loop {
+        worker.assert_running();
+        let row: Option<(SnowflakeId, Value)> = sqlx::query_as(
+            "SELECT dlq_id, payload_snapshot FROM notification_dead_letters
+             WHERE source_type = 'fanout' AND source_id = $1 AND reason_code = 'fanout_precheck_timeout'
+                AND state = 'open'",
+        ).bind(message_id).fetch_optional(&db).await.unwrap();
+        if let Some((id, snapshot)) = row {
+            assert!(snapshot.get("content").is_none() && snapshot.get("offline_push").is_none());
+            break id;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "a real authority failure must time out into the DLQ"
+        );
+        sleep(Duration::from_millis(50)).await;
+    };
+    drop(worker);
+    wait_for_owner_release(&mut redis, &owner).await;
+    for expected in [true, false] {
+        let result = Command::new(env!("CARGO_BIN_EXE_notifications-ops"))
+            .env("SYNCWAVE_POSTGRES_URL", &db_url)
+            .args(["replay", "--dead-letter-id", &dead_letter.to_string()])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "authorized replay command must succeed"
+        );
+        let payload: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(payload["replayed"], expected);
+    }
+    let mut worker = ManagedChild::spawn("fanout-restored-authority", &binary, healthy);
+    wait_owner_key(&mut redis, &owner, &mut worker, "restored authority worker").await;
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    loop {
+        worker.assert_running();
+        let (state, targets): (String, i32) =
+            sqlx::query_as("SELECT state, targets FROM notification_fanouts WHERE message_id = $1")
+                .bind(message_id)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        if state == "no_target" {
+            assert_eq!(targets, 0);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the replay must read the restored authority"
+        );
+        sleep(Duration::from_millis(50)).await;
+    }
+    let replay_count: i32 = sqlx::query_scalar(
+        "SELECT replay_count FROM notification_dead_letters WHERE dlq_id = $1 AND state = 'replayed'",
+    ).bind(dead_letter).fetch_one(&db).await.unwrap();
+    assert_eq!(replay_count, 1);
+    eprintln!(
+        "fanout authorized replay: real authority timeout, one operator replay, final no_target"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn provider_outage_does_not_block_message_acceptance_persistence_or_online_push() {
     let identity_base = required("SYNCWAVE_TEST_IDENTITY_URL");
     let collab_base = required("SYNCWAVE_TEST_COLLABORATION_URL");
@@ -1061,6 +1782,11 @@ async fn provider_outage_does_not_block_message_acceptance_persistence_or_online
         &target_binary("realtime-push"),
         push_worker_env(shards),
     );
+    let mut outbox = ManagedChild::spawn(
+        "task99-collaboration-outbox",
+        &target_binary("collaboration-outbox"),
+        outbox_env(shards),
+    );
     let mut notifications = ManagedChild::spawn(
         "task99-notifications-worker",
         &PathBuf::from(env!("CARGO_BIN_EXE_notifications-worker")),
@@ -1119,6 +1845,7 @@ async fn provider_outage_does_not_block_message_acceptance_persistence_or_online
     .await;
     let first_failure =
         wait_provider_failure(&notifications_db, first_id, target.id, &mut notifications).await;
+    outbox.assert_running();
     assert_eq!(first_failure.attempt_number, 1);
     assert_eq!(first_failure.result_class.as_deref(), Some("retryable"));
     assert_eq!(

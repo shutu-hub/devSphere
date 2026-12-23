@@ -794,6 +794,7 @@ async fn file_message_send_recall_grants_and_lifecycle_are_real() {
         "size",
         "width",
         "height",
+        "duration_ms",
         "has_thumbnail",
     ] {
         assert!(
@@ -844,6 +845,7 @@ async fn file_message_send_recall_grants_and_lifecycle_are_real() {
         "size",
         "width",
         "height",
+        "duration_ms",
         "has_thumbnail",
     ] {
         assert!(summary["last_message"].get(forbidden).is_none());
