@@ -2,6 +2,8 @@
 
 日期：2026-12-16；适用变更：[im-stickers](../../openspec/changes/im-stickers/proposal.md)；状态：Apply 前冻结草案，执行结果与证据在实现及独立验收后填写；本文件当前没有实现/测试通过结论。
 
+**im-core-capabilities 8.7 后续状态（2026-12-19）**：Sticker 来源可见性在既有 active 房间/成员、`join_seq`、未撤回、`content_type=sticker` 与 file_id 一致性之外，继续要求 `room_seq > GREATEST(join_seq,min_seq)`，且来源消息不存在调用者的 `message_user_deletions`；PG 行路径与 Redis pending 缓存路径都执行这些谓词。已确认收藏不因来源删除/清除失效，但删除/清除后不能以该来源新增收藏。真实证据见 任务 8.7 REPORT。
+
 依据：[开发规范](development-standards.md)、[验收标准](acceptance-standard.md)、[P1 核心验收计划](p1-core-acceptance-plan.md)、[im-stickers design](../../openspec/changes/im-stickers/design.md)、[im-stickers specs](../../openspec/changes/im-stickers/specs/)、[im-stickers tasks](../../openspec/changes/im-stickers/tasks.md)、[Lead 第一阶段裁决](../refactor/wechat-im-parity/phase-1-decisions.md)、[im-files 验收计划](im-files-acceptance-plan.md)、[G2 验收计划](g2-contacts-groups-acceptance-plan.md)、[Web 设计草案](../refactor/wechat-im-parity/design-drafts/web-design.md)、[Collaboration 设计草案](../refactor/wechat-im-parity/design-drafts/collaboration-design.md)、[Files 设计草案](../refactor/wechat-im-parity/design-drafts/files-design.md)、[表情调研 05](../refactor/wechat-im-parity/research/05-stickers-emoji.md)、[schema/性能调研 07](../refactor/wechat-im-parity/research/07-schema-perf.md)、[环境注记](../refactor/wechat-im-parity/research/08-environment-notes.md)、[G2 design](../../openspec/changes/g2-contacts-groups/design.md)、[置顶 design](../../openspec/changes/im-conversation-pin/design.md) 与 [im-files design](../../openspec/changes/im-files/design.md)。
 
 ## 1. 范围与结论
