@@ -86,6 +86,7 @@ fn assert_same_file(left: &FileView, right: &FileView) {
     assert_eq!(left.size, right.size);
     assert_eq!(left.width, right.width);
     assert_eq!(left.height, right.height);
+    assert_eq!(left.duration_ms, right.duration_ms);
     assert_eq!(left.has_thumbnail, right.has_thumbnail);
 }
 

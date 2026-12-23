@@ -44,26 +44,18 @@ async fn message_voice_and_video_reservations_use_message_owner_files() {
         .await
         .expect("image upload")
         .id;
-    let voice = common::upload_bytes(
-        &service,
-        &owner,
-        "message",
-        "voice.ogg",
-        b"OggS\x00\x02syncwave voice fixture",
-    )
-    .await
-    .expect("voice upload")
-    .id;
-    let video = common::upload_bytes(
-        &service,
-        &owner,
-        "message",
-        "video.mp4",
-        b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2",
-    )
-    .await
-    .expect("video upload")
-    .id;
+    let voice_view = common::upload_bytes(&service, &owner, "message", "voice.wav", &wav(250))
+        .await
+        .expect("voice upload");
+    assert_eq!(voice_view.content_type, "audio/wav");
+    assert_eq!(voice_view.duration_ms, Some(250));
+    let voice = voice_view.id;
+    let video_view = common::upload_bytes(&service, &owner, "message", "video.mp4", &mp4(1_500))
+        .await
+        .expect("video upload");
+    assert_eq!(video_view.content_type, "video/mp4");
+    assert_eq!(video_view.duration_ms, Some(1_500));
+    let video = video_view.id;
     let file = common::upload_bytes(
         &service,
         &owner,
@@ -78,6 +70,16 @@ async fn message_voice_and_video_reservations_use_message_owner_files() {
         .await
         .expect("sticker upload")
         .id;
+    let invalid_voice = common::upload_bytes(
+        &service,
+        &owner,
+        "message",
+        "broken.ogg",
+        b"OggS\x00\x02syncwave voice fixture",
+    )
+    .await
+    .expect("broken voice upload")
+    .id;
 
     let cases = [
         (image, "image"),
@@ -126,6 +128,21 @@ async fn message_voice_and_video_reservations_use_message_owner_files() {
             "{use_kind} must require the Files owner"
         );
     }
+    for (file_id, use_kind) in [(video, "voice"), (voice, "video"), (invalid_voice, "voice")] {
+        let message_id = generator.next().unwrap();
+        let room_id = generator.next().unwrap();
+        assert_eq!(
+            service
+                .reserve(
+                    &token,
+                    message_reserve(file_id, message_id, room_id, owner.user_id, use_kind),
+                )
+                .await
+                .unwrap_err(),
+            ServiceError::ReferenceForbidden,
+            "{use_kind} must reject a mismatched/invalid media file"
+        );
+    }
     let message_id = generator.next().unwrap();
     let room_id = generator.next().unwrap();
     assert_eq!(
@@ -140,8 +157,50 @@ async fn message_voice_and_video_reservations_use_message_owner_files() {
         "voice must come from a message-purpose Files row"
     );
 
-    for file_id in [image, voice, video, file, wrong_purpose] {
+    for file_id in [image, voice, video, file, wrong_purpose, invalid_voice] {
         common::cleanup_file(&pool, &store, file_id).await;
     }
     pool.close().await;
+}
+
+fn wav(duration_ms: u32) -> Vec<u8> {
+    let byte_rate = 16_000u32;
+    let data_len = byte_rate * duration_ms / 1_000;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+    bytes.extend_from_slice(b"WAVE");
+    bytes.extend_from_slice(b"fmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&16_000u32.to_le_bytes());
+    bytes.extend_from_slice(&byte_rate.to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_len.to_le_bytes());
+    bytes.extend(std::iter::repeat_n(0u8, data_len as usize));
+    bytes
+}
+
+fn mp4(duration_ms: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&24u32.to_be_bytes());
+    bytes.extend_from_slice(b"ftyp");
+    bytes.extend_from_slice(b"isom");
+    bytes.extend_from_slice(&0u32.to_be_bytes());
+    bytes.extend_from_slice(b"isom");
+    bytes.extend_from_slice(b"iso2");
+    let mut mvhd = vec![0u8; 100];
+    mvhd[12..16].copy_from_slice(&1_000u32.to_be_bytes());
+    mvhd[16..20].copy_from_slice(&duration_ms.to_be_bytes());
+    let mut moov = Vec::new();
+    moov.extend_from_slice(&(8u32 + 8 + mvhd.len() as u32).to_be_bytes());
+    moov.extend_from_slice(b"moov");
+    moov.extend_from_slice(&(8u32 + mvhd.len() as u32).to_be_bytes());
+    moov.extend_from_slice(b"mvhd");
+    moov.extend_from_slice(&mvhd);
+    bytes.extend_from_slice(&moov);
+    bytes
 }

@@ -4,7 +4,7 @@ use crate::{
     grants::{GrantError, GrantPurpose, GrantVerifier},
     identity::{AuthenticatedUser, IdentityCallError, IdentityClient},
     images::{self, Inspection},
-    objects,
+    media, objects,
     s3::{S3Client, S3Error},
     store::{self, FileRow, FileView, NewUploadSession, UploadFinishState, UploadSessionRow},
 };
@@ -17,7 +17,6 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    io::Read,
     sync::Arc,
 };
 use subtle::ConstantTimeEq;
@@ -260,6 +259,7 @@ struct StagedInspection {
     content_type: String,
     width: Option<i32>,
     height: Option<i32>,
+    duration_ms: Option<i64>,
     thumbnail: Option<Vec<u8>>,
     moment_reencode: bool,
 }
@@ -582,8 +582,12 @@ impl FilesService {
             tracing::warn!(code = "files_staging_cleanup_failed", file_id = %file_id);
         }
         let has_thumbnail = self.store_thumbnail(file_id, inspected.thumbnail).await;
-        let (content_type, width, height) =
-            (inspected.content_type, inspected.width, inspected.height);
+        let (content_type, width, height, duration_ms) = (
+            inspected.content_type,
+            inspected.width,
+            inspected.height,
+            inspected.duration_ms,
+        );
         match store::finalize_upload(
             &self.pool,
             file_id,
@@ -591,6 +595,7 @@ impl FilesService {
             total as i64,
             width,
             height,
+            duration_ms,
             has_thumbnail,
         )
         .await
@@ -619,6 +624,7 @@ impl FilesService {
             size: total as i64,
             width,
             height,
+            duration_ms,
             has_thumbnail,
         })
     }
@@ -1379,6 +1385,7 @@ impl FilesService {
                 size: total as i64,
                 width: inspected.width,
                 height: inspected.height,
+                duration_ms: inspected.duration_ms,
                 has_thumbnail,
             },
         )
@@ -1399,6 +1406,7 @@ impl FilesService {
                     size: total as i64,
                     width: inspected.width,
                     height: inspected.height,
+                    duration_ms: inspected.duration_ms,
                     has_thumbnail,
                 })
             }
@@ -1543,17 +1551,19 @@ impl FilesService {
                     },
                     width: Some(image.info.width as i32),
                     height: Some(image.info.height as i32),
+                    duration_ms: None,
                     thumbnail: image.thumbnail,
                     moment_reencode,
                 })
             }
             Inspection::Opaque => {
                 if purpose == UploadPurpose::Moment {
-                    if let Some(video) = sniff_video(path) {
+                    if let Some(video) = media::sniff_video(path) {
                         Ok(StagedInspection {
                             content_type: video.to_string(),
                             width: None,
                             height: None,
+                            duration_ms: None,
                             thumbnail: None,
                             moment_reencode: false,
                         })
@@ -1561,13 +1571,25 @@ impl FilesService {
                         Err(ServiceError::UnsupportedMediaType)
                     }
                 } else if purpose == UploadPurpose::Message {
-                    Ok(StagedInspection {
-                        content_type: "application/octet-stream".to_string(),
-                        width: None,
-                        height: None,
-                        thumbnail: None,
-                        moment_reencode: false,
-                    })
+                    if let Some(media) = media::probe_message_media(path) {
+                        Ok(StagedInspection {
+                            content_type: media.content_type.to_string(),
+                            width: None,
+                            height: None,
+                            duration_ms: media.duration_ms,
+                            thumbnail: None,
+                            moment_reencode: false,
+                        })
+                    } else {
+                        Ok(StagedInspection {
+                            content_type: "application/octet-stream".to_string(),
+                            width: None,
+                            height: None,
+                            duration_ms: None,
+                            thumbnail: None,
+                            moment_reencode: false,
+                        })
+                    }
                 } else {
                     Err(ServiceError::UnsupportedMediaType)
                 }
@@ -2108,21 +2130,36 @@ fn validate_file_for_reserve(
     {
         return Err(ServiceError::ReferenceForbidden);
     }
+    if request.ref_type == "message" {
+        match item.use_kind.as_str() {
+            "voice"
+                if !matches!(
+                    row.content_type.as_deref(),
+                    Some(
+                        "audio/wav"
+                            | "audio/mpeg"
+                            | "audio/ogg"
+                            | "audio/mp4"
+                            | "audio/amr"
+                            | "audio/amr-wb"
+                            | "audio/flac"
+                    )
+                ) || row.duration_ms.is_none() =>
+            {
+                return Err(ServiceError::ReferenceForbidden);
+            }
+            "video"
+                if !matches!(
+                    row.content_type.as_deref(),
+                    Some("video/mp4" | "video/webm")
+                ) || row.duration_ms.is_none() =>
+            {
+                return Err(ServiceError::ReferenceForbidden);
+            }
+            _ => {}
+        }
+    }
     Ok(())
-}
-
-fn sniff_video(path: &std::path::Path) -> Option<&'static str> {
-    let mut file = std::fs::File::open(path).ok()?;
-    let mut prefix = [0u8; 16];
-    let read = file.read(&mut prefix).ok()?;
-    let prefix = &prefix[..read];
-    if prefix.len() >= 12 && &prefix[4..8] == b"ftyp" {
-        return Some("video/mp4");
-    }
-    if prefix.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
-        return Some("video/webm");
-    }
-    None
 }
 
 pub fn identity_error(error: IdentityCallError) -> ServiceError {

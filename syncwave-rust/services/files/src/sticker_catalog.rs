@@ -354,6 +354,7 @@ async fn publish(service: &FilesService, directory: &Path) -> Result<(), SafeErr
                 length,
                 Some(decoded.info.width as i32),
                 Some(decoded.info.height as i32),
+                None,
                 true,
             )
             .await

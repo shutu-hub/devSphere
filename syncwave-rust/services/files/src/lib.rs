@@ -4,6 +4,7 @@ pub mod grants;
 mod http;
 pub mod identity;
 pub mod images;
+mod media;
 pub mod objects;
 pub mod s3;
 pub mod service;

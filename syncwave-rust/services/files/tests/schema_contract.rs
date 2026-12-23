@@ -56,7 +56,13 @@ async fn files_schema_constraints_indexes_and_role_isolation() {
     .unwrap();
     assert_eq!(
         tables,
-        vec!["file_references", "file_upload_sessions", "files", "sticker_pack_items", "sticker_packs"]
+        vec![
+            "file_references",
+            "file_upload_sessions",
+            "files",
+            "sticker_pack_items",
+            "sticker_packs"
+        ]
     );
 
     let business_tables: i64 = sqlx::query_scalar(
@@ -165,6 +171,7 @@ async fn files_schema_constraints_indexes_and_role_isolation() {
             "file_upload_sessions_storage_mode",
             "files_dimensions_pair",
             "files_dimensions_positive",
+            "files_duration_positive",
             "files_name_len",
             "files_owner_positive",
             "files_purpose_valid",
@@ -222,7 +229,9 @@ async fn files_schema_constraints_indexes_and_role_isolation() {
            has_column_privilege(current_user,'sticker_packs','title','UPDATE'), \
            has_table_privilege(current_user,'sticker_pack_items','DELETE')",
     )
-    .fetch_one(&runtime).await.unwrap();
+    .fetch_one(&runtime)
+    .await
+    .unwrap();
     assert_eq!(catalog_grants, (true, true, false, false));
     let runtime_can_create: bool = sqlx::query_scalar(
         "SELECT has_schema_privilege('syncwave_files_runtime', 'public', 'CREATE')",

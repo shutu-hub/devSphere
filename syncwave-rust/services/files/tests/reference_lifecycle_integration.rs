@@ -3,6 +3,14 @@
 mod common;
 
 use chrono::Utc;
+use serde::Deserialize;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use std::collections::BTreeSet;
+use std::str::FromStr;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
 use std::time::Duration;
 use syncwave_files::{
     error::ServiceError,
@@ -657,5 +665,165 @@ async fn reconcile_store_paths_and_verify_failure_keep_reservations() {
     .unwrap());
 
     cleanup_owner(&pool, &store, user.user_id).await;
+    pool.close().await;
+}
+
+#[derive(Deserialize)]
+struct VerifyFixture {
+    room_id: SnowflakeId,
+    owner_id: SnowflakeId,
+    references: Vec<VerifyFixtureReference>,
+}
+
+#[derive(Deserialize)]
+struct VerifyFixtureReference {
+    message_id: SnowflakeId,
+    file_id: SnowflakeId,
+}
+
+#[tokio::test]
+#[ignore = "requires a real Files reservation fixture and its Collaboration authority"]
+async fn reconcile_keeps_references_until_real_verify_recovers() {
+    let fixture: VerifyFixture = serde_json::from_reader(
+        std::fs::File::open(common::required_env("SYNCWAVE_TEST_FILES_VERIFY_FIXTURE"))
+            .expect("open actual persisted attachment fixture"),
+    )
+    .expect("read attachment fixture");
+    let windows = [1usize, 5, 10, 1, 5, 10, 1, 5, 10, 5];
+    assert_eq!(fixture.references.len(), windows.iter().sum::<usize>());
+
+    let options = PgConnectOptions::from_str(&common::required_env(
+        "SYNCWAVE_TEST_FILES_VERIFY_POSTGRES_URL",
+    ))
+    .expect("parse dedicated Files test database URL");
+    assert_eq!(options.get_host(), "127.0.0.1");
+    assert_eq!(options.get_port(), 38132);
+    assert_eq!(options.get_username(), "syncwave_files_runtime");
+    assert!(options
+        .get_database()
+        .is_some_and(|database| database.starts_with("syncwave_files_verify_")));
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .expect("connect to the dedicated migrated Files database");
+    let initial: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM files), (SELECT count(*) FROM file_references)",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("inspect the dedicated Files database");
+    assert_eq!(
+        initial,
+        (0, 0),
+        "verification requires a fresh Files database"
+    );
+
+    let file_ids: BTreeSet<_> = fixture
+        .references
+        .iter()
+        .map(|reference| reference.file_id.get())
+        .collect();
+    let source = common::test_pool().await;
+    let metadata = sqlx::query_scalar::<_, sqlx::types::Json<serde_json::Value>>(
+        "SELECT to_jsonb(f) FROM files f WHERE id = ANY($1) AND owner_id = $2",
+    )
+    .bind(file_ids.iter().copied().collect::<Vec<_>>())
+    .bind(fixture.owner_id)
+    .fetch_all(&source)
+    .await
+    .expect("read only test-owned Files metadata");
+    assert_eq!(metadata.len(), file_ids.len());
+    source.close().await;
+    for row in metadata {
+        sqlx::query("INSERT INTO files SELECT * FROM jsonb_populate_record(NULL::files, $1)")
+            .bind(row)
+            .execute(&pool)
+            .await
+            .expect("seed the dedicated Files database with the test attachments");
+    }
+
+    let mut config = common::test_worker_config();
+    config.reconcile_after = Duration::ZERO;
+    config.reconcile_batch = 2;
+    let authority_url = common::required_env("SYNCWAVE_TEST_FILES_COLLABORATION_INTERNAL_URL");
+    assert!(matches!(
+        authority_url.as_str(),
+        "http://127.0.0.1:38102" | "http://127.0.0.1:39296"
+    ));
+    let caller = common::required_env("SYNCWAVE_TEST_FILES_COLLABORATION_CALLER_TOKEN");
+    let authority = VerifyClient::new(&authority_url, &caller, "http://127.0.0.1:1", &caller)
+        .expect("real verify client");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("verify fault transport");
+    let fault_url = format!("http://{}", listener.local_addr().unwrap());
+    let interrupted = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&interrupted);
+    let fault = tokio::spawn(async move {
+        while let Ok((connection, _)) = listener.accept().await {
+            observed.fetch_add(1, Ordering::Relaxed);
+            drop(connection);
+        }
+    });
+    let unavailable = VerifyClient::new(&fault_url, &caller, "http://127.0.0.1:1", &caller)
+        .expect("verify client on interrupted transport");
+    let service = common::test_service(pool.clone()).await;
+    let generator = common::test_generator();
+    let mut references = fixture.references.into_iter();
+    let mut checked = 0;
+    for (index, size) in windows.into_iter().enumerate() {
+        for _ in 0..size {
+            let active = references.next().unwrap();
+            let orphan = generator.next().unwrap();
+            for id in [active.message_id, orphan] {
+                let reserved = service
+                    .reserve(
+                        &collab_token(),
+                        reserve_message(
+                            &[active.file_id],
+                            id,
+                            fixture.room_id,
+                            fixture.owner_id,
+                            1,
+                        ),
+                    )
+                    .await
+                    .expect("reserve a test-owned image reference");
+                assert_eq!(reserved.len(), 1);
+                assert!(!reserved[0].confirmed);
+            }
+            worker::reconcile_cycle(&pool, &config, &unavailable).await;
+            let pending = store::select_unconfirmed_for_reconcile(&pool, 0, 3)
+                .await
+                .unwrap();
+            assert_eq!(pending.len(), 2);
+            assert!(pending.iter().any(|row| row.ref_id == active.message_id));
+            assert!(pending.iter().any(|row| row.ref_id == orphan));
+
+            worker::reconcile_cycle(&pool, &config, &authority).await;
+            let outcome: Vec<(i64, bool)> = sqlx::query_as(
+                "SELECT ref_id, confirmed_at IS NOT NULL FROM file_references WHERE ref_id IN ($1, $2)",
+            )
+            .bind(active.message_id)
+            .bind(orphan)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(outcome, [(active.message_id.get(), true)]);
+            checked += 1;
+        }
+        println!(
+            "verify window={} pairs={} retained_and_reconciled={checked}",
+            index + 1,
+            size
+        );
+    }
+    assert!(references.next().is_none());
+    let interrupted = interrupted.load(Ordering::Relaxed);
+    assert_eq!(interrupted, checked);
+    assert!(interrupted + checked >= 100);
+    println!("verify_interrupted={interrupted} verify_recovered={checked} confirmed={checked} released_orphans={checked}");
+    fault.abort();
     pool.close().await;
 }

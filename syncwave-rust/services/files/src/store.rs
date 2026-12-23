@@ -4,7 +4,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use std::time::Duration;
 use syncwave_platform::id::SnowflakeId;
 
-pub const FILE_COLUMNS: &str = "id, owner_id, purpose, state, name, content_type, size, width, height, has_thumbnail, bound_at, created_at, updated_at";
+pub const FILE_COLUMNS: &str = "id, owner_id, purpose, state, name, content_type, size, width, height, duration_ms, has_thumbnail, bound_at, created_at, updated_at";
 pub const UPLOAD_SESSION_COLUMNS: &str = "upload_id, file_id, owner_id, purpose, mode, idempotency_key, request_fingerprint, storage_upload_id, declared_size, part_size, part_count, state, expires_at, created_at, updated_at";
 
 #[derive(Clone, Debug, sqlx::FromRow)]
@@ -18,6 +18,7 @@ pub struct FileRow {
     pub size: i64,
     pub width: Option<i32>,
     pub height: Option<i32>,
+    pub duration_ms: Option<i64>,
     pub has_thumbnail: bool,
     pub bound_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
@@ -52,6 +53,7 @@ impl FileRow {
             size: self.size,
             width: self.width,
             height: self.height,
+            duration_ms: self.duration_ms,
             has_thumbnail: self.has_thumbnail,
         }
     }
@@ -65,6 +67,7 @@ pub struct FileView {
     pub size: i64,
     pub width: Option<i32>,
     pub height: Option<i32>,
+    pub duration_ms: Option<i64>,
     pub has_thumbnail: bool,
 }
 
@@ -127,6 +130,7 @@ pub struct UploadCompletion<'a> {
     pub size: i64,
     pub width: Option<i32>,
     pub height: Option<i32>,
+    pub duration_ms: Option<i64>,
     pub has_thumbnail: bool,
 }
 
@@ -393,7 +397,7 @@ pub async fn complete_upload_session(
     }
     let updated = sqlx::query(
         "UPDATE files SET content_type = $2, size = $3, width = $4, height = $5, \
-         has_thumbnail = $6, state = 'ready', updated_at = now() \
+         duration_ms = $6, has_thumbnail = $7, state = 'ready', updated_at = now() \
          WHERE id = $1 AND state = 'uploading'",
     )
     .bind(file_id)
@@ -401,6 +405,7 @@ pub async fn complete_upload_session(
     .bind(completion.size)
     .bind(completion.width)
     .bind(completion.height)
+    .bind(completion.duration_ms)
     .bind(completion.has_thumbnail)
     .execute(&mut *tx)
     .await?;
@@ -426,11 +431,12 @@ pub async fn finalize_upload(
     size: i64,
     width: Option<i32>,
     height: Option<i32>,
+    duration_ms: Option<i64>,
     has_thumbnail: bool,
 ) -> Result<bool, sqlx::Error> {
     let result = sqlx::query(
         "UPDATE files SET content_type = $2, size = $3, width = $4, height = $5, \
-         has_thumbnail = $6, state = 'ready', updated_at = now() \
+         duration_ms = $6, has_thumbnail = $7, state = 'ready', updated_at = now() \
          WHERE id = $1 AND state = 'uploading'",
     )
     .bind(id)
@@ -438,6 +444,7 @@ pub async fn finalize_upload(
     .bind(size)
     .bind(width)
     .bind(height)
+    .bind(duration_ms)
     .bind(has_thumbnail)
     .execute(pool)
     .await?;
