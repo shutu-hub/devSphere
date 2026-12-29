@@ -11,6 +11,7 @@ pub struct ServiceTokens {
     pub files: String,
     pub social: String,
     pub notifications: String,
+    pub dictation: Option<String>,
 }
 
 #[derive(Clone)]
@@ -84,11 +85,13 @@ impl IdentityConfig {
         let files = required_token(get, "SYNCWAVE_IDENTITY_SERVICE_FILES_TOKEN")?;
         let social = required_token(get, "SYNCWAVE_IDENTITY_SERVICE_SOCIAL_TOKEN")?;
         let notifications = required_token(get, "SYNCWAVE_IDENTITY_SERVICE_NOTIFICATIONS_TOKEN")?;
+        let dictation = get("SYNCWAVE_IDENTITY_SERVICE_DICTATION_TOKEN");
         if !valid_token(&collaboration)
             || !valid_token(&realtime)
             || !valid_token(&files)
             || !valid_token(&social)
             || !valid_token(&notifications)
+            || dictation.as_deref().is_some_and(|value| !valid_token(value))
         {
             return Err(SafeError("config_invalid_service_token"));
         }
@@ -102,6 +105,9 @@ impl IdentityConfig {
             || notifications == realtime
             || notifications == files
             || notifications == social
+            || dictation.as_ref().is_some_and(|value| {
+                [&collaboration, &realtime, &files, &social, &notifications].contains(&value)
+            })
         {
             return Err(SafeError("config_duplicate_service_tokens"));
         }
@@ -111,6 +117,7 @@ impl IdentityConfig {
             files,
             social,
             notifications,
+            dictation,
         })
     }
 
@@ -138,6 +145,7 @@ impl IdentityConfig {
             || service_token == service_tokens.files
             || service_token == service_tokens.social
             || service_token == service_tokens.notifications
+            || service_tokens.dictation.as_ref() == Some(&service_token)
         {
             return Err(SafeError("config_invalid_service_token"));
         }

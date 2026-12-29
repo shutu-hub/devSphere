@@ -402,3 +402,21 @@ done
 - 任务 9.10 按环境 blocked 路径记录：当前未配置真实 FCM/GeTui/JPush 凭据，宿主无连接设备/无真实目标 token 或设备客户端，未产生真实供应商请求/响应或设备结果；9.7/9.8/9.9 的本地 stub/未监听端口故障注入不替代真实送达，本任务不构成真实送达通过。
 - 任务 9.11 已完成 Notifications 运维收口：新增 [Notifications 健康/运维手册](../docs/engineering/im-notifications-runbook.md)，更新 server/worker/ops/migrate 与 development env 模板的 secret/runbook 指针；新增 `nats_setup_idempotency_e2e` 重跑 `nats_p1_setup` 两次验证 setup 幂等与 16 个 durable consumer/stream 配置保持；在隔离 126 栈复跑真实依赖启动、NATS、owner 重启、intent/task 恢复和 server/worker API 测试。
 - 当前仍无真实 provider 送达验收结果（9.10 已按环境 blocked 记录），最终独立验收尚未执行。7.7 保留/销毁清理已实现并通过真实依赖验证；8.6 用户消息删除仍待上游任务，9.5/9.6/9.7/9.8/9.9/9.10/9.11 不伪称覆盖。任务 9.2/9.3/9.4/9.5/9.6/9.7/9.8/9.9/9.10/9.11 验证证据分别见 9.2 REPORT、9.3 REPORT、9.4 REPORT、9.5 REPORT、9.6 REPORT、9.7 REPORT、9.8 REPORT 与 9.9 REPORT、9.10 REPORT、9.11 REPORT。
+## Windows 桌面语音输入
+
+听写进程有独立的 WSS 入口 `/v1/dictation/live`。在现有 Identity 和听写进程上配置同一个专用的 `SYNCWAVE_IDENTITY_SERVICE_DICTATION_TOKEN`。该调用方只允许验证 access token 和检查会话状态。
+
+启动 Linux 或 Windows 上的 `syncwave-dictation` 前，参照 [配置模板](deploy/config/dictation.env.example) 注入进程环境。将实际连接参数和百炼密钥保存在本地 `dictation.env` 或运行环境的密钥存储中。
+
+| 配置 | 用途 |
+| --- | --- |
+| `SYNCWAVE_DICTATION_ADDR` | 监听地址，缺省 `127.0.0.1:17011` |
+| `SYNCWAVE_DICTATION_IDENTITY_URL` | Identity 内部 HTTP 入口 |
+| `SYNCWAVE_IDENTITY_SERVICE_DICTATION_TOKEN` | 独立的 Identity 调用凭据 |
+| `SYNCWAVE_DICTATION_REDIS_URL` | 听写租约所用 Redis，授权 `SYNCWAVE_DICTATION_REDIS_PREFIX` 作用域下的脚本及读写 |
+| `SYNCWAVE_DICTATION_QWEN_KEY` | 服务端百炼凭据 |
+| `SYNCWAVE_DICTATION_QWEN_ENDPOINT` | 可选百炼区域 WSS 入口，默认中国内地 |
+| `SYNCWAVE_DICTATION_QWEN_WORKSPACE` | 可选百炼业务空间 |
+| `SYNCWAVE_DICTATION_CAPACITY` | 每进程有效会话上限，1–32，按实际供应商配额配置 |
+
+运行 `cargo run --release -p syncwave-dictation`。对外配置 TLS 的 WSS 入口。真机配置及打包命令见 [桌面说明](../syncwave-web/README.md#windows-语音输入)。

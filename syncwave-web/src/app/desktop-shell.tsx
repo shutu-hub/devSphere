@@ -94,6 +94,8 @@ function HealthCard({ service, endpoint, infoError }: {
   </Card>;
 }
 
+import { DictationSettings } from '../features/chat/dictation-settings';
+
 function SettingsDialog({ open, user }: { open: boolean; user: AuthUser }) {
   const info = useQuery({ queryKey: ['app-info'], queryFn: () => desktop().getAppInfo(), enabled: open, retry: false });
   const queryClient = useQueryClient();
@@ -133,6 +135,7 @@ function SettingsDialog({ open, user }: { open: boolean; user: AuthUser }) {
         </div>
         {logoutError && <Alert variant="destructive" role="alert"><CircleAlert aria-hidden="true" /><AlertTitle>退出失败</AlertTitle><AlertDescription>{logoutError}</AlertDescription></Alert>}
       </section>
+      {open && <DictationSettings />}
       <Separator />
       <section className="flex flex-col gap-3" aria-labelledby="settings-services-title">
         <div className="flex flex-wrap items-center justify-between gap-2">

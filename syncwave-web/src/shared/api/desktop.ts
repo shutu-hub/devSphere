@@ -147,6 +147,17 @@ export type FilesApi = {
   saveFile(input: { operationId: string; fileId: string; context: FileContext }): Promise<SaveFileResult>;
   cancelOperation(operationId: string): Promise<{ ok: true }>;
 };
+export type DictationUpdate = { id: string } & (
+  | { type: 'phase'; phase: 'connecting' | 'recording' | 'finishing' }
+  | { type: 'partial' | 'final'; text: string }
+  | { type: 'error'; code: string }
+  | { type: 'cancelled' }
+);
+export type DictationPreferenceState = {
+  preferences: import('../lib/dictation-preferences').DictationPreferences;
+  registered: boolean;
+};
+
 declare global {
   interface Window {
     syncwave?: {
@@ -175,8 +186,23 @@ declare global {
           { ok: true; data: { url: string; token: string; expires_at: string; room_generation: number } | null } | { ok: false; error: ChatError }
         >;
         release(callId: string): Promise<void>;
+        microphoneState(callId: string, enabled: boolean): Promise<void>;
         displaySources(callId: string): Promise<RtcDisplaySource[]>;
         prepareDisplay(callId: string, sourceId: string): Promise<boolean>;
+      };
+      dictation: {
+        available(): Promise<boolean>;
+        start(id: string): Promise<string | null>;
+        stop(id: string): Promise<void>;
+        cancel(id: string): Promise<void>;
+        copy(id: string): Promise<boolean>;
+        discard(id: string): Promise<void>;
+        preferences(): Promise<DictationPreferenceState | null>;
+        savePreferences(input: DictationPreferenceState['preferences']): Promise<string | null>;
+        clearHotkey(): Promise<void>;
+        onPreferences(listener: (event: DictationPreferenceState) => void): () => void;
+        onHotkey(listener: (event: 'press' | 'release' | 'cancel') => void): () => void;
+        onUpdate(listener: (event: DictationUpdate) => void): () => void;
       };
       files: FilesApi;
       agent: AgentApi;

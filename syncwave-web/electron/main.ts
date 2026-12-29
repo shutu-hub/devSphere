@@ -1,4 +1,4 @@
-import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, net, type DesktopCapturerSource, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, net, powerMonitor, type DesktopCapturerSource, type IpcMainInvokeEvent } from 'electron';
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -17,6 +17,8 @@ import { CODEX_RUNTIME_NAME } from './agent-codex-client';
 import { AgentSession, agentResult } from './agent-session';
 import { isTrustedCaptureRequest, isTrustedDisplayRequest, isTrustedSpeakerRequest, parseRtcAuthorization, rtcAuthorizationTarget, rtcGrantAllows, rtcOriginsFromEnv } from './rtc-policy.mjs';
 import { isSnowflakeId } from '../src/shared/lib/snowflake-id.ts';
+import { DictationSession, dictationEndpoint } from './dictation-session';
+import { DictationDesktop } from './dictation-desktop';
 
 const endpoints = endpointsFromEnv(process.env);
 const filesEndpoint = filesEndpointFromEnv(process.env);
@@ -44,12 +46,15 @@ type TokenResponse = {
 let tokens: AuthTokens | null = null;
 type RtcScope = {
   callId: string; connected: boolean; micUntil: number; cameraUntil: number;
+  microphone?: boolean;
   speakerAllowed?: boolean;
   choices?: { values: DesktopCapturerSource[]; until: number };
   display?: { source: DesktopCapturerSource; until: number };
 };
 let rtcScope: RtcScope | null = null;
 let agentSession: AgentSession | null = null;
+let dictation: DictationSession | null = null;
+let dictationDesktop: DictationDesktop | null = null;
 let agentAccountId: string | null = null;
 let fileSessionEpoch = 0;
 let fileRuntime: FilesRuntime | null = null;
@@ -101,6 +106,7 @@ function invalidResponse(): { ok: false; error: AuthError } {
 function clearAuth() {
   agentAccountId = null;
   tokens = null;
+  dictationDesktop?.syncAccount();
   authEpoch += 1;
 }
 function setTokens(accessToken: string, refreshToken: string) {
@@ -176,6 +182,8 @@ async function refreshForFiles(): Promise<{ ok: true } | { ok: false; error: Aut
   return result;
 }
 function resetFileSession() {
+  dictation?.cancel();
+  dictationDesktop?.clearActive();
   rtcScope = null;
   fileSessionEpoch += 1;
   fileRuntime?.cancelAll();
@@ -235,6 +243,7 @@ async function authLogin(value: unknown) {
   const body = result.body as Record<string, unknown>;
   const user = asUser(body.user);
   agentAccountId = user?.id ?? null;
+  dictationDesktop?.syncAccount();
   return user ? { ok: true, user } : invalidResponse();
 }
 async function authLogout() {
@@ -643,7 +652,10 @@ async function authorizeRtc(event: IpcMainInvokeEvent, args: unknown[], screen =
   }
   if (purpose !== 'connect') {
     if (!rtcGrantAllows(media.token, purpose)) return fail('rtc_source_forbidden', '当前通话不允许此采集来源。', 403);
-    if (purpose === 'microphone') scope.micUntil = performance.now() + 5_000;
+    if (purpose === 'microphone') {
+      dictation?.cancel();
+      scope.micUntil = performance.now() + 5_000;
+    }
     if (purpose === 'camera') scope.cameraUntil = performance.now() + 5_000;
     if (purpose === 'speaker') scope.speakerAllowed = true;
     return { ok: true as const, data: null };
@@ -699,11 +711,53 @@ function assertTrusted(event: IpcMainInvokeEvent, args: unknown[], count: number
 }
 
 function registerIPC() {
+  ipcMain.handle('dictation:available', (event, ...args: unknown[]) => {
+    assertTrusted(event, args, 0);
+    return Boolean(dictation?.available);
+  });
+  ipcMain.handle('dictation:preferences:get', (event, ...args: unknown[]) => {
+    assertTrusted(event, args, 0);
+    return dictationDesktop?.status() ?? null;
+  });
+  ipcMain.handle('dictation:preferences:set', (event, ...args: unknown[]) => {
+    assertTrusted(event, args, 1);
+    return dictationDesktop ? dictationDesktop.save(args[0]) : 'unavailable';
+  });
+  ipcMain.handle('dictation:hotkey:clear', (event, ...args: unknown[]) => {
+    assertTrusted(event, args, 0);
+    dictationDesktop?.releaseLocal();
+  });
+  for (const action of ['start', 'stop', 'cancel', 'copy', 'discard'] as const) {
+    ipcMain.handle(`dictation:${action}`, (event, ...args: unknown[]) => {
+      assertTrusted(event, args, 1);
+      const [id] = args;
+      if (typeof id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) {
+        throw new Error('Invalid dictation session');
+      }
+      const owner = { id, contents: event.sender };
+      if (action === 'start') {
+        if (!BrowserWindow.fromWebContents(event.sender)?.isFocused()) return 'not_focused';
+        if (!dictationDesktop?.preferences.consent) return 'consent_required';
+        return dictation ? dictation.start(owner) : 'unavailable';
+      }
+      if (action === 'stop') dictation?.stop(owner);
+      if (action === 'cancel' || action === 'discard') dictation?.cancel(owner);
+      if (action === 'copy') return dictation?.copy(owner) ?? false;
+    });
+  }
   ipcMain.handle('rtc:available', (event, ...args: unknown[]) => {
     assertTrusted(event, args, 0);
     return rtcOrigins.length > 0;
   });
   ipcMain.handle('rtc:authorize', (event, ...args: unknown[]) => authorizeRtc(event, args));
+  ipcMain.handle('rtc:microphone-state', (event, ...args: unknown[]) => {
+    assertTrusted(event, args, 2);
+    const [id, enabled] = args;
+    const scope = rtcScope;
+    if (!scope?.connected || !isSnowflakeId(id) || id !== scope.callId || typeof enabled !== 'boolean') return;
+    scope.microphone = enabled;
+    if (enabled) dictation?.cancel();
+  });
   ipcMain.handle('rtc:list-display-sources', (event, ...args: unknown[]) => listRtcDisplaySources(event, args));
   ipcMain.handle('rtc:prepare-display', (event, ...args: unknown[]) => prepareRtcDisplay(event, args));
   ipcMain.handle('rtc:release', (event, ...args: unknown[]) => {
@@ -953,6 +1007,13 @@ function createWindow() {
     clearAuth();
     window = null;
   });
+  window.on('close', event => {
+    if (!dictationDesktop?.keepOpen) return;
+    event.preventDefault();
+    dictation?.cancel();
+    dictationDesktop.clearActive();
+    window?.hide();
+  });
   if (process.platform === 'win32' && rtcOrigins.length) {
     const owner = window;
     contents.once('did-finish-load', () => {
@@ -963,6 +1024,27 @@ function createWindow() {
 }
 
 void app.whenReady().then(() => {
+  if (process.platform === 'win32') {
+    dictation = new DictationSession(
+      dictationEndpoint(process.env.SYNCWAVE_DICTATION_URL),
+      () => tokens ? {
+        token: tokens.accessToken, epoch: fileSessionEpoch,
+        audioBusy: Boolean(rtcScope?.microphone || (rtcScope && rtcScope.micUntil > performance.now())),
+      } : undefined,
+      rendererPath, devURL,
+    );
+    dictationDesktop = new DictationDesktop({
+      session: dictation, trustedUrl: trustedURL,
+      binary: app.isPackaged
+        ? path.join(process.resourcesPath, 'app.asar.unpacked', 'dist-electron', 'syncwave-dictation-native.exe')
+        : path.join(__dirname, 'syncwave-dictation-native.exe'),
+      owner: () => window,
+      scope: () => tokens ? agentAccountId ?? undefined : undefined,
+    });
+    const endCapture = () => { dictation?.cancel(); dictationDesktop?.clearActive(); };
+    powerMonitor.on('lock-screen', endCapture);
+    powerMonitor.on('suspend', endCapture);
+  }
   agentSession = new AgentSession({
     root: path.join(app.getPath('userData'), 'agent'),
     executable: !app.isPackaged && process.env.SYNCWAVE_AGENT_RUNTIME_PATH
@@ -983,6 +1065,7 @@ void app.whenReady().then(() => {
 });
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', () => {
+  dictationDesktop?.close();
   cancelRendererOperations();
   clearAuth();
 });

@@ -120,6 +120,7 @@ enum ServiceCaller {
     Files,
     Social,
     Notifications,
+    Dictation,
 }
 
 pub(crate) fn router(state: AppState) -> Router {
@@ -271,6 +272,13 @@ fn resolve_caller(
     }
     if security::constant_time_eq(token.as_bytes(), tokens.notifications.as_bytes()) {
         return Some(ServiceCaller::Notifications);
+    }
+    if tokens
+        .dictation
+        .as_deref()
+        .is_some_and(|secret| security::constant_time_eq(token.as_bytes(), secret.as_bytes()))
+    {
+        return Some(ServiceCaller::Dictation);
     }
     None
 }
@@ -2263,6 +2271,7 @@ async fn internal_verify_session(
             ServiceCaller::Files,
             ServiceCaller::Social,
             ServiceCaller::Notifications,
+            ServiceCaller::Dictation,
         ],
     )?;
     let request = parse_json(payload)?;
@@ -2464,7 +2473,7 @@ async fn internal_session_status(
     Extension(caller): Extension<ServiceCaller>,
     payload: Result<Json<SessionStatusRequest>, JsonRejection>,
 ) -> Result<Json<SessionStatusResponse>, ApiError> {
-    require_caller(caller, &[ServiceCaller::Realtime])?;
+    require_caller(caller, &[ServiceCaller::Realtime, ServiceCaller::Dictation])?;
     let request = parse_json(payload)?;
     let active = store::session_is_active(&state.pool, request.session_id)
         .await
