@@ -153,7 +153,7 @@ function SettingsDialog({ open, user }: { open: boolean; user: AuthUser }) {
   </DialogContent>;
 }
 
-const workspaceButtonClass = 'h-12 w-full rounded-[14px] border border-transparent hover:border-border hover:bg-transparent aria-[current=page]:border-foreground/20 aria-[current=page]:text-primary sm:h-14 [&_svg]:size-6 min-[92.5rem]:[&_svg]:size-7';
+const workspaceButtonClass = 'size-11 rounded-xl border border-transparent hover:border-border hover:bg-transparent aria-[current=page]:border-foreground/20 aria-[current=page]:text-primary [&_svg]:size-5 min-[92.5rem]:h-14 min-[92.5rem]:w-full min-[92.5rem]:rounded-[14px] min-[92.5rem]:[&_svg]:size-7';
 
 export function DesktopShell({ user }: { user: AuthUser }) {
   const [settings, setSettings] = useState(false);
@@ -176,9 +176,9 @@ export function DesktopShell({ user }: { user: AuthUser }) {
   };
   return <Dialog open={settings} onOpenChange={setSettings}>
     <div className="desktop-workspace flex h-dvh flex-col overflow-hidden rounded-[14px] border border-border bg-background text-foreground">
-      <header className="flex h-[51px] shrink-0 items-center border-b bg-muted select-none" aria-label="窗口控制">
+      <header className="flex h-11 shrink-0 items-center border-b bg-muted select-none min-[92.5rem]:h-[51px]" aria-label="窗口控制">
         <div className="title-drag h-full flex-1 [-webkit-app-region:drag]" />
-        <div className="flex items-center pr-2 [-webkit-app-region:no-drag] [&>button]:h-[50px] [&>button]:w-12 min-[92.5rem]:pr-3 min-[92.5rem]:[&>button]:w-16 [&_svg]:size-5 min-[92.5rem]:[&_svg]:translate-y-2">
+        <div className="flex items-center pr-2 [-webkit-app-region:no-drag] [&>button]:size-11 min-[92.5rem]:pr-3 min-[92.5rem]:[&>button]:h-[50px] min-[92.5rem]:[&>button]:w-16 [&_svg]:size-5 min-[92.5rem]:[&_svg]:translate-y-2">
           <Button variant="ghost" size="icon" className="rounded-none" aria-label="最小化" onClick={() => void control('minimize')}><Minus aria-hidden="true" /></Button>
           <Button variant="ghost" size="icon" className="rounded-none" aria-label="最大化或还原" onClick={() => void control('toggleMaximize')}><Square aria-hidden="true" /></Button>
           <Button variant="ghost" size="icon" className="rounded-none" aria-label="关闭窗口" onClick={() => void control('close')}><X aria-hidden="true" /></Button>
@@ -186,16 +186,16 @@ export function DesktopShell({ user }: { user: AuthUser }) {
       </header>
       <IncomingCallNotice userId={user.id} />
       <div className="flex min-h-0 flex-1">
-        <nav className="flex w-(--desktop-rail-width) shrink-0 flex-col items-center border-r bg-muted/85 px-2 py-4 sm:pt-6 sm:pb-5" aria-label="主导航">
+        <nav className="flex w-(--desktop-rail-width) shrink-0 flex-col items-center border-r bg-muted/85 px-2 py-4 min-[92.5rem]:pt-6 min-[92.5rem]:pb-5" aria-label="主导航">
           <div
             className="flex justify-center"
             role="img"
             aria-label="当前用户头像"
             title={user.display_name || user.username}
           >
-            <UserAvatar profile={user} className="size-11 rounded-xl sm:size-12 min-[92.5rem]:size-14" />
+            <UserAvatar profile={user} className="size-11 rounded-xl min-[92.5rem]:size-14 [&_[data-slot=avatar-fallback]]:rounded-none [&_[data-slot=avatar-fallback]]:bg-secondary [&_[data-slot=avatar-fallback]]:font-semibold [&_[data-slot=avatar-fallback]]:text-secondary-foreground" />
           </div>
-          <div className="mt-5 flex w-full max-w-[82px] flex-col items-center gap-1 sm:mt-7">
+          <div className="mt-5 flex w-full max-w-[82px] flex-col items-center gap-1 min-[92.5rem]:mt-7">
             <Button
               variant="ghost"
               size="icon"
@@ -236,7 +236,7 @@ export function DesktopShell({ user }: { user: AuthUser }) {
             </Button>
           </div>
           <DialogTrigger asChild>
-            <Button variant="ghost" size="icon" className="mt-auto rounded-xl [&_svg]:size-6" aria-label="设置" title="设置">
+            <Button variant="ghost" size="icon" className="mt-auto size-11 rounded-xl [&_svg]:size-5 min-[92.5rem]:[&_svg]:size-6" aria-label="设置" title="设置">
               <Settings aria-hidden="true" />
             </Button>
           </DialogTrigger>

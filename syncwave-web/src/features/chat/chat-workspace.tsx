@@ -121,7 +121,7 @@ function RoomRow({
           type="button"
           variant={selected ? 'secondary' : 'ghost'}
           aria-current={selected ? 'page' : undefined}
-          className="h-[76px] w-full min-w-0 justify-start gap-3 rounded-xl px-3 text-left shadow-none min-[92.5rem]:h-[94px] min-[92.5rem]:gap-4 min-[92.5rem]:rounded-2xl"
+          className="h-[68px] w-full min-w-0 justify-start gap-3 rounded-xl px-3 text-left shadow-none min-[92.5rem]:h-[94px] min-[92.5rem]:gap-4 min-[92.5rem]:rounded-2xl"
           onClick={onSelect}
         >
           {room.type === 'group'
@@ -260,18 +260,18 @@ export function ChatWorkspace({ user }: { user: AuthUser }) {
         )}
         aria-labelledby="conversation-title"
       >
-        <div className="flex h-[72px] shrink-0 items-center justify-between gap-2 border-b px-5 min-[92.5rem]:h-[88px] min-[92.5rem]:px-6">
+        <div data-workspace-heading="conversations" className="flex h-16 shrink-0 items-center justify-between gap-2 border-b px-5 sm:h-(--workspace-heading-height) min-[92.5rem]:h-[88px] min-[92.5rem]:px-6">
           <h1 id="conversation-title" ref={conversationTitleRef} tabIndex={-1} className="text-xl font-semibold tracking-tight focus-visible:outline-ring min-[92.5rem]:text-[26px]">消息</h1>
           <Button
             ref={newRoomHeaderRef}
             type="button"
             variant="ghost"
             size="icon"
-            className="h-11 w-11 [&_svg]:size-6"
+            className="size-11 [&_svg]:size-5 min-[92.5rem]:[&_svg]:size-6"
             aria-label="新建会话"
             onClick={event => openNewRoom(event.currentTarget)}
           >
-            <SquarePen className="size-6" aria-hidden="true" />
+            <SquarePen aria-hidden="true" />
           </Button>
         </div>
         {roomsQuery.isPending && (
@@ -308,7 +308,7 @@ export function ChatWorkspace({ user }: { user: AuthUser }) {
         )}
         {roomsQuery.isSuccess && orderedRooms.length > 0 && (
           <div className="min-h-0 flex-1 overflow-y-auto">
-            <div className="flex flex-col gap-2 px-2.5 pt-1">
+            <div className="flex flex-col gap-1 px-2.5 py-2 min-[92.5rem]:gap-2 min-[92.5rem]:pt-1">
               {orderedRooms.map(room => (
                 <RoomRow
                   key={room.id}

@@ -236,25 +236,25 @@ export function ChatPanel({
   return (
     <section className="flex min-h-0 min-w-0 flex-1" aria-label={`与${room.type === 'group' ? '群聊' : '联系人'}的会话`}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <header className="flex min-h-16 shrink-0 items-center gap-2 border-b px-2 py-2 sm:min-h-[76px] sm:gap-4 sm:px-5 min-[92.5rem]:min-h-[93px] min-[92.5rem]:pl-7 min-[92.5rem]:pr-10">
+      <header data-workspace-heading="chat" className="flex h-16 shrink-0 items-center gap-2 border-b px-3 py-2 sm:h-(--workspace-heading-height) sm:gap-3 sm:px-6 min-[92.5rem]:h-[93px] min-[92.5rem]:gap-4 min-[92.5rem]:pl-7 min-[92.5rem]:pr-10">
         <Button type="button" variant="ghost" size="icon" className="h-11 w-11 sm:hidden" aria-label="返回会话列表" onClick={onBack}>
           <ArrowLeft aria-hidden="true" />
         </Button>
         {direct
-          ? <UserAvatar profile={directPeer.profile.data} className="size-10 shrink-0 sm:size-12" />
-          : <RoomAvatar room={room} className="size-10 shrink-0 sm:size-12 min-[92.5rem]:size-[60px]" />}
+          ? <UserAvatar profile={directPeer.profile.data} className="size-10 shrink-0 sm:size-11 min-[92.5rem]:size-12" />
+          : <RoomAvatar room={room} className="size-10 shrink-0 sm:size-11 min-[92.5rem]:size-[60px]" />}
         <div className="flex min-w-0 flex-1 items-baseline gap-1 sm:gap-2">
-          <h2 className="min-w-0 truncate text-base font-semibold sm:text-xl min-[92.5rem]:text-[26px]">
+          <h2 className="min-w-0 truncate text-base font-semibold sm:text-lg min-[92.5rem]:text-[26px]">
             <RoomTitle room={room} currentUserId={user.id} />
           </h2>
           {!direct && memberCountText && (
-            <span className="min-w-0 shrink-0 text-sm font-medium min-[92.5rem]:text-[22px]" aria-live="polite">
+            <span className="min-w-0 shrink-0 text-sm text-muted-foreground min-[92.5rem]:text-[22px] min-[92.5rem]:text-foreground" aria-live="polite">
               {groupInfo.data ? "（" + groupInfo.data.memberCount + "）" : memberCountText}
             </span>
           )}
         </div>
         {room.status === 'active' && (gate.kind === 'ready' || gate.kind === 'muted' || gate.kind === 'mute_all') &&
-          <div key={room.id} className="flex items-center">
+          <div key={room.id} className="flex shrink-0 items-center">
             <StartRtcCall roomId={room.id} kind="audio" groupUserId={direct ? undefined : user.id} />
             <StartRtcCall roomId={room.id} kind="video" groupUserId={direct ? undefined : user.id} />
           </div>}
@@ -263,7 +263,7 @@ export function ChatPanel({
           type="button"
           variant="ghost"
           size="icon"
-          className="shrink-0 text-muted-foreground [&_svg]:size-7"
+          className="size-11 shrink-0 text-muted-foreground [&_svg]:size-5 min-[92.5rem]:[&_svg]:size-7"
           aria-label={infoLabel}
           aria-expanded={showSidebar ? sidebarOpen : infoOpen}
           onClick={() => {
@@ -345,7 +345,7 @@ export function ChatPanel({
           </div>
         </div>
       )}
-      <div className="shrink-0 border-t bg-background px-2 py-3 sm:px-5 min-[92.5rem]:px-6 min-[92.5rem]:py-[19px]">
+      <div className="shrink-0 border-t bg-background px-3 py-3 sm:px-6 min-[92.5rem]:py-[19px]">
         <form className="grid grid-cols-[44px_44px_minmax(0,1fr)_auto] items-center gap-x-1 sm:gap-x-3" onSubmit={event => void submit(event)}>
           <StickerPicker
             roomId={room.id}

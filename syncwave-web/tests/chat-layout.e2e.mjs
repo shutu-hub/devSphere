@@ -11,16 +11,18 @@ test('real chat layout: desktop breakpoints, 390px path, contrast, targets and r
   const userA = `layouta_${suffix}`;
   const userB = `layoutb_${suffix}`;
   const password = 'layout chat password 123';
-  const group = `Layout ${suffix}`;
-  await registerApi(userA, password);
-  const b = await registerApi(userB, password, 'Bob');
+  const group = '项目讨论';
+  await registerApi(userA, password, '阿泽', 'syncwave-preview://avatar/sunset');
+  const b = await registerApi(userB, password, '小岚');
   const loginA = await loginApi(userA, password);
   const loginB = await loginApi(userB, password);
   await makeFriends(loginA.access_token, loginB.access_token, b.user.id);
   const room = await createFixtureGroup(loginA.access_token, group, [b.user.id]);
-  await sendApi(loginA.access_token, room.id, 'first own message');
-  await sendApi(loginB.access_token, room.id, 'received from Bob');
-  await sendApi(loginA.access_token, room.id, 'second own message');
+  const planningRoom = await createFixtureGroup(loginA.access_token, '版本发布', [b.user.id]);
+  await sendApi(loginA.access_token, planningRoom.id, '测试报告已整理，等最后一轮复核。');
+  await sendApi(loginA.access_token, room.id, '下午评审用的需求清单已经更新。');
+  await sendApi(loginB.access_token, room.id, '收到，我会先核对两个交互细节。');
+  await sendApi(loginA.access_token, room.id, '有调整就在群里同步。');
   const app = await launchApp(appEnv());
   t.after(async () => { await app.close().catch(() => {}); });
   const page = await app.firstWindow();
@@ -28,8 +30,13 @@ test('real chat layout: desktop breakpoints, 390px path, contrast, targets and r
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
   await loginUi(page, userA, password);
+  const accountAvatar = page.getByRole('img', { name: '当前用户头像', exact: true });
+  const image = accountAvatar.locator('img');
+  await image.waitFor();
+  assert.match(await image.getAttribute('src'), /sunset-/);
+  assert.ok(await image.evaluate(element => element.complete && element.naturalWidth > 0));
   await page.locator(`[data-room-id="${room.id}"]`).click();
-  await page.getByRole('log', { name: '消息列表' }).getByText('second own message', { exact: true }).waitFor({ timeout: 20000 });
+  await page.getByRole('log', { name: '消息列表' }).getByText('有调整就在群里同步。', { exact: true }).waitFor({ timeout: 20000 });
   await page.mouse.move(0, 0);
   await page.waitForTimeout(300);
 
@@ -49,8 +56,30 @@ test('real chat layout: desktop breakpoints, 390px path, contrast, targets and r
   for (const [width, height] of [[960, 640], [1280, 800], [1440, 900]]) {
     await resize(width, height);
     await assertNoOverflow(`desktop-${width}`);
+    if (width >= 1280) {
+      await page.locator('[data-workspace-heading="group"]').waitFor();
+      const headings = await page.locator('[data-workspace-heading]').evaluateAll(elements =>
+        elements.map(element => {
+          const { top, bottom, height } = element.getBoundingClientRect();
+          return { top, bottom, height };
+        }));
+      assert.equal(headings.length, 3);
+      for (const heading of headings) {
+        assert.equal(heading.height, 72);
+        assert.ok(Math.abs(heading.top - headings[0].top) <= 1);
+        assert.ok(Math.abs(heading.bottom - headings[0].bottom) <= 1);
+      }
+    } else {
+      const details = page.getByRole('button', { name: '群信息', exact: true });
+      await details.click();
+      const sheet = page.getByRole('dialog', { name: '群信息', exact: true });
+      await sheet.waitFor();
+      await page.keyboard.press('Escape');
+      await sheet.waitFor({ state: 'hidden' });
+      assert.ok(await details.evaluate(element => document.activeElement === element));
+    }
     await contrast(page, `chat-${width}`);
-    const ownRow = page.locator('[data-message-id]').filter({ hasText: 'second own message' });
+    const ownRow = page.locator('[data-message-id]').filter({ hasText: '有调整就在群里同步。' });
     await ownRow.focus();
     await page.keyboard.press('Tab');
     const recall = ownRow.getByRole('button', { name: '撤回', exact: true });
@@ -88,4 +117,12 @@ test('real chat layout: desktop breakpoints, 390px path, contrast, targets and r
   await contrast(page, 'chat-390-chat');
   await page.screenshot({ path: fixtureScreenshotPath('chat-390-chat.png') });
   assert.deepEqual(errors, []);
+
+  const fallbackApp = await launchApp(appEnv());
+  t.after(async () => { await fallbackApp.close().catch(() => {}); });
+  const fallbackPage = await fallbackApp.firstWindow();
+  await loginUi(fallbackPage, userB, password);
+  const fallbackAvatar = fallbackPage.getByRole('img', { name: '当前用户头像', exact: true });
+  await fallbackAvatar.getByText('小', { exact: true }).waitFor();
+  assert.equal(await fallbackAvatar.locator('img').count(), 0);
 });

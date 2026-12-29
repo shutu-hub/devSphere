@@ -545,9 +545,9 @@ export function GroupInfoSidebar({
         className="flex min-h-0 w-(--group-information-width) shrink-0 flex-col border-l bg-background"
         aria-label="群信息侧栏"
       >
-        <div className="flex h-[72px] shrink-0 items-center justify-between border-b px-5 min-[92.5rem]:h-[88px] min-[92.5rem]:px-6">
+        <div data-workspace-heading="group" className="flex h-(--workspace-heading-height) shrink-0 items-center justify-between border-b px-6 min-[92.5rem]:h-[88px]">
           <h2 className="text-xl font-semibold min-[92.5rem]:text-[26px]">群信息</h2>
-          <Button variant="ghost" size="icon" aria-label="关闭群信息" className="text-muted-foreground [&_svg]:size-6" onClick={onClose}>
+          <Button variant="ghost" size="icon" aria-label="关闭群信息" className="size-11 text-muted-foreground [&_svg]:size-5 min-[92.5rem]:[&_svg]:size-6" onClick={onClose}>
             <X aria-hidden="true" />
           </Button>
         </div>
@@ -564,7 +564,7 @@ export function GroupInfoSidebar({
           </div>
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto">
-            <div className="flex flex-col gap-0 px-5 xl:px-6">
+            <div className="flex flex-col px-6">
               {(error || status) && (
                 <div className="flex flex-col gap-2">
                   {error && (
@@ -590,13 +590,13 @@ export function GroupInfoSidebar({
                   )}
                 </div>
               )}
-              <section className="flex flex-col gap-3 border-b pt-6 pb-6" aria-labelledby="sidebar-members-title">
+              <section className="flex flex-col gap-3 border-b py-5 min-[92.5rem]:py-6" aria-labelledby="sidebar-members-title">
                 <div className="flex items-center justify-between gap-2">
                   <h3
                     id="sidebar-members-title"
                     ref={membersHeadingRef}
                     tabIndex={-1}
-                    className="text-xl font-semibold outline-none"
+                    className="text-base font-semibold outline-none min-[92.5rem]:text-xl"
                   >
                     群成员
                   </h3>
@@ -607,12 +607,12 @@ export function GroupInfoSidebar({
                   </span>
                 </div>
                 <div className="relative">
-                  <Search className="pointer-events-none absolute left-4 top-4 size-5 text-muted-foreground" aria-hidden="true" />
+                  <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground min-[92.5rem]:left-4 min-[92.5rem]:size-5" aria-hidden="true" />
                   <Label htmlFor="sidebar-member-search" className="sr-only">搜索群成员</Label>
                   <Input
                     id="sidebar-member-search"
                     type="search"
-                    className="h-11 rounded-xl bg-muted/45 pl-12 md:text-base min-[92.5rem]:h-[50px] min-[92.5rem]:rounded-[14px] min-[92.5rem]:bg-background"
+                    className="h-11 rounded-lg bg-background pl-9 min-[92.5rem]:h-[50px] min-[92.5rem]:rounded-[14px] min-[92.5rem]:pl-12 min-[92.5rem]:text-base"
                     placeholder="搜索成员"
                     value={search}
                     onChange={event => {
@@ -879,9 +879,9 @@ export function GroupInfoSidebar({
                 </section>
               )}
               {!managementOpen && (
-                <section className="min-h-[136px] border-b py-5" aria-labelledby="sidebar-announcement-title">
-                  <h3 id="sidebar-announcement-title" className="mb-3 text-xl font-semibold">群公告</h3>
-                  <p className="whitespace-pre-wrap wrap-break-word text-lg">
+                <section className="border-b py-4 min-[92.5rem]:min-h-[136px] min-[92.5rem]:py-5" aria-labelledby="sidebar-announcement-title">
+                  <h3 id="sidebar-announcement-title" className="mb-2 text-base font-semibold min-[92.5rem]:mb-3 min-[92.5rem]:text-xl">群公告</h3>
+                  <p className="whitespace-pre-wrap wrap-break-word text-sm min-[92.5rem]:text-lg">
                     {infoQuery.isError ? '群公告暂不可用' : infoQuery.isPending ? '正在加载…' : infoQuery.data?.announcement || '暂无公告'}
                   </p>
                   {infoQuery.isError && <Button variant="ghost" onClick={() => void infoQuery.refetch()}>重试</Button>}
@@ -890,7 +890,7 @@ export function GroupInfoSidebar({
               <Button
                 variant="ghost"
                 aria-expanded={managementOpen}
-                className="min-h-[75px] justify-between rounded-none border-b px-0 text-xl [&_svg]:size-5"
+                className="min-h-12 justify-between rounded-none border-b px-0 text-base font-medium [&_svg]:size-4 min-[92.5rem]:min-h-[75px] min-[92.5rem]:text-xl min-[92.5rem]:[&_svg]:size-5"
                 onClick={() => {
                   setManagementOpen(open => !open);
                   setRemoveMode(false);

@@ -125,16 +125,16 @@ function MessageRow({
   return (
     <Message align={own ? 'end' : 'start'} tabIndex={-1} className="gap-2 focus-visible:ring-2 focus-visible:ring-ring sm:gap-4" data-message-id={message.id}>
         <MessageAvatar className="w-10 self-start group-has-data-[slot=message-footer]/message:translate-y-0 group-data-[align=start]/message:xl:mt-3 xl:w-[58px]">
-          {showAvatar && <UserAvatar profile={actor ?? null} className="size-10 xl:size-[58px]" />}
+          {showAvatar && <UserAvatar profile={actor ?? null} className="size-10 min-[92.5rem]:size-[58px]" />}
         </MessageAvatar>
         <MessageContent className="gap-1">
-          <MessageHeader className={own || !showAvatar ? "sr-only" : "gap-2 px-0 font-normal xl:text-lg"}>
+          <MessageHeader className={own || !showAvatar ? "sr-only" : "gap-2 px-0 font-normal min-[92.5rem]:text-lg"}>
             <span>{own ? '你' : senderName}</span>
             <time className="sr-only" dateTime={message.created_at}>{timeText(message.created_at)}</time>
           </MessageHeader>
           <Bubble align={own ? 'end' : 'start'} variant="muted" className={own && !recalled ? "[--muted:var(--accent)]" : undefined}>
             {recalled ? (
-              <BubbleContent className="whitespace-pre-wrap rounded-[22px] px-4 py-3 text-base xl:px-[22px] xl:py-[15px] xl:text-2xl">消息已撤回</BubbleContent>
+              <BubbleContent className="whitespace-pre-wrap rounded-2xl px-4 py-2.5 text-base min-[92.5rem]:rounded-[22px] min-[92.5rem]:px-[22px] min-[92.5rem]:py-[15px] min-[92.5rem]:text-2xl">消息已撤回</BubbleContent>
             ) : parsed?.kind === 'file' ? (
               <FileMessageContent
                 message={message}
@@ -142,7 +142,7 @@ function MessageRow({
                 fileId={parsed.fileId}
               />
             ) : (
-              <BubbleContent className="whitespace-pre-wrap rounded-[22px] px-4 py-3 text-base xl:px-[22px] xl:py-[15px] xl:text-2xl">
+              <BubbleContent className="whitespace-pre-wrap rounded-2xl px-4 py-2.5 text-base min-[92.5rem]:rounded-[22px] min-[92.5rem]:px-[22px] min-[92.5rem]:py-[15px] min-[92.5rem]:text-2xl">
                 {parsed?.kind === 'text'
                   ? parsed.text
                   : parsed?.kind === 'unsupported'
@@ -228,7 +228,7 @@ function PendingRow({
             <time dateTime={record.createdAt}>{timeText(record.createdAt)}</time>
           </MessageHeader>
           <Bubble align="end" variant="secondary">
-            <BubbleContent className="whitespace-pre-wrap rounded-[22px] px-4 py-3 text-base xl:px-[22px] xl:py-[15px] xl:text-2xl">{preview}</BubbleContent>
+            <BubbleContent className="whitespace-pre-wrap rounded-2xl px-4 py-2.5 text-base min-[92.5rem]:rounded-[22px] min-[92.5rem]:px-[22px] min-[92.5rem]:py-[15px] min-[92.5rem]:text-2xl">{preview}</BubbleContent>
           </Bubble>
           <MessageFooter className="flex-wrap gap-2">
             <span className="flex items-center gap-1" role="status">

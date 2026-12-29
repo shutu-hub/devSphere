@@ -81,6 +81,7 @@
   --border: oklch(0.93527 0.01088 256.697);
   --input: oklch(0.91604 0.01729 256.284);
   --ring: var(--primary);
+  --workspace-heading-height: 4.5rem;
   --desktop-rail-width: clamp(64px, calc(13vw - 86px), 112px);
   --conversation-directory-width: clamp(256px, calc(32vw - 146px), 345px);
   --group-information-width: clamp(320px, calc(27.2vw - 28px), 389px);
