@@ -11,6 +11,10 @@ impl MediaCpuAffinity {
         let nodes = std::env::var("SYNCWAVE_RTC_MEDIA_NODE_CPU_MASKS").ok();
         let loads = std::env::var("SYNCWAVE_RTC_MEDIA_WORKER_CPU_MASKS").ok();
         let control = std::env::var("SYNCWAVE_RTC_MEDIA_CONTROL_CPU_MASK").ok();
+        let shared_nodes =
+            std::env::var("SYNCWAVE_RTC_MEDIA_NODE_CPU_POOL_SHARED").as_deref() == Ok("true");
+        let shared_workers =
+            std::env::var("SYNCWAVE_RTC_MEDIA_WORKER_CPU_POOL_SHARED").as_deref() == Ok("true");
         match (nodes, loads, control) {
             (None, None, None) => None,
             (Some(nodes), Some(loads), control) => Some(
@@ -20,6 +24,8 @@ impl MediaCpuAffinity {
                     control.as_deref(),
                     workers,
                     platform::available_mask().expect("read host processor affinity"),
+                    shared_nodes,
+                    shared_workers,
                 )
                 .expect("invalid media CPU masks"),
             ),
@@ -44,6 +50,8 @@ impl MediaCpuAffinity {
         control: Option<&str>,
         worker_count: usize,
         allowed: usize,
+        shared_nodes: bool,
+        shared_workers: bool,
     ) -> Result<Self, &'static str> {
         fn masks(input: &str, count: usize) -> Result<Vec<usize>, &'static str> {
             let values = input
@@ -62,8 +70,26 @@ impl MediaCpuAffinity {
         let control = control
             .map(|value| usize::from_str_radix(value, 16).map_err(|_| "invalid control CPU mask"))
             .transpose()?;
+        if shared_nodes && nodes[0] != nodes[1] {
+            return Err("shared node pool requires the same mask for both SFUs");
+        }
+        if shared_workers
+            && (workers.len() < 2 || workers.windows(2).any(|pair| pair[0] != pair[1]))
+        {
+            return Err("shared worker pool requires the same mask for all workers");
+        }
+        let node_masks = if shared_nodes {
+            &nodes[..1]
+        } else {
+            nodes.as_slice()
+        };
+        let worker_masks = if shared_workers {
+            &workers[..1]
+        } else {
+            workers.as_slice()
+        };
         let mut used = 0usize;
-        for &mask in nodes.iter().chain(&workers).chain(&control) {
+        for &mask in node_masks.iter().chain(worker_masks).chain(&control) {
             if mask == 0 || mask & !allowed != 0 {
                 return Err("mask is empty or outside the fixture's allowed processors");
             }
@@ -184,15 +210,52 @@ mod tests {
 
     #[test]
     fn masks_require_exact_counts_and_disjoint_allowed_processors() {
-        let selected = MediaCpuAffinity::parse("3,C", "30,C0", Some("100"), 2, 0x1ff).unwrap();
+        let selected =
+            MediaCpuAffinity::parse("3,C", "30,C0", Some("100"), 2, 0x1ff, false, false).unwrap();
         assert_eq!(selected.nodes, [3, 12]);
         assert_eq!(selected.workers, [48, 192]);
         assert_eq!(selected.control, Some(256));
-        assert!(MediaCpuAffinity::parse("3,C", "1,20", None, 2, 0xff).is_err());
-        assert!(MediaCpuAffinity::parse("3,C", "30,100", None, 2, 0xff).is_err());
-        assert!(MediaCpuAffinity::parse("3,C", "30", None, 2, 0xff).is_err());
-        assert!(MediaCpuAffinity::parse("3,C", "0,20", None, 2, 0xff).is_err());
-        assert!(MediaCpuAffinity::parse("3,C", "30,C0", Some("20"), 2, 0xff).is_err());
+        assert!(MediaCpuAffinity::parse("3,C", "1,20", None, 2, 0xff, false, false).is_err());
+        assert!(MediaCpuAffinity::parse("3,C", "30,100", None, 2, 0xff, false, false).is_err());
+        assert!(MediaCpuAffinity::parse("3,C", "30", None, 2, 0xff, false, false).is_err());
+        assert!(MediaCpuAffinity::parse("3,C", "0,20", None, 2, 0xff, false, false).is_err());
+        assert!(
+            MediaCpuAffinity::parse("3,C", "30,C0", Some("20"), 2, 0xff, false, false).is_err()
+        );
+    }
+
+    #[test]
+    fn shared_sfu_pool_leaves_worker_and_control_masks_isolated() {
+        let selected =
+            MediaCpuAffinity::parse("F,F", "30,C0", Some("100"), 2, 0x1ff, true, false).unwrap();
+        assert_eq!(selected.nodes, [15, 15]);
+        assert!(
+            MediaCpuAffinity::parse("F,F", "30,C0", Some("100"), 2, 0x1ff, false, false).is_err()
+        );
+        assert!(
+            MediaCpuAffinity::parse("3,F", "30,C0", Some("100"), 2, 0x1ff, true, false).is_err()
+        );
+        assert!(
+            MediaCpuAffinity::parse("F,F", "3,C0", Some("100"), 2, 0x1ff, true, false).is_err()
+        );
+        assert!(MediaCpuAffinity::parse("F,F", "30,C0", Some("8"), 2, 0x1ff, true, false).is_err());
+    }
+
+    #[test]
+    fn shared_load_cpu_pool_requires_matching_masks_and_separate_sfu_and_control() {
+        let selected =
+            MediaCpuAffinity::parse("F,F", "F0,F0", Some("100"), 2, 0x1ff, true, true).unwrap();
+        assert_eq!(selected.workers, [0xf0, 0xf0]);
+        assert!(
+            MediaCpuAffinity::parse("F,F", "F0,30", Some("100"), 2, 0x1ff, true, true).is_err()
+        );
+        assert!(
+            MediaCpuAffinity::parse("F,F", "F1,F1", Some("100"), 2, 0x1ff, true, true).is_err()
+        );
+        assert!(MediaCpuAffinity::parse("F,F", "F0,F0", Some("20"), 2, 0x1ff, true, true).is_err());
+        assert!(
+            MediaCpuAffinity::parse("F,F", "F0,F0", Some("100"), 2, 0x1ff, true, false).is_err()
+        );
     }
 
     #[cfg(windows)]

@@ -41,6 +41,10 @@ export async function directRtxProxy() {
         loss.lastMediaAt = Date.now();
         if (loss.dropped?.timestamp === message.readUInt32BE(4)) {
           loss.repairs++;
+          if (loss.dropFirstRepair && loss.repairs <= 2) {
+            loss.repairAttempts.push({ sequence: message.readUInt16BE(2), at: performance.now() });
+            if (loss.repairs === 1) return true;
+          }
           if (loss.holdRepairs) return true;
         }
       }
@@ -62,9 +66,9 @@ export async function directRtxProxy() {
   return {
     rewriteCandidate,
     rewriteSdp(sdp) { return sdp.replace(/^a=(candidate:[^\r\n]+)/gm, (_match, candidate) => `a=${rewriteCandidate(candidate)}`); },
-    arm(format, { holdRepairs = false, direction = 'downlink' } = {}) {
+    arm(format, { holdRepairs = false, direction = 'downlink', dropFirstRepair = false } = {}) {
       assert.ok(nodePort && browserPort, 'the real ICE path must have used the proxy before arming loss');
-      loss = { ...format, holdRepairs, direction, dropped: null, repairs: 0, lastMediaAt: null };
+      loss = { ...format, holdRepairs, direction, dropFirstRepair, repairAttempts: [], dropped: null, repairs: 0, lastMediaAt: null };
     },
     snapshot() { if (wireError) throw wireError; return { ...loss, port }; },
     close() { return new Promise(resolve => socket.close(resolve)); },

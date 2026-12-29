@@ -139,7 +139,9 @@ impl MediaTokenIssuer {
     }
 
     pub(crate) fn initial_node(
-        &self, room_id: SnowflakeId, draining: &HashSet<String>,
+        &self,
+        room_id: SnowflakeId,
+        draining: &HashSet<String>,
     ) -> Option<&str> {
         use sha2::Digest;
 
@@ -197,7 +199,10 @@ pub(crate) enum MediaAuthorizationError {
     Unavailable,
 }
 
-fn media_claim_expiry(now: i64, access_expires_at: DateTime<Utc>) -> Result<i64, MediaAuthorizationError> {
+fn media_claim_expiry(
+    now: i64,
+    access_expires_at: DateTime<Utc>,
+) -> Result<i64, MediaAuthorizationError> {
     let expiry = (now + MEDIA_TOKEN_TTL_SECONDS).min(access_expires_at.timestamp());
     if expiry <= now {
         return Err(MediaAuthorizationError::AccessExpired);
@@ -317,7 +322,10 @@ mod media_claim_expiry_tests {
     fn rejects_subsecond_access_window_as_refreshable_expiry() {
         let now = 1_797_871_026;
         let access_expires_at = DateTime::from_timestamp(now, 900_000_000).unwrap();
-        assert!(matches!(media_claim_expiry(now, access_expires_at), Err(MediaAuthorizationError::AccessExpired)));
+        assert!(matches!(
+            media_claim_expiry(now, access_expires_at),
+            Err(MediaAuthorizationError::AccessExpired)
+        ));
     }
 
     #[test]
@@ -326,7 +334,9 @@ mod media_claim_expiry_tests {
         let soon = DateTime::from_timestamp(now + 1, 900_000_000).unwrap();
         let far = DateTime::from_timestamp(now + 900, 0).unwrap();
         assert!(matches!(media_claim_expiry(now, soon), Ok(expiry) if expiry == now + 1));
-        assert!(matches!(media_claim_expiry(now, far), Ok(expiry) if expiry == now + MEDIA_TOKEN_TTL_SECONDS));
+        assert!(
+            matches!(media_claim_expiry(now, far), Ok(expiry) if expiry == now + MEDIA_TOKEN_TTL_SECONDS)
+        );
     }
 }
 
@@ -443,8 +453,21 @@ async fn current_allowed_seats(
     node: &str,
     checks: &[LeaseCheck],
 ) -> Result<HashSet<(SnowflakeId, SnowflakeId)>, LeaseCheckError> {
-    let rows = current_seats(pool, node, checks).await?;
-    Ok(filter_active_seats(identity, rows)
+    let connection = pool.acquire();
+    #[cfg(feature = "integration")]
+    let connection =
+        crate::rtc_lease_timings::measure(crate::rtc_lease_timings::Stage::Pool, connection);
+    let mut connection = connection.await.map_err(|_| LeaseCheckError::Unavailable)?;
+    let seats = current_seats(&mut *connection, node, checks);
+    #[cfg(feature = "integration")]
+    let seats = crate::rtc_lease_timings::measure(crate::rtc_lease_timings::Stage::Database, seats);
+    let seats = seats.await?;
+    drop(connection);
+    let active = filter_active_seats(identity, seats);
+    #[cfg(feature = "integration")]
+    let active =
+        crate::rtc_lease_timings::measure(crate::rtc_lease_timings::Stage::Identity, active);
+    Ok(active
         .await?
         .into_iter()
         .map(|seat| (seat.call_id, seat.participant_id))

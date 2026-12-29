@@ -23,6 +23,15 @@ pub(crate) const VIDEO_REPAIR_HISTORY: u16 = 256;
 const MAX_VIDEO_PACKETS: usize = 96;
 const MAX_VIDEO_WAIT: Duration = Duration::from_millis(160);
 
+#[derive(Default)]
+struct PacingCounts {
+    enqueued: u64,
+    released: u64,
+    expired: u64,
+    overflow: u64,
+    retired: u64,
+}
+
 pub(crate) struct VideoPacer {
     now: Instant,
     budget: Pacer,
@@ -39,8 +48,10 @@ pub(crate) struct VideoPacer {
     trace_after: Instant,
     trace_port: u16,
     trace_audio_streams: Option<HashSet<u32>>,
+    trace_video_streams: Option<HashMap<u32, [PacingCounts; 2]>>,
     discarded: u64,
     obsolete_repairs: u64,
+    duplicate_pending_repairs: u64,
 }
 
 impl VideoPacer {
@@ -67,10 +78,12 @@ impl VideoPacer {
             incoming: VecDeque::new(),
             discarded: 0,
             obsolete_repairs: 0,
+            duplicate_pending_repairs: 0,
             trace_remaining: if trace { 128 } else { 0 },
             trace_after: now,
             trace_port,
             trace_audio_streams: trace.then(HashSet::new),
+            trace_video_streams: trace.then(HashMap::new),
         }
     }
 
@@ -82,7 +95,9 @@ impl VideoPacer {
             .front()
             .is_some_and(|packet| packet.now + MAX_VIDEO_WAIT <= self.now)
         {
-            self.waiting.pop_front();
+            if let Some(packet) = self.waiting.pop_front() {
+                self.trace_video(&packet, |counts| counts.expired += 1);
+            }
             self.discarded += 1;
         }
     }
@@ -116,15 +131,8 @@ impl VideoPacer {
             return false;
         };
         if message.message.has(&Attribute::Retransmission) {
-            let sequence = if ssrc == primary {
-                rtp.header.sequence_number
-            } else {
-                let Some(bytes) = rtp.payload.first_chunk::<2>() else {
-                    return true;
-                };
-                u16::from_be_bytes(*bytes)
-            };
-            sequence.wrapping_sub(first) >= 32768
+            original_sequence(rtp, primary)
+                .is_none_or(|sequence| sequence.wrapping_sub(first) >= 32768)
         } else {
             let distance = rtp.header.sequence_number.wrapping_sub(first);
             if (VIDEO_REPAIR_HISTORY..32768).contains(&distance) {
@@ -134,10 +142,65 @@ impl VideoPacer {
         }
     }
 
+    fn repair_key(&self, message: &TaggedPacket) -> Option<(u32, u32, u16)> {
+        if !message.message.has(&Attribute::Retransmission) {
+            return None;
+        }
+        let Packet::Rtp(rtp) = &message.message.packet else {
+            return None;
+        };
+        let primary = *self.streams.get(&rtp.header.ssrc)?;
+        Some((
+            primary,
+            rtp.header.timestamp,
+            original_sequence(rtp, primary)?,
+        ))
+    }
+
+    fn pending_repair(&self, message: &TaggedPacket) -> bool {
+        let Some(key) = self.repair_key(message) else {
+            return false;
+        };
+        // Count the original packet rather than the RTX sequence allocated for each attempt.
+        self.waiting
+            .iter()
+            .any(|queued| self.repair_key(queued) == Some(key))
+    }
+
     fn remove_waiting(&mut self, ssrc: u32) {
+        let mut retired = [0; 2];
         self.waiting.retain(|packet| {
-            !matches!(&packet.message.packet, Packet::Rtp(rtp) if self.streams.get(&rtp.header.ssrc) == Some(&ssrc))
+            let keep = !matches!(&packet.message.packet, Packet::Rtp(rtp) if self.streams.get(&rtp.header.ssrc) == Some(&ssrc));
+            if !keep {
+                retired[repair_index(packet)] += 1;
+            }
+            keep
         });
+        if let Some(counts) = self
+            .trace_video_streams
+            .as_mut()
+            .and_then(|streams| streams.get_mut(&ssrc))
+        {
+            for (kind, packets) in counts.iter_mut().zip(retired) {
+                kind.retired += packets;
+            }
+        }
+    }
+
+    fn trace_video(&mut self, packet: &TaggedPacket, record: impl FnOnce(&mut PacingCounts)) {
+        let Some(trace) = self.trace_video_streams.as_mut() else {
+            return;
+        };
+        let Packet::Rtp(rtp) = &packet.message.packet else {
+            return;
+        };
+        if let Some(stream) = self
+            .streams
+            .get(&rtp.header.ssrc)
+            .and_then(|ssrc| trace.get_mut(ssrc))
+        {
+            record(&mut stream[repair_index(packet)]);
+        }
     }
 
     fn probe_deadline(&self, packet: &TaggedPacket) -> Option<Instant> {
@@ -153,6 +216,18 @@ impl VideoPacer {
             rtp.marshal_size() + 8,
             self.now,
         )
+    }
+}
+
+fn repair_index(packet: &TaggedPacket) -> usize {
+    usize::from(packet.message.has(&Attribute::Retransmission))
+}
+
+fn original_sequence(packet: &rtc::rtp::packet::Packet, primary: u32) -> Option<u16> {
+    if packet.header.ssrc == primary {
+        Some(packet.header.sequence_number)
+    } else {
+        Some(u16::from_be_bytes(*packet.payload.first_chunk::<2>()?))
     }
 }
 
@@ -195,15 +270,28 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for VideoPacer {
             {
                 self.trace_remaining -= 1;
                 self.trace_after = self.now + Duration::from_millis(250);
+                let at = trace_millis();
                 eprintln!(
-                    "SYNCWAVE_SFU_VIDEO_PACING target_bps={:.0} at_ms={} port={} queued={} discarded={} obsolete_repairs={}",
+                    "SYNCWAVE_SFU_VIDEO_PACING target_bps={:.0} at_ms={} port={} queued={} discarded={} obsolete_repairs={} duplicate_pending_repairs={}",
                     bits_per_second,
-                    trace_millis(),
+                    at,
                     self.trace_port,
                     self.waiting.len(),
                     self.discarded,
-                    self.obsolete_repairs
+                    self.obsolete_repairs,
+                    self.duplicate_pending_repairs
                 );
+                if let Some(streams) = &self.trace_video_streams {
+                    for (ssrc, [original, repair]) in streams {
+                        for (kind, counts) in [("original", original), ("repair", repair)] {
+                            eprintln!(
+                                "SYNCWAVE_SFU_VIDEO_QUEUE at_ms={at} port={} ssrc={ssrc} kind={kind} enqueued={} released={} expired={} overflow={} retired={}",
+                                self.trace_port, counts.enqueued, counts.released, counts.expired,
+                                counts.overflow, counts.retired,
+                            );
+                        }
+                    }
+                }
             }
         }
         self.incoming.push_back(message);
@@ -222,9 +310,13 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for VideoPacer {
             self.retire_previous_layer(&message);
             if self.obsolete_repair(&message) {
                 self.obsolete_repairs += 1;
+            } else if self.pending_repair(&message) {
+                self.duplicate_pending_repairs += 1;
             } else if self.waiting.len() < MAX_VIDEO_PACKETS {
+                self.trace_video(&message, |counts| counts.enqueued += 1);
                 self.waiting.push_back(message);
             } else {
+                self.trace_video(&message, |counts| counts.overflow += 1);
                 self.discarded += 1;
             }
         }
@@ -260,6 +352,7 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for VideoPacer {
         }
         self.budget.consume(bits);
         let mut packet = self.waiting.pop_front()?;
+        self.trace_video(&packet, |counts| counts.released += 1);
         packet.now = self.now;
         if !packet.message.has(&Attribute::Retransmission) {
             if let Packet::Rtp(rtp) = &packet.message.packet {
@@ -311,6 +404,9 @@ impl Interceptor for VideoPacer {
                 .any(|ext| ext.uri == TWCC_URI)
         {
             self.streams.insert(stream.ssrc, stream.ssrc);
+            if let Some(trace) = &mut self.trace_video_streams {
+                trace.entry(stream.ssrc).or_default();
+            }
             if let Some(repair) = stream.ssrc_rtx {
                 self.streams.insert(repair, stream.ssrc);
             }
@@ -322,6 +418,9 @@ impl Interceptor for VideoPacer {
             audio_streams.remove(&stream.ssrc);
         }
         self.remove_waiting(stream.ssrc);
+        if let Some(trace) = &mut self.trace_video_streams {
+            trace.remove(&stream.ssrc);
+        }
         self.repair_floors.remove(&stream.ssrc);
         self.streams.remove(&stream.ssrc);
         if let Some(ssrc) = stream.ssrc_rtx {
@@ -369,6 +468,53 @@ mod tests {
         };
         pacer.bind_local_stream(&stream);
         stream
+    }
+
+    #[test]
+    fn only_one_copy_of_an_original_packet_waits_for_repair() {
+        let now = Instant::now();
+        let mut pacer = VideoPacer::new(
+            now,
+            Arc::default(),
+            Arc::default(),
+            Arc::new(VideoProbe::new(0)),
+            0,
+        );
+        bind_video(&mut pacer);
+        let repair = |sequence, timestamp| {
+            let mut message = rtp(now, 2);
+            if let Packet::Rtp(packet) = &mut message.message.packet {
+                packet.header.sequence_number = sequence;
+                packet.header.timestamp = timestamp;
+                let mut payload = vec![7; 1202];
+                payload[..2].copy_from_slice(&45u16.to_be_bytes());
+                packet.payload = payload.into();
+            }
+            message.message.add(Attribute::Retransmission);
+            message
+        };
+        pacer.handle_write(repair(10, 500)).unwrap();
+        pacer.handle_write(repair(11, 500)).unwrap();
+        assert_eq!(pacer.waiting.len(), 1);
+        assert_eq!(pacer.duplicate_pending_repairs, 1);
+
+        pacer.handle_write(repair(12, 900)).unwrap();
+        assert_eq!(
+            pacer.waiting.len(),
+            2,
+            "a reused original sequence on a new frame is distinct"
+        );
+        let sent = pacer.poll_write().unwrap();
+        assert!(
+            matches!(sent.message.packet, Packet::Rtp(packet) if packet.header.sequence_number == 10)
+        );
+        pacer.handle_write(repair(13, 500)).unwrap();
+        assert_eq!(
+            pacer.waiting.len(),
+            2,
+            "once the first repair leaves, a later NACK may queue a retry"
+        );
+        assert_eq!(pacer.duplicate_pending_repairs, 1);
     }
 
     #[test]

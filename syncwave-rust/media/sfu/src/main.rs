@@ -16,16 +16,17 @@ use axum::{
     Router,
 };
 use syncwave_platform::SafeError;
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 mod authority;
 mod media;
 mod media_webhook;
-mod room_service;
 mod rooms;
 mod session;
 mod signaling;
 mod tracks;
+mod turn;
 mod video_layers;
 mod video_pacer;
 mod video_probe;
@@ -33,8 +34,9 @@ mod video_reorder;
 
 use authority::Authority;
 use media_webhook::MediaWebhook;
-use rooms::Rooms;
+use rooms::{management, observation, Rooms};
 use signaling::{Preflight, Rejection};
+use turn::TurnConfiguration;
 
 #[derive(Clone)]
 struct AppState {
@@ -42,6 +44,8 @@ struct AppState {
     rooms: Arc<Rooms>,
     media_ip: IpAddr,
     webhook: Option<Arc<MediaWebhook>>,
+    turn: Option<Arc<TurnConfiguration>>,
+    media_slots: Arc<Semaphore>,
 }
 
 #[tokio::main]
@@ -63,27 +67,45 @@ async fn run() -> Result<(), SafeError> {
     let authority_token = required("SYNCWAVE_RTC_AUTHORITY_TOKEN")?;
     let secret = required("SYNCWAVE_RTC_LIVEKIT_API_SECRET")?;
     let media_key = required("SYNCWAVE_RTC_LIVEKIT_API_KEY")?;
+    let max_sessions = match env::var("SYNCWAVE_SFU_MAX_SESSIONS") {
+        Ok(value) => value
+            .parse::<usize>()
+            .ok()
+            .filter(|value| (1..=4096).contains(value))
+            .ok_or(SafeError("invalid_sfu_max_sessions"))?,
+        Err(env::VarError::NotPresent) => 512,
+        Err(_) => return Err(SafeError("invalid_sfu_max_sessions")),
+    };
     if authority_token == secret {
         return Err(SafeError("sfu_credentials_must_be_distinct"));
     }
     let authority_url = required("SYNCWAVE_RTC_AUTHORITY_URL")?;
     let authority = Authority::new(&authority_url, authority_token.clone())?;
     let webhook = MediaWebhook::configured(&authority_url, &media_key, &secret, &authority_token)?;
-    let preflight = Arc::new(Preflight::new(media_key.clone(), &secret, authority)?);
+    let turn = TurnConfiguration::configured(&secret, &authority_token)?.map(Arc::new);
+    let rooms = Arc::<Rooms>::default();
+    let preflight = Arc::new(Preflight::new(
+        media_key.clone(),
+        &secret,
+        authority,
+        Arc::clone(&rooms),
+    )?);
     let media_ip: IpAddr = env::var("SYNCWAVE_SFU_MEDIA_IP")
         .map(|value| value.parse().map_err(|_| SafeError("invalid_sfu_media_ip")))
         .unwrap_or(Ok(bind.ip()))?;
     if media_ip.is_unspecified() {
         return Err(SafeError("invalid_sfu_media_ip"));
     }
-    let rooms = Arc::<Rooms>::default();
     let management =
-        room_service::bind(Arc::clone(&rooms), &media_key, &secret, &authority_token).await?;
+        management::bind(Arc::clone(&rooms), &media_key, &secret, &authority_token).await?;
+    let observations = observation::bind(Arc::clone(&rooms), &secret, &authority_token).await?;
     let state = AppState {
         preflight,
         media_ip,
         rooms,
         webhook,
+        turn,
+        media_slots: Arc::new(Semaphore::new(max_sessions)),
     };
     let routes = Router::new()
         .route("/rtc/validate", get(validate).head(not_found))
@@ -114,7 +136,16 @@ async fn run() -> Result<(), SafeError> {
             .await
             .map_err(|_| SafeError("sfu_listener_failed"))
     };
-    tokio::try_join!(serve_signaling, serve_management).map(|_| ())
+    let serve_observations = async {
+        if let Some((listener, routes)) = observations {
+            axum::serve(listener, routes)
+                .with_graceful_shutdown(shutdown.clone().cancelled_owned())
+                .await
+                .map_err(|_| SafeError("sfu_observation_listener_failed"))?;
+        }
+        Ok(())
+    };
+    tokio::try_join!(serve_signaling, serve_management, serve_observations).map(|_| ())
 }
 
 async fn not_found() -> StatusCode {
@@ -167,10 +198,23 @@ async fn upgrade_v1(
         Ok(admission) => admission,
         Err(error) => return preflight_response(Err(error)),
     };
+    let slot = if admission
+        .request
+        .as_ref()
+        .is_some_and(|request| request.reconnect)
+    {
+        None
+    } else {
+        match state.media_slots.try_acquire_owned() {
+            Ok(slot) => Some(slot),
+            Err(_) => return preflight_response(Err(Rejection::Unavailable)),
+        }
+    };
     upgrade
         .max_message_size(session::SIGNAL_LIMIT)
         .max_frame_size(session::SIGNAL_LIMIT)
         .on_upgrade(move |socket| async move {
+            let _slot = slot;
             if let Err(error) = session::run(
                 socket,
                 admission,
@@ -178,6 +222,7 @@ async fn upgrade_v1(
                 state.rooms,
                 state.media_ip,
                 state.webhook,
+                state.turn,
             )
             .await
             {

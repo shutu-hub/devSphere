@@ -1,6 +1,6 @@
 # 同频 Go 媒体候选
 
-构建入口为 `build.ps1`。它从 `research/repos/livekit` 中干净的 LiveKit v1.14.1 提交 `8a74bad9688b94282ffb8f511a1f6645738886d1` 构建实际 `cmd/server`。受保护版按固定锚点生成 Go overlay，原版使用 `-Stock`。构建结果分别为隔离构建卷中的 `rtc-livekit-protected` 和 `rtc-livekit-stock`。
+运行 `build.ps1` 构建加固 Go 媒体节点。脚本验证 `research/repos/livekit` 的固定源码版本，使用本目录的同频授权与观测适配生成 `rtc-livekit-protected`。差分测试可用 `-Stock` 生成 `rtc-livekit-stock`。
 
 ```powershell
 pwsh -NoProfile -File syncwave-rust/deploy/rtc-livekit/build.ps1 -EvidencePath <build-evidence>
@@ -40,6 +40,23 @@ GROUP BY state;
 ```sql
 DELETE FROM rtc_media_node_drains WHERE node_id = :'node_id';
 ```
+
+### 隔离环境双引擎接流与回退
+
+适用于各一台加固 Go 和 Rust 的隔离拓扑。为两者配置不同节点 ID、WSS origin、节点权威凭证、回调签发方和观察地址。两个 WSS origin 都登记在 Collaboration 的 `SYNCWAVE_RTC_SIGNALING_URLS` 和 Electron 的 `SYNCWAVE_RTC_SIGNAL_ORIGINS`。切换前确认目标节点的真实入会、回调、观察及双向媒体路径。保留当前节点相同的配置，供已绑定呼叫继续使用。
+
+当前停派的健康目标节点在 psql 设为 `next_node_id`，当前接流的节点设为 `current_node_id`。用数据库操作身份在自动提交模式执行一次更新，结果应恰好返回一行。
+
+```sql
+UPDATE rtc_media_node_drains
+SET node_id = :'current_node_id', drained_at = statement_timestamp()
+WHERE node_id = :'next_node_id'
+RETURNING node_id, drained_at;
+```
+
+本次更新同时恢复目标节点的放置、标记原节点摘流。使用一个实际通话验证旧轨继续解码、当前绑定和接通时间保持，再拨一通核对新节点的实际媒体路径和权威状态。回退时确认 Go 仍健康，交换两个变量的值并执行同一条更新。待 Rust 上已绑定的响铃、入会中及活动通话全部结束后，再按计划停机。两个节点同时摘流时，新的呼叫发起会返回 503。
+
+正式 R3 依照 [RTC 验收计划](../../../docs/engineering/rtc-acceptance-plan.md) 执行。
 
 ## 自动接管观测
 

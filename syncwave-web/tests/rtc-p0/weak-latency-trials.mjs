@@ -7,6 +7,29 @@ import { measureHealthyDirectOutput, waitForWeakTurnOutput } from './weak-turn-l
 const answer = page => page.getByRole('button', { name: '接听', exact: true });
 const controls = page => page.getByRole('region', { name: '通话控制', exact: true });
 
+function observeIncomingVisibility(page) {
+  return page.evaluate(() => {
+    const previous = window.rtcMediaProof.incomingVisibility;
+    previous?.observer.disconnect();
+    const trace = { at: null, observer: new MutationObserver(() => {
+      for (const button of document.querySelectorAll('button')) {
+        if (button.textContent?.trim() !== '接听' || button.closest('[aria-hidden="true"], [inert]')) continue;
+        const bounds = button.getBoundingClientRect();
+        const style = getComputedStyle(button);
+        if (bounds.width > 0 && bounds.height > 0 && style.visibility === 'visible') {
+          trace.at = Date.now();
+          trace.observer.disconnect();
+          break;
+        }
+      }
+    }) };
+    window.rtcMediaProof.incomingVisibility = trace;
+    trace.observer.observe(document.body, {
+      subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'aria-hidden', 'hidden', 'inert'],
+    });
+  });
+}
+
 async function closeTrial(pages) {
   for (const page of [...pages].reverse()) {
     const close = controls(page).getByRole('button', { name: /^(离开通话|取消通话)$/ });
@@ -63,6 +86,7 @@ export async function runLatencyTrials(exchange, desktops, links, provider, tria
     try {
       await Promise.all(desktops.map(desktop => desktop.readSetupTrace.reset()));
       assert.equal(await answer(callee).isVisible(), false, 'the previous incoming invitation must be gone');
+      if (!links) await observeIncomingVisibility(callee);
       outcome.stage = 'ring';
       const [ring, dial] = await Promise.allSettled([
         answer(callee).waitFor({ state: 'visible', timeout: 6500 }).then(() => Date.now()),
@@ -70,7 +94,14 @@ export async function runLatencyTrials(exchange, desktops, links, provider, tria
       ]);
       if (dial.status !== 'fulfilled') throw new Error('dial failed');
       if (ring.status !== 'fulfilled') throw new Error('ring observation timed out');
-      outcome.observedRingAt = ring.value;
+      outcome.ringPollAt = ring.value;
+      if (!links) {
+        outcome.rendererRingAt = await callee.evaluate(() => window.rtcMediaProof.incomingVisibility?.at ?? null);
+        if (outcome.rendererRingAt === null || outcome.rendererRingAt > ring.value) {
+          throw new Error('no consistent renderer visibility timestamp for the incoming call');
+        }
+      }
+      outcome.observedRingAt = links ? ring.value : outcome.rendererRingAt;
       outcome.stage = 'accept';
       await answer(callee).click({ timeout: 4500 });
       outcome.stage = 'capture';
@@ -127,6 +158,8 @@ export async function runLatencyTrials(exchange, desktops, links, provider, tria
     const refresh = traces.map(result => result.status === 'fulfilled'
       ? result.value.http.filter(item => item.kind === 'refresh' && item.start >= anchor) : []);
     const ringMs = dial && outcome.observedRingAt ? outcome.observedRingAt - dial.start : null;
+    const rendererRingMs = dial && outcome.rendererRingAt ? outcome.rendererRingAt - dial.start : null;
+    const ringPollMs = dial && outcome.ringPollAt ? outcome.ringPollAt - dial.start : null;
     const firstOutputMs = outcome.outputs.map(side => accept && side?.at ? side.at - accept.start : null);
     const ceiling = mediaKind === 'audio' ? (links ? 3000 : 2000) : (links ? 5000 : 3000);
     const slowSetup = firstOutputMs.some(value => value !== null && value > ceiling)
@@ -139,7 +172,7 @@ export async function runLatencyTrials(exchange, desktops, links, provider, tria
     const observed = outcome.error === null && !outcome.cleanupError && httpOk(dial) && httpOk(accept) &&
       ringMs >= 0 && ringMs !== null && firstOutputMs.every(value => value !== null && value >= 0);
     const shapingError = provider.hasDirectDelayError();
-    const sample = { event: 'trial', trial, mediaKind, anchor, dial, accept, refresh, ringMs, firstOutputMs,
+    const sample = { event: 'trial', trial, mediaKind, anchor, dial, accept, refresh, ringMs, rendererRingMs, ringPollMs, firstOutputMs,
       ...outcome, failureSetup, failureMedia, slowSetup, resources, linkHealth: links?.map(link => link.snapshot()), shapingError,
       status: observed && !shapingError ? 'passed' : 'failed' };
     await append(sample);
@@ -149,7 +182,7 @@ export async function runLatencyTrials(exchange, desktops, links, provider, tria
       failuresByMedia[mediaKind] += 1;
     }
     console.log(`rtc_latency_trial=${JSON.stringify({ trial, mediaKind, status: sample.status === 'passed' && authority.passed ? 'passed' : 'failed',
-      ringMs, firstOutputMs, authority })}`);
+      ringMs, rendererRingMs, ringPollMs, firstOutputMs, authority })}`);
     if (outcome.cleanupError || !authority.canContinue) throw new Error('the previous trial failed to release its call resources');
     if (shapingError) throw new Error('the healthy direct fixture could not apply its configured delay');
     if (!links && trialsPerKind >= 1000 && failuresByMedia[mediaKind] > allowedHealthyFailures) {

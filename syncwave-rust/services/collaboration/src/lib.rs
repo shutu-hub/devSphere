@@ -29,6 +29,9 @@ mod push_eligibility;
 mod rtc;
 mod rtc_call_summary;
 mod rtc_commands;
+#[cfg(feature = "integration")]
+#[doc(hidden)]
+pub mod rtc_lease_timings;
 mod rtc_media_events;
 mod rtc_media_reconcile;
 mod rtc_outbox;

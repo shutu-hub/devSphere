@@ -3,7 +3,10 @@ package sfu
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"runtime/pprof"
@@ -93,16 +96,18 @@ func fixtureLeaseDistribution(counts [fixtureLeaseKindCount]uint64) map[string]u
 	return out
 }
 
-func snapshotFixtureLeaseRegistry(now time.Time) map[string]uint64 {
+func snapshotFixtureLeaseRegistry(now time.Time) (map[string]uint64, [syncwaveRenewalShards]uint64) {
 	var counts [fixtureLeaseKindCount]uint64
+	var shards [syncwaveRenewalShards]uint64
 	if node := syncwaveRTC.Load(); node != nil {
 		node.mu.RLock()
 		for _, session := range node.byID {
 			counts[sampledFixtureLease(session.lease, now)]++
+			shards[session.renewalShard]++
 		}
 		node.mu.RUnlock()
 	}
-	return fixtureLeaseDistribution(counts)
+	return fixtureLeaseDistribution(counts), shards
 }
 
 var syncwaveFixtureRenewals struct {
@@ -113,6 +118,52 @@ var syncwaveFixtureRenewals struct {
 	rounds       atomic.Uint64
 	maxRoundUs   atomic.Uint64
 	roundsOver1s atomic.Uint64
+	lateTicks    fixtureRenewalDelay
+	busyAtTick   fixtureRenewalDelay
+	readyDelay   fixtureRenewalDelay
+	batchErrors  [fixtureRenewalErrorCount]atomic.Uint64
+}
+
+type fixtureRenewalDelay struct {
+	maxUs        atomic.Uint64
+	overInterval atomic.Uint64
+}
+
+type fixtureRenewalDelaySnapshot struct {
+	MaxUs        uint64 `json:"max_us"`
+	OverInterval uint64 `json:"over_interval"`
+}
+
+func (delay *fixtureRenewalDelay) record(elapsed time.Duration) {
+	updateFixtureMax(&delay.maxUs, uint64(max(0, elapsed.Microseconds())))
+	if elapsed >= syncwaveRenewalInterval {
+		delay.overInterval.Add(1)
+	}
+}
+
+func (delay *fixtureRenewalDelay) snapshot() fixtureRenewalDelaySnapshot {
+	return fixtureRenewalDelaySnapshot{MaxUs: delay.maxUs.Load(), OverInterval: delay.overInterval.Load()}
+}
+
+const (
+	fixtureRenewalUnavailable = iota
+	fixtureRenewalDenied
+	fixtureRenewalExpired
+	fixtureRenewalOther
+	fixtureRenewalErrorCount
+)
+
+func recordFixtureRenewalError(err error) {
+	category := fixtureRenewalOther
+	switch err.Error() {
+	case "RTC authority unavailable":
+		category = fixtureRenewalUnavailable
+	case "RTC authority denied the request":
+		category = fixtureRenewalDenied
+	case "RTC authority response expired":
+		category = fixtureRenewalExpired
+	}
+	syncwaveFixtureRenewals.batchErrors[category].Add(1)
 }
 
 func updateFixtureMax(target *atomic.Uint64, value uint64) {
@@ -128,16 +179,176 @@ func recordFixtureRenewalBatch(elapsed time.Duration, seats int, err error) {
 	if err != nil {
 		syncwaveFixtureRenewals.failed.Add(1)
 		syncwaveFixtureRenewals.failedSeats.Add(uint64(seats))
+		recordFixtureRenewalError(err)
 	}
 	updateFixtureMax(&syncwaveFixtureRenewals.maxBatchUs, uint64(elapsed.Microseconds()))
 }
 
-func recordFixtureRenewalRound(elapsed time.Duration) {
+func recordFixtureRenewalRound(scheduled, previousFinished, started, finished time.Time) {
+	elapsed := finished.Sub(started)
 	syncwaveFixtureRenewals.rounds.Add(1)
 	if elapsed >= time.Second {
 		syncwaveFixtureRenewals.roundsOver1s.Add(1)
 	}
 	updateFixtureMax(&syncwaveFixtureRenewals.maxRoundUs, uint64(elapsed.Microseconds()))
+	syncwaveFixtureRenewals.lateTicks.record(started.Sub(scheduled))
+	ready := scheduled
+	if previousFinished.After(scheduled) {
+		syncwaveFixtureRenewals.busyAtTick.record(previousFinished.Sub(scheduled))
+		ready = previousFinished
+	}
+	syncwaveFixtureRenewals.readyDelay.record(started.Sub(ready))
+}
+
+const (
+	fixtureRenewalStarted = iota
+	fixtureRenewalGetConn
+	fixtureRenewalGotConn
+	fixtureRenewalWroteRequest
+	fixtureRenewalFirstByte
+	fixtureRenewalHeadersRead
+	fixtureRenewalBodyRead
+	fixtureRenewalSettled
+	fixtureRenewalPointCount
+)
+
+var fixtureRenewalPoints = [fixtureRenewalPointCount]string{
+	"started", "get_conn", "got_conn", "wrote_request", "first_byte", "headers_read", "body_read", "settled",
+}
+
+type fixtureRenewalHTTPDuration struct {
+	count   atomic.Uint64
+	totalUs atomic.Uint64
+	delay   fixtureRenewalDelay
+}
+
+type fixtureRenewalHTTPDurationSnapshot struct {
+	fixtureRenewalDelaySnapshot
+	Count   uint64 `json:"count"`
+	TotalUs uint64 `json:"total_us"`
+}
+
+func (d *fixtureRenewalHTTPDuration) record(elapsed time.Duration) {
+	d.count.Add(1)
+	d.totalUs.Add(uint64(elapsed.Microseconds()))
+	d.delay.record(elapsed)
+}
+
+func (d *fixtureRenewalHTTPDuration) snapshot() fixtureRenewalHTTPDurationSnapshot {
+	return fixtureRenewalHTTPDurationSnapshot{d.delay.snapshot(), d.count.Load(), d.totalUs.Load()}
+}
+
+var syncwaveFixtureRenewalHTTP struct {
+	phases        [fixtureRenewalPointCount - 1]fixtureRenewalHTTPDuration
+	failedAfter   [fixtureRenewalPointCount]fixtureRenewalHTTPDuration
+	deadlines     atomic.Uint64
+	cancellations atomic.Uint64
+	otherFailures atomic.Uint64
+	outOfOrder    atomic.Uint64
+}
+
+type fixtureRenewalHTTP struct {
+	mu     sync.Mutex // HTTP transport callbacks may run concurrently.
+	points [fixtureRenewalPointCount]time.Time
+}
+
+func newFixtureRenewalHTTP(started time.Time) *fixtureRenewalHTTP {
+	if !syncwaveFixtureWriters.enabled.Load() {
+		return nil
+	}
+	trace := &fixtureRenewalHTTP{}
+	trace.points[fixtureRenewalStarted] = started
+	return trace
+}
+
+func (trace *fixtureRenewalHTTP) mark(point int, reached bool) {
+	if trace == nil || !reached {
+		return
+	}
+	now := time.Now()
+	trace.mu.Lock()
+	if trace.points[point].IsZero() || now.Before(trace.points[point]) {
+		trace.points[point] = now
+	}
+	trace.mu.Unlock()
+}
+
+func (trace *fixtureRenewalHTTP) attach(request *http.Request) *http.Request {
+	return request.WithContext(httptrace.WithClientTrace(request.Context(), &httptrace.ClientTrace{
+		GetConn:              func(string) { trace.mark(fixtureRenewalGetConn, true) },
+		GotConn:              func(httptrace.GotConnInfo) { trace.mark(fixtureRenewalGotConn, true) },
+		WroteRequest:         func(info httptrace.WroteRequestInfo) { trace.mark(fixtureRenewalWroteRequest, info.Err == nil) },
+		GotFirstResponseByte: func() { trace.mark(fixtureRenewalFirstByte, true) },
+	}))
+}
+
+func (trace *fixtureRenewalHTTP) recordFailure(err error) {
+	if trace == nil {
+		return
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		syncwaveFixtureRenewalHTTP.deadlines.Add(1)
+	case errors.Is(err, context.Canceled):
+		syncwaveFixtureRenewalHTTP.cancellations.Add(1)
+	default:
+		syncwaveFixtureRenewalHTTP.otherFailures.Add(1)
+	}
+	now := time.Now()
+	trace.mu.Lock()
+	for point := fixtureRenewalHeadersRead - 1; point >= fixtureRenewalStarted; point-- {
+		at := trace.points[point]
+		if !at.IsZero() && !at.After(now) {
+			syncwaveFixtureRenewalHTTP.failedAfter[point].record(now.Sub(at))
+			break
+		}
+	}
+	trace.mu.Unlock()
+}
+
+func (trace *fixtureRenewalHTTP) finish() {
+	trace.mu.Lock()
+	points := trace.points
+	trace.mu.Unlock()
+	for index := range syncwaveFixtureRenewalHTTP.phases {
+		from, until := points[index], points[index+1]
+		if from.IsZero() || until.IsZero() {
+			continue
+		}
+		if until.Before(from) {
+			syncwaveFixtureRenewalHTTP.outOfOrder.Add(1)
+			continue
+		}
+		syncwaveFixtureRenewalHTTP.phases[index].record(until.Sub(from))
+	}
+}
+
+type fixtureRenewalHTTPSnapshot struct {
+	Phases        map[string]fixtureRenewalHTTPDurationSnapshot `json:"phases"`
+	FailedAfter   map[string]fixtureRenewalHTTPDurationSnapshot `json:"failed_after"`
+	Deadlines     uint64                                        `json:"deadline_errors"`
+	Cancellations uint64                                        `json:"cancellations"`
+	OtherFailures uint64                                        `json:"other_errors"`
+	OutOfOrder    uint64                                        `json:"out_of_order_intervals"`
+}
+
+func snapshotFixtureRenewalHTTP() fixtureRenewalHTTPSnapshot {
+	snapshot := fixtureRenewalHTTPSnapshot{
+		Phases:        make(map[string]fixtureRenewalHTTPDurationSnapshot, fixtureRenewalPointCount-1),
+		FailedAfter:   make(map[string]fixtureRenewalHTTPDurationSnapshot, fixtureRenewalHeadersRead),
+		Deadlines:     syncwaveFixtureRenewalHTTP.deadlines.Load(),
+		Cancellations: syncwaveFixtureRenewalHTTP.cancellations.Load(),
+		OtherFailures: syncwaveFixtureRenewalHTTP.otherFailures.Load(),
+		OutOfOrder:    syncwaveFixtureRenewalHTTP.outOfOrder.Load(),
+	}
+	for index := range syncwaveFixtureRenewalHTTP.phases {
+		name := fixtureRenewalPoints[index] + "_to_" + fixtureRenewalPoints[index+1]
+		snapshot.Phases[name] = syncwaveFixtureRenewalHTTP.phases[index].snapshot()
+	}
+	for index, name := range fixtureRenewalPoints[:fixtureRenewalHeadersRead] {
+		snapshot.FailedAfter[name] = syncwaveFixtureRenewalHTTP.failedAfter[index].snapshot()
+	}
+	return snapshot
 }
 
 var syncwaveFixtureWriters struct {
@@ -194,36 +405,31 @@ func (w *syncwaveScopedWriter) SyncwaveFixtureOriginalCompleted(n int, err error
 	}
 }
 
-type fixtureWriteSnapshot struct {
-	UTC                 time.Time                `json:"utc"`
-	Writers             int                      `json:"writers"`
-	Denied              uint64                   `json:"lease_denied"`
-	Written             uint64                   `json:"positive_write"`
-	Zero                uint64                   `json:"zero_write"`
-	Errors              uint64                   `json:"write_errors"`
-	OriginalDispatched  uint64                   `json:"original_dispatched"`
-	OriginalStarted     uint64                   `json:"original_started"`
-	OriginalWritten     uint64                   `json:"original_positive_write"`
-	OriginalZero        uint64                   `json:"original_zero_write"`
-	OriginalErrors      uint64                   `json:"original_write_errors"`
-	BlockedPublisher    map[string]uint64        `json:"blocked_publisher"`
-	BlockedSubscriber   map[string]uint64        `json:"blocked_subscriber"`
-	LiveLeaseRegistry   map[string]uint64        `json:"live_lease_registry"`
-	RenewalBatches      uint64                   `json:"renewal_batches"`
-	RenewalFailed       uint64                   `json:"renewal_batch_failures"`
-	RenewalFailedSeats  uint64                   `json:"renewal_failed_seats"`
-	RenewalMaxBatchUs   uint64                   `json:"renewal_max_batch_us"`
-	RenewalRounds       uint64                   `json:"renewal_rounds"`
-	RenewalMaxRoundUs   uint64                   `json:"renewal_max_round_us"`
-	RenewalRoundsOver1s uint64                   `json:"renewal_rounds_over_1s"`
-	AudioPath           fixtureAudioPathSnapshot `json:"audio_path"`
+type fixtureRenewalSnapshot struct {
+	UTC                 time.Time                     `json:"utc"`
+	LiveLeaseRegistry   map[string]uint64             `json:"live_lease_registry"`
+	LeaseSeatsByShard   [syncwaveRenewalShards]uint64 `json:"lease_seats_by_shard"`
+	RenewalBatches      uint64                        `json:"renewal_batches"`
+	RenewalFailed       uint64                        `json:"renewal_batch_failures"`
+	RenewalFailedSeats  uint64                        `json:"renewal_failed_seats"`
+	RenewalMaxBatchUs   uint64                        `json:"renewal_max_batch_us"`
+	RenewalRounds       uint64                        `json:"renewal_rounds"`
+	RenewalMaxRoundUs   uint64                        `json:"renewal_max_round_us"`
+	RenewalRoundsOver1s uint64                        `json:"renewal_rounds_over_1s"`
+	RenewalLateTicks    fixtureRenewalDelaySnapshot   `json:"renewal_late_ticks"`
+	RenewalBusyAtTick   fixtureRenewalDelaySnapshot   `json:"renewal_busy_at_tick"`
+	RenewalReadyDelay   fixtureRenewalDelaySnapshot   `json:"renewal_ready_delay"`
+	RenewalBatchErrors  map[string]uint64             `json:"renewal_batch_errors"`
+	RenewalHTTP         fixtureRenewalHTTPSnapshot    `json:"renewal_http"`
 }
 
-func snapshotFixtureWrites() fixtureWriteSnapshot {
+func snapshotFixtureRenewals() fixtureRenewalSnapshot {
 	now := time.Now()
-	snapshot := fixtureWriteSnapshot{
+	leases, shards := snapshotFixtureLeaseRegistry(now)
+	return fixtureRenewalSnapshot{
 		UTC:                 now.UTC(),
-		LiveLeaseRegistry:   snapshotFixtureLeaseRegistry(now),
+		LiveLeaseRegistry:   leases,
+		LeaseSeatsByShard:   shards,
 		RenewalBatches:      syncwaveFixtureRenewals.batches.Load(),
 		RenewalFailed:       syncwaveFixtureRenewals.failed.Load(),
 		RenewalFailedSeats:  syncwaveFixtureRenewals.failedSeats.Load(),
@@ -231,6 +437,39 @@ func snapshotFixtureWrites() fixtureWriteSnapshot {
 		RenewalRounds:       syncwaveFixtureRenewals.rounds.Load(),
 		RenewalMaxRoundUs:   syncwaveFixtureRenewals.maxRoundUs.Load(),
 		RenewalRoundsOver1s: syncwaveFixtureRenewals.roundsOver1s.Load(),
+		RenewalLateTicks:    syncwaveFixtureRenewals.lateTicks.snapshot(),
+		RenewalBusyAtTick:   syncwaveFixtureRenewals.busyAtTick.snapshot(),
+		RenewalReadyDelay:   syncwaveFixtureRenewals.readyDelay.snapshot(),
+		RenewalHTTP:         snapshotFixtureRenewalHTTP(),
+		RenewalBatchErrors: map[string]uint64{
+			"unavailable": syncwaveFixtureRenewals.batchErrors[fixtureRenewalUnavailable].Load(),
+			"denied":      syncwaveFixtureRenewals.batchErrors[fixtureRenewalDenied].Load(),
+			"expired":     syncwaveFixtureRenewals.batchErrors[fixtureRenewalExpired].Load(),
+			"other":       syncwaveFixtureRenewals.batchErrors[fixtureRenewalOther].Load(),
+		},
+	}
+}
+
+type fixtureWriteSnapshot struct {
+	fixtureRenewalSnapshot
+	Writers            int                      `json:"writers"`
+	Denied             uint64                   `json:"lease_denied"`
+	Written            uint64                   `json:"positive_write"`
+	Zero               uint64                   `json:"zero_write"`
+	Errors             uint64                   `json:"write_errors"`
+	OriginalDispatched uint64                   `json:"original_dispatched"`
+	OriginalStarted    uint64                   `json:"original_started"`
+	OriginalWritten    uint64                   `json:"original_positive_write"`
+	OriginalZero       uint64                   `json:"original_zero_write"`
+	OriginalErrors     uint64                   `json:"original_write_errors"`
+	BlockedPublisher   map[string]uint64        `json:"blocked_publisher"`
+	BlockedSubscriber  map[string]uint64        `json:"blocked_subscriber"`
+	AudioPath          fixtureAudioPathSnapshot `json:"audio_path"`
+}
+
+func snapshotFixtureWrites() fixtureWriteSnapshot {
+	snapshot := fixtureWriteSnapshot{
+		fixtureRenewalSnapshot: snapshotFixtureRenewals(),
 		AudioPath: fixtureAudioPathSnapshot{
 			Buffer:           buffer.SyncwaveFixtureAudioBufferSnapshot(),
 			ForwarderRead:    syncwaveFixtureAudioForward.read.Load(),
@@ -274,8 +513,8 @@ func snapshotFixtureWrites() fixtureWriteSnapshot {
 	return snapshot
 }
 
-func recordFixtureWrites(ctx context.Context, name string, duration time.Duration) {
-	file, err := os.Create(name + ".writes.jsonl")
+func recordFixtureSnapshots[T any](ctx context.Context, path string, take func() T) {
+	file, err := os.Create(path)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "open RTC fixture transport counters:", err)
 		return
@@ -284,17 +523,13 @@ func recordFixtureWrites(ctx context.Context, name string, duration time.Duratio
 	encoder := json.NewEncoder(file)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	deadline := time.NewTimer(duration)
-	defer deadline.Stop()
 	for {
-		if err := encoder.Encode(snapshotFixtureWrites()); err != nil {
+		if err := encoder.Encode(take()); err != nil {
 			fmt.Fprintln(os.Stderr, "write RTC fixture transport counters:", err)
 			return
 		}
 		select {
 		case <-ctx.Done():
-			return
-		case <-deadline.C:
 			return
 		case <-ticker.C:
 		}
@@ -316,6 +551,7 @@ func StartSyncwaveFixtureProfile(ctx context.Context) {
 	go func() {
 		waiting, cancel := context.WithTimeout(ctx, 75*time.Second)
 		defer cancel()
+		go recordFixtureSnapshots(waiting, name+".renewal-preparation.jsonl", snapshotFixtureRenewals)
 		marker := filepath.Join(filepath.Dir(name), "begin-profile")
 		ticker := time.NewTicker(20 * time.Millisecond)
 		defer ticker.Stop()
@@ -332,7 +568,11 @@ func StartSyncwaveFixtureProfile(ctx context.Context) {
 		cancel()
 		buffer.EnableSyncwaveFixtureAudioBuffer()
 		syncwaveFixtureAudioForward.enabled.Store(true)
-		go recordFixtureWrites(ctx, name, time.Duration(seconds-1)*time.Second)
+		go func() {
+			window, stop := context.WithTimeout(ctx, time.Duration(seconds-1)*time.Second)
+			defer stop()
+			recordFixtureSnapshots(window, name+".writes.jsonl", snapshotFixtureWrites)
+		}()
 		cpu, err := os.Create(name + ".cpu.pprof")
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "open RTC fixture CPU profile:", err)

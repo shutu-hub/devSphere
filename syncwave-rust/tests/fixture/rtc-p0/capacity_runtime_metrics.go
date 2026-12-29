@@ -62,7 +62,11 @@ func measureHistogram(before, after *metrics.Float64Histogram) histogramWindow {
 	return measured
 }
 
-func observeWorkerRuntime(ctx context.Context, started time.Time, duration time.Duration, before workerRuntimeSample) {
+func observeWorkerRuntime(ctx context.Context, started time.Time, duration time.Duration) {
+	// Runtime metrics must not delay the release of the media window.
+	sampleStarted := time.Now()
+	before := readWorkerRuntime()
+	firstReadFinished := time.Now()
 	deadline := started.Add(duration)
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
@@ -72,13 +76,17 @@ func observeWorkerRuntime(ctx context.Context, started time.Time, duration time.
 	}
 	finished := time.Now()
 	after := readWorkerRuntime()
+	lastReadFinished := time.Now()
 	result := map[string]any{
-		"worker":         os.Getenv("SYNCWAVE_RTC_MEDIA_LOAD_WORKER"),
-		"complete":       !finished.Before(deadline),
-		"elapsed_ms":     finished.Sub(started).Milliseconds(),
-		"scheduler":      measureHistogram(before.scheduling, after.scheduling),
-		"gc_pauses":      measureHistogram(before.gcPauses, after.gcPauses),
-		"gc_cpu_seconds": after.gcCPU - before.gcCPU,
+		"worker":                 os.Getenv("SYNCWAVE_RTC_MEDIA_LOAD_WORKER"),
+		"complete":               !finished.Before(deadline),
+		"elapsed_ms":             finished.Sub(started).Milliseconds(),
+		"sample_start_offset_ms": sampleStarted.Sub(started).Milliseconds(),
+		"first_sample_read_ms":   firstReadFinished.Sub(sampleStarted).Milliseconds(),
+		"sample_end_offset_ms":   lastReadFinished.Sub(started).Milliseconds(),
+		"scheduler":              measureHistogram(before.scheduling, after.scheduling),
+		"gc_pauses":              measureHistogram(before.gcPauses, after.gcPauses),
+		"gc_cpu_seconds":         after.gcCPU - before.gcCPU,
 	}
 	encoded, err := json.Marshal(result)
 	if err != nil {

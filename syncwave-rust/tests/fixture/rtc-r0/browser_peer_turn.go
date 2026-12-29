@@ -3,16 +3,22 @@ package main
 
 import (
 	"bufio"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha1"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/pion/turn/v5"
 )
@@ -23,8 +29,18 @@ func run(arguments []string) error {
 	}
 	const username = "syncwave-r0"
 	const realm = "syncwave-r0"
-	standalone := len(arguments) == 2 && arguments[0] == "--standalone-udp"
+	standaloneUDP := len(arguments) == 2 && arguments[0] == "--standalone-udp"
+	standaloneREST := len(arguments) == 2 && arguments[0] == "--standalone-tls-rest"
+	standalone := standaloneUDP || standaloneREST
 	bindAddress := "127.0.0.1:0"
+	restSecret := os.Getenv("SYNCWAVE_R0_TURN_REST_SECRET")
+	if restSecret != "" && !standaloneREST {
+		port, err := strconv.ParseUint(os.Getenv("SYNCWAVE_R0_TURN_BIND_PORT"), 10, 16)
+		if err != nil || port == 0 || len(restSecret) < 32 || standalone {
+			return fmt.Errorf("invalid issued credential relay configuration")
+		}
+		bindAddress = net.JoinHostPort("127.0.0.1", strconv.FormatUint(port, 10))
+	}
 	password := rand.Text()
 	if standalone {
 		port, err := strconv.ParseUint(arguments[1], 10, 16)
@@ -32,9 +48,15 @@ func run(arguments []string) error {
 			return fmt.Errorf("invalid fixture relay port")
 		}
 		bindAddress = net.JoinHostPort("127.0.0.1", strconv.FormatUint(port, 10))
-		password = os.Getenv("SYNCWAVE_R0_TURN_STANDALONE_PASSWORD")
-		if len(password) < 32 {
-			return fmt.Errorf("standalone TURN needs its private fixture credential")
+		if standaloneREST {
+			if len(restSecret) < 32 {
+				return fmt.Errorf("standalone TURN/TLS needs its independent fixture signing key")
+			}
+		} else {
+			password = os.Getenv("SYNCWAVE_R0_TURN_STANDALONE_PASSWORD")
+			if len(password) < 32 {
+				return fmt.Errorf("standalone TURN needs its private fixture credential")
+			}
 		}
 	}
 	key := turn.GenerateAuthKey(username, realm, password)
@@ -42,8 +64,11 @@ func run(arguments []string) error {
 	if transport == "" {
 		transport = "udp"
 	}
-	if standalone && transport != "udp" {
+	if standaloneUDP && transport != "udp" {
 		return fmt.Errorf("standalone restart test uses UDP")
+	}
+	if standaloneREST && transport != "tls" {
+		return fmt.Errorf("standalone signed credentials test uses TLS")
 	}
 	relay := &turn.RelayAddressGeneratorStatic{
 		RelayAddress: net.IPv4(127, 0, 0, 1),
@@ -57,6 +82,17 @@ func run(arguments []string) error {
 	config := turn.ServerConfig{
 		Realm: realm,
 		AuthHandler: func(request *turn.RequestAttributes) (string, []byte, bool) {
+			if restSecret != "" {
+				expiry, sid, ok := strings.Cut(request.Username, ":")
+				deadline, err := strconv.ParseInt(expiry, 10, 64)
+				if !ok || sid == "" || err != nil || deadline <= time.Now().Unix() {
+					return "", nil, false
+				}
+				mac := hmac.New(sha1.New, []byte(restSecret))
+				mac.Write([]byte(request.Username))
+				credential := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+				return request.Username, turn.GenerateAuthKey(request.Username, realm, credential), true
+			}
 			if request.Username != username {
 				return "", nil, false
 			}
@@ -82,7 +118,7 @@ func run(arguments []string) error {
 			PacketConn: listener, RelayAddressGenerator: relay, PermissionHandler: permission,
 		}}
 	case "tcp", "tls":
-		listener, err := net.Listen("tcp4", "127.0.0.1:0")
+		listener, err := net.Listen("tcp4", bindAddress)
 		if err != nil {
 			return err
 		}
@@ -103,7 +139,7 @@ func run(arguments []string) error {
 			listener = tls.NewListener(listener, &tls.Config{
 				MinVersion: tls.VersionTLS12,
 				GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-					if hello.ServerName != tlsHost {
+					if !standaloneREST && hello.ServerName != tlsHost {
 						return nil, fmt.Errorf("unexpected TURN server name")
 					}
 					tlsHandshakes.Add(1)
@@ -124,7 +160,15 @@ func run(arguments []string) error {
 	defer server.Close()
 
 	if standalone {
-		return serveStandalone(address.(*net.UDPAddr).Port, &opened)
+		_, portText, err := net.SplitHostPort(address.String())
+		if err != nil {
+			return err
+		}
+		port, err := strconv.Atoi(portText)
+		if err != nil {
+			return err
+		}
+		return serveStandalone(port, &opened, &tlsHandshakes)
 	}
 
 	client := exec.Command(arguments[0], arguments[1:]...)
@@ -132,11 +176,22 @@ func run(arguments []string) error {
 	if transport == "tls" {
 		turnURL = "turns:" + net.JoinHostPort(tlsHost, strconv.Itoa(address.(*net.TCPAddr).Port)) + "?transport=tcp"
 	}
-	client.Env = append(os.Environ(),
-		"SYNCWAVE_R0_TURN_URL="+turnURL,
-		"SYNCWAVE_R0_TURN_USERNAME="+username,
-		"SYNCWAVE_R0_TURN_PASSWORD="+password,
-	)
+	client.Env = append(os.Environ(), "SYNCWAVE_R0_TURN_URL="+turnURL)
+	if restSecret != "" {
+		client.Env = slices.DeleteFunc(client.Env, func(setting string) bool {
+			name, _, _ := strings.Cut(setting, "=")
+			switch name {
+			case "SYNCWAVE_R0_TURN_REST_SECRET", "SYNCWAVE_RTC_R1_ISSUED_TURN_SECRET", "SYNCWAVE_SFU_TURN_SHARED_SECRET",
+				"SYNCWAVE_R0_TURN_USERNAME", "SYNCWAVE_R0_TURN_PASSWORD":
+				return true
+			default:
+				return false
+			}
+		})
+		client.Env = append(client.Env, "SYNCWAVE_RTC_R1_USE_ISSUED_TURN=true")
+	} else {
+		client.Env = append(client.Env, "SYNCWAVE_R0_TURN_USERNAME="+username, "SYNCWAVE_R0_TURN_PASSWORD="+password)
+	}
 	client.Stdin, client.Stdout, client.Stderr = os.Stdin, os.Stdout, os.Stderr
 	err = client.Run()
 	count := opened.Load()
@@ -157,7 +212,7 @@ func run(arguments []string) error {
 	return nil
 }
 
-func serveStandalone(port int, opened *atomic.Uint64) error {
+func serveStandalone(port int, opened, tlsHandshakes *atomic.Uint64) error {
 	output := json.NewEncoder(os.Stdout)
 	if err := output.Encode(map[string]any{"type": "ready", "port": port}); err != nil {
 		return err
@@ -166,7 +221,7 @@ func serveStandalone(port int, opened *atomic.Uint64) error {
 	for input.Scan() {
 		switch input.Text() {
 		case "stats":
-			if err := output.Encode(map[string]any{"type": "stats", "allocations": opened.Load()}); err != nil {
+			if err := output.Encode(map[string]any{"type": "stats", "allocations": opened.Load(), "tlsHandshakes": tlsHandshakes.Load()}); err != nil {
 				return err
 			}
 		case "stop":

@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 	"sync"
 	"time"
 )
 
-const directFixtureIngressDelay = 30 * time.Millisecond
+const directFixtureIngressDelay = 33 * time.Millisecond
+const directFixtureWakeLead = 2 * time.Millisecond
 const directFixtureQueueCapacity = 512
 
 type directFixtureDatagram struct {
@@ -72,13 +74,23 @@ func (c *directFixturePacketConn) ReadFrom(dst []byte) (int, net.Addr, error) {
 		if item.err != nil {
 			return 0, nil, item.err
 		}
-		if remaining := time.Until(item.due); remaining > 0 {
+		if remaining := time.Until(item.due) - directFixtureWakeLead; remaining > 0 {
 			timer := time.NewTimer(remaining)
 			defer timer.Stop()
 			select {
 			case <-c.closed:
 				return 0, nil, net.ErrClosed
 			case <-timer.C:
+			}
+		}
+		// Wake shortly before the propagation deadline. Windows timer dispatch
+		// can wake late; yield in the final interval without releasing early.
+		for time.Now().Before(item.due) {
+			select {
+			case <-c.closed:
+				return 0, nil, net.ErrClosed
+			default:
+				runtime.Gosched()
 			}
 		}
 		select {

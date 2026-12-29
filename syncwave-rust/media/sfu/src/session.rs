@@ -8,21 +8,23 @@ use std::{
 use axum::extract::ws::{Message, WebSocket};
 use prost::Message as _;
 use syncwave_platform::SafeError;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{
     media::{candidate_io_error, Transport},
     media_webhook::MediaWebhook,
-    rooms::{Membership, Rooms},
+    rooms::{Membership, ParticipantUpdateError, RoomUpdate, Rooms},
     signaling::{
         livekit::{
             leave_request, signal_request, signal_response, DisconnectReason, JoinResponse,
-            LeaveRequest, ParticipantUpdate, Pong, ReconnectResponse, ServerInfo, SignalRequest,
-            SignalResponse, UpdateSubscription,
+            LeaveRequest, MuteTrackRequest, ParticipantInfo, ParticipantUpdate, Pong,
+            ReconnectResponse, RoomUpdate as SignalRoomUpdate, ServerInfo, SignalRequest,
+            SignalResponse, TrackUnpublishedResponse, UpdateParticipantRequest, UpdateSubscription,
         },
-        Admission, Preflight,
+        unix_seconds, Admission, Preflight,
     },
     tracks::Tracks,
+    turn::TurnConfiguration,
 };
 
 pub(crate) const SIGNAL_LIMIT: usize = 1024 * 1024;
@@ -34,6 +36,19 @@ pub(crate) struct ResumeSignal {
     socket: WebSocket,
     deadline: Instant,
     subscription: Option<UpdateSubscription>,
+}
+
+pub(crate) enum AdminCommand {
+    Subscriptions {
+        selection: UpdateSubscription,
+        deadline: Instant,
+        outcome: oneshot::Sender<bool>,
+    },
+    UpdateParticipant {
+        request: UpdateParticipantRequest,
+        deadline: Instant,
+        outcome: oneshot::Sender<Result<ParticipantInfo, ParticipantUpdateError>>,
+    },
 }
 
 struct SignalConnection {
@@ -73,6 +88,7 @@ pub(crate) async fn run(
     rooms: Arc<Rooms>,
     media_ip: IpAddr,
     webhook: Option<Arc<MediaWebhook>>,
+    turn: Option<Arc<TurnConfiguration>>,
 ) -> Result<(), SafeError> {
     let mut request = admission
         .request
@@ -106,8 +122,9 @@ pub(crate) async fn run(
     }
     let (tx, mut renewal) = watch::channel(Some(authorized_until));
     let (resume, mut offered_socket) = mpsc::channel(1);
+    let (admin, mut admin_commands) = mpsc::channel::<AdminCommand>(8);
     let mut membership = rooms
-        .join(&admission, renewal.clone(), resume)
+        .join(&admission, renewal.clone(), resume, admin)
         .ok_or(SafeError("sfu_room_limit"))?;
     let mut tracks = Tracks::new(
         &admission.permission,
@@ -141,6 +158,7 @@ pub(crate) async fn run(
         room: Some(membership.room.clone()),
         participant: Some(membership.participant.clone()),
         other_participants: std::mem::take(&mut membership.others),
+        ice_servers: TurnConfiguration::issue(turn.as_deref(), &membership.participant.sid)?,
         server_info: Some(server_info()),
         ping_interval: 5,
         ping_timeout: SIGNAL_TIMEOUT_SECONDS,
@@ -172,6 +190,8 @@ pub(crate) async fn run(
     let mut connected = false;
     let mut reconcile_tracks = true;
     let mut refresh_at = Instant::now();
+    let mut refresh_after = refresh_at;
+    let mut effective_permission = admission.permission.clone();
     loop {
         let now = Instant::now();
         if membership.stop.is_cancelled()
@@ -183,7 +203,11 @@ pub(crate) async fn run(
             break;
         }
         if signal.socket.is_some() && now >= refresh_at {
-            let token = preflight.refresh_grant(&admission)?;
+            let issued = unix_seconds().ok_or(SafeError("sfu_signal_refresh_failed"))?;
+            if membership.stop.is_cancelled() {
+                break;
+            }
+            let token = preflight.refresh_grant(&admission, &effective_permission, issued)?;
             signal
                 .write(
                     signal_response::Message::RefreshToken(token),
@@ -201,6 +225,7 @@ pub(crate) async fn run(
                         admission.room.clone(),
                         admission.identity.clone(),
                         membership.participant.sid.clone(),
+                        membership.participant.joined_at_ms,
                     )
                 });
                 connected = true;
@@ -219,7 +244,9 @@ pub(crate) async fn run(
                     .await;
             }
         }
-        media.send_pending(authorized_until, |ssrc| tracks.allowed_ssrc(ssrc))?;
+        media.send_pending(authorized_until, |ssrc| {
+            !membership.stop.is_cancelled() && tracks.allowed_ssrc(ssrc)
+        })?;
         let media_deadline = media
             .deadline()
             .into_iter()
@@ -245,11 +272,18 @@ pub(crate) async fn run(
                     let _ = send(&mut replacement.socket, stale_resume(), deadline).await;
                     continue;
                 }
-                let reconnect = ReconnectResponse { server_info: Some(server_info()), ..Default::default() };
+                let reconnect = ReconnectResponse {
+                    ice_servers: TurnConfiguration::issue(turn.as_deref(), &membership.participant.sid)?,
+                    server_info: Some(server_info()),
+                    ..Default::default()
+                };
                 if send(&mut replacement.socket, signal_response::Message::Reconnect(reconnect), deadline).await.is_ok() {
                     signal = SignalConnection { socket: Some(replacement.socket), resume_until: None };
-                    refresh_at = Instant::now();
+                    refresh_at = Instant::now().max(refresh_after);
                     tracks.signal_resumed();
+                    if membership.metadata.borrow().is_some() {
+                        membership.metadata.mark_changed();
+                    }
                     if let Some(subscription) = replacement.subscription {
                         tracks.select(&membership, subscription);
                     }
@@ -269,10 +303,66 @@ pub(crate) async fn run(
                 _ => signal.detach(),
             },
             update = membership.updates.recv(), if signal.socket.is_some() => {
-                let Ok(participant) = update else { break };
-                let update = ParticipantUpdate { participants: vec![participant] };
-                if !signal.write(signal_response::Message::Update(update), authorized_until).await { break; }
-                reconcile_tracks = true;
+                let Ok(update) = update else { break };
+                let response = match update {
+                    RoomUpdate::Participant(participant) => {
+                        reconcile_tracks = true;
+                        signal_response::Message::Update(ParticipantUpdate { participants: vec![participant] })
+                    }
+                    RoomUpdate::AdminMute { participant_sid, track_sid } => {
+                        if participant_sid != membership.participant.sid || !membership.currently_muted(&track_sid) {
+                            continue;
+                        }
+                        signal_response::Message::Mute(MuteTrackRequest { sid: track_sid, muted: true })
+                    }
+                    RoomUpdate::AdminUnpublish { participant_sid, track_sid } => {
+                        if participant_sid != membership.participant.sid {
+                            continue;
+                        }
+                        signal_response::Message::TrackUnpublished(TrackUnpublishedResponse { track_sid })
+                    }
+                };
+                if !signal.write(response, authorized_until).await { break; }
+            }
+            metadata = membership.metadata.changed(), if signal.socket.is_some() => {
+                if metadata.is_err() { break; }
+                let Some(room) = membership.room_view() else { break };
+                let response = signal_response::Message::RoomUpdate(SignalRoomUpdate { room: Some(room) });
+                if !signal.write(response, authorized_until).await {
+                    membership.metadata.mark_changed();
+                }
+            }
+            command = admin_commands.recv() => {
+                let Some(command) = command else { break };
+                let now = Instant::now();
+                if membership.stop.is_cancelled() || now >= authorized_until {
+                    break;
+                }
+                match command {
+                    AdminCommand::Subscriptions { selection, deadline, outcome } => {
+                        if now < deadline && !outcome.is_closed() {
+                            if effective_permission.can_subscribe {
+                                reconcile_tracks |= tracks.select(&membership, selection);
+                            }
+                            let _ = outcome.send(effective_permission.can_subscribe);
+                        }
+                    }
+                    AdminCommand::UpdateParticipant { request, deadline, outcome } => {
+                        if now < deadline && !outcome.is_closed() {
+                            let result = membership.admin_update(&admission, request);
+                            if let Some(permission) = result.as_ref().ok().and_then(|info| info.permission.as_ref()) {
+                                if permission != &effective_permission {
+                                    tracks.apply_permission(permission, &mut media)?;
+                                    effective_permission = permission.clone();
+                                    reconcile_tracks = true;
+                                    refresh_after = Instant::now() + Duration::from_secs(1);
+                                    refresh_at = refresh_after;
+                                }
+                            }
+                            let _ = outcome.send(result);
+                        }
+                    }
+                }
             }
             incoming = membership.media_events.recv() => {
                 match incoming {
@@ -290,6 +380,18 @@ pub(crate) async fn run(
             }
             _ = tokio::time::sleep_until(media_deadline.into()) => {}
         }
+    }
+    if membership.removed_by_admin() {
+        signal
+            .write(
+                signal_response::Message::Leave(LeaveRequest {
+                    action: leave_request::Action::Disconnect as i32,
+                    reason: DisconnectReason::ParticipantRemoved as i32,
+                    ..Default::default()
+                }),
+                authorized_until,
+            )
+            .await;
     }
     Ok(())
 }

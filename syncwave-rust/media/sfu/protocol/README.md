@@ -1,6 +1,6 @@
-# LiveKit 协议描述符
+# 媒体信令协议依赖
 
-`livekit.pb` 是从真实 `github.com/livekit/protocol v1.56.1-0.20261215180639-74479d5d92ba` 的 `livekit_rtc.proto`、`livekit_room.proto` 及传递依赖导出的确定性 `FileDescriptorSet`。导出输入对应 `research/repos/livekit` 的 `8a74bad9688b94282ffb8f511a1f6645738886d1`。随附原版模块许可与声明。`build.rs` 读取描述符生成 Rust codec。
+`build.rs` 从 `livekit.pb` 生成 Rust 信令类型。该描述符包含 `github.com/livekit/protocol v1.56.1-0.20261215180639-74479d5d92ba` 的 RTC、RoomService 与传递依赖，导出时使用 `research/repos/livekit` 中的固定提交 `8a74bad9688b94282ffb8f511a1f6645738886d1`。第三方归属见 [NOTICE](NOTICE) 和 [LICENSE](LICENSE)。
 
 ```powershell
 $env:GOTOOLCHAIN = 'go1.27.4'

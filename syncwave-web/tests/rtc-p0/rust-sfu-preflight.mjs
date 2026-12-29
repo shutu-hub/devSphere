@@ -14,6 +14,11 @@ const secret = process.env.SYNCWAVE_RTC_PREFLIGHT_SIGNING_SECRET;
 const chromiumExecutable = process.env.SYNCWAVE_RTC_R1_CHROMIUM;
 assert.ok(Object.values(endpoints).every(value => /^http:\/\/127\.0\.0\.1:\d+$/.test(value)));
 assert.ok(tokens.every(value => value && value.split('.').length === 3));
+let httpCheck = 'setup';
+let sdkCheck = 'inactive';
+const watchdog = setTimeout(() => {
+  process.stderr.write(`preflight timed out phase=${phase} http=${httpCheck} chromium=${sdkCheck}\n`, () => process.exit(1));
+}, 45_000).unref();
 
 const join = new JoinRequest({ clientInfo: new ClientInfo({ protocol: 20 }) }).toBinary();
 const b64 = bytes => Buffer.from(bytes).toString('base64').replaceAll('+', '-').replaceAll('/', '_');
@@ -39,6 +44,7 @@ function signedVariant(change) {
 }
 
 async function assertBrowserAdmission() {
+  sdkCheck = 'loading Playwright';
   const { chromium } = await import('playwright');
   const server = createServer((_request, response) => {
     response.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -50,7 +56,9 @@ async function assertBrowserAdmission() {
   });
   let browser;
   try {
+    sdkCheck = 'launching Chromium';
     browser = await chromium.launch({ executablePath: chromiumExecutable, timeout: 10000 });
+    sdkCheck = 'loading the SDK fixture';
     const page = await browser.newPage();
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
     await page.addScriptTag({ path: require.resolve('livekit-client') });
@@ -59,8 +67,13 @@ async function assertBrowserAdmission() {
       const url = new URL(response.url());
       if (url.pathname.endsWith('/validate')) observed.push({ origin: url.origin, path: url.pathname, status: response.status() });
     });
-    for (const origin of [endpoints.goB, endpoints.rustB]) {
+    const { exp } = JSON.parse(Buffer.from(tokens[0].split('.')[1], 'base64url'));
+    for (const target of ['goB', 'rustB']) {
+      const origin = endpoints[target];
       for (const singlePeerConnection of [false, true]) {
+        sdkCheck = `${target} singlePeerConnection=${singlePeerConnection}`;
+        const remainingMs = exp * 1000 - Date.now();
+        assert.ok(remainingMs > 0, 'authority grant expired before the SDK wrong-node check');
         const before = observed.length;
         const rejected = await page.evaluate(async ({ origin, token, singlePeerConnection }) => {
           const { Room, ConnectionErrorReason } = window.LivekitClient;
@@ -75,13 +88,20 @@ async function assertBrowserAdmission() {
           }
         }, { origin, token: tokens[0], singlePeerConnection });
         assert.equal(rejected, true, 'official SDK must report admission rejected');
-        assert.deepEqual(observed.slice(before), [{ origin, path: singlePeerConnection ? '/rtc/v1/validate' : '/rtc/validate', status: 403 }]);
+        assert.deepEqual(observed.slice(before), [{ origin, path: singlePeerConnection ? '/rtc/v1/validate' : '/rtc/validate', status: 403 }],
+          `wrong-node status with ${remainingMs} ms remaining at SDK connect`);
       }
     }
     console.log(`R1_PREFLIGHT officialSdk=${observed.length} deniedStatus=403 chromium=${browser.version()}`);
   } finally {
-    await browser?.close();
-    await new Promise(resolve => server.close(resolve));
+    sdkCheck = 'closing the browser fixture';
+    try {
+      await browser?.close();
+    } finally {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+      sdkCheck = 'finished';
+    }
   }
 }
 
@@ -92,7 +112,12 @@ async function compare(label, path, query, expected, { token, wrong = false, mal
   const headers = malformedHeader ? { Authorization: 'Basic fixture' } : token ? { Authorization: `Bearer ${token}` } : {};
   const suffix = new URLSearchParams(query).toString();
   for (const [kind, host] of hosts.entries()) {
-    const response = await fetch(`${host}${path}${suffix ? `?${suffix}` : ''}`, { method, headers, signal: AbortSignal.timeout(4000) });
+    httpCheck = `${label}/${kind === 0 ? 'go' : 'rust'}`;
+    const response = await fetch(`${host}${path}${suffix ? `?${suffix}` : ''}`, {
+      method, headers, signal: AbortSignal.timeout(4000),
+    }).catch(error => {
+      throw Error(`preflight ${phase}/${httpCheck} request failed: ${error.name}`);
+    });
     const status = Array.isArray(expected) ? expected[kind] : expected;
     assert.equal(response.status, status, `${phase}/${label}/${kind === 0 ? 'go' : 'rust'}`);
     const body = await response.text();
@@ -103,6 +128,8 @@ async function compare(label, path, query, expected, { token, wrong = false, mal
   if (Array.isArray(expected) && expected[0] !== expected[1]) differences++;
 }
 
+// Start the browser inside the same grant lifetime while the HTTP comparisons run.
+const sdkAdmission = phase === 'initial' && chromiumExecutable ? Promise.allSettled([assertBrowserAdmission()]) : [];
 for (const [base, good] of [['/rtc', {}], ['/rtc/v1', uncompressed]]) {
   const path = `${base}/validate`;
   if (phase === 'initial') {
@@ -158,6 +185,9 @@ if (phase === 'initial') {
   await compare('legacy-invalid-attributes', '/rtc/validate', { attributes: 'invalid!' }, 400, { token: tokens[0] });
   await compare('legacy-grant-restricted-attributes', '/rtc/validate', { attributes: b64(Buffer.from('{"name":"fixture"}')) },
     401, { token: tokens[0] });
-  if (chromiumExecutable) await assertBrowserAdmission();
+  httpCheck = 'finished';
+  const [browser] = await sdkAdmission;
+  if (browser?.status === 'rejected') throw browser.reason;
 }
 console.log(`R1_PREFLIGHT phase=${phase} checkedRequests=${count} recordedDifferences=${differences} engines=go,rust`);
+clearTimeout(watchdog);

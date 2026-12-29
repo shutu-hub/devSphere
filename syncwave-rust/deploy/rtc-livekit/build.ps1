@@ -5,7 +5,8 @@ param(
     [switch]$NativeWindows,
     [switch]$CapacityProfileFixture,
     [switch]$CapacityEgressQueueFixture,
-    [switch]$DirectDelayFixture
+    [switch]$DirectDelayFixture,
+    [switch]$EgressTraceFixture
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,6 +29,9 @@ if ($CapacityEgressQueueFixture -and !$CapacityProfileFixture) {
 if ($DirectDelayFixture -and (!$NativeWindows -or $Stock -or $CapacityProfileFixture)) {
     throw 'Healthy-direct delay requires the isolated native protected build without capacity probes'
 }
+if ($EgressTraceFixture -and (!$NativeWindows -or $Stock -or $CapacityProfileFixture -or $DirectDelayFixture)) {
+    throw 'Media egress tracing requires its own isolated native protected build'
+}
 if (!$NativeWindows) {
     $source = wsl.exe @wsl wslpath -a $repo.Replace('\', '/')
     if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve pinned upstream in WSL' }
@@ -46,6 +50,7 @@ $binary = if ($Stock) { 'rtc-livekit-stock' } else { 'rtc-livekit-protected' }
 if ($CapacityProfileFixture) { $binary = 'rtc-livekit-capacity-profile' }
 if ($CapacityEgressQueueFixture) { $binary = 'rtc-livekit-capacity-egress-queue' }
 if ($DirectDelayFixture) { $binary = 'rtc-livekit-direct-delay' }
+if ($EgressTraceFixture) { $binary = 'rtc-livekit-egress-trace' }
 $binaryTarget = "/binout/$binary"
 if ($WindowsBinaryDirectory) {
     $WindowsBinaryDirectory = (Resolve-Path -LiteralPath $WindowsBinaryDirectory).Path
@@ -60,6 +65,7 @@ if ($WindowsBinaryDirectory) {
 }
 $buildEnvironment = if ($NativeWindows) { 'Windows PowerShell', 'Go=1.27.4' } else { 'ubuntu=Ubuntu-22.04', "image=$goImage" }
 @($buildEnvironment,"source=$revision", "stock=$Stock", "capacity_profile_fixture=$CapacityProfileFixture", "capacity_egress_queue_fixture=$CapacityEgressQueueFixture", "direct_delay_fixture=$DirectDelayFixture",
+    "media_egress_trace_fixture=$EgressTraceFixture",
     "command=go build -trimpath -o $binaryTarget ./cmd/server",
     "started=$([DateTimeOffset]::UtcNow.ToString('o'))") | Set-Content -LiteralPath $environment -Encoding utf8
 $overlayArgs = @()
@@ -353,7 +359,9 @@ type syncwaveFixtureOriginalObserver interface {
                 'return output.writer.Write(packet)',
                 'node.renewSessions(ctx, shard)',
                 '_ = node.client.Renew(ctx, checks)',
-                'wrapSyncwaveRTCWriter(writer webrtc.TrackLocalWriter, publisher, subscriber livekit.ParticipantID)'
+                'wrapSyncwaveRTCWriter(writer webrtc.TrackLocalWriter, publisher, subscriber livekit.ParticipantID)',
+                'ticker := time.NewTicker(syncwaveRenewalInterval)',
+                'case <-ticker.C:'
             )
             foreach ($anchor in $writerAnchors) {
                 if ([regex]::Matches($diagnosticMedia, [regex]::Escape($anchor)).Count -ne 1) { throw "Unexpected capacity writer anchor $anchor" }
@@ -366,9 +374,30 @@ type syncwaveFixtureOriginalObserver interface {
             $diagnosticMedia = $diagnosticMedia.Replace($deniedWriterReturn, "`t`toutput.fixtureProbe.recordDenied(output.publisher, output.subscriber, now)`n$deniedWriterReturn")
             $diagnosticMedia = $diagnosticMedia.Replace($writerAnchors[2], "n, err := output.writer.WriteRTP(header, payload)`n`toutput.fixtureProbe.recordWrite(n, err)`n`treturn n, err")
             $diagnosticMedia = $diagnosticMedia.Replace($writerAnchors[3], "n, err := output.writer.Write(packet)`n`toutput.fixtureProbe.recordWrite(n, err)`n`treturn n, err")
-            $diagnosticMedia = $diagnosticMedia.Replace($writerAnchors[4], "started := time.Now()`n`t`t`tnode.renewSessions(ctx, shard)`n`t`t`trecordFixtureRenewalRound(time.Since(started))")
+            $diagnosticMedia = $diagnosticMedia.Replace($writerAnchors[7], "$($writerAnchors[7])`n`tpreviousRoundFinished := time.Now()")
+            $diagnosticMedia = $diagnosticMedia.Replace($writerAnchors[8], 'case scheduled := <-ticker.C:')
+            $diagnosticMedia = $diagnosticMedia.Replace($writerAnchors[4], "started := time.Now()`n`t`t`tnode.renewSessions(ctx, shard)`n`t`t`tfinished := time.Now()`n`t`t`trecordFixtureRenewalRound(scheduled, previousRoundFinished, started, finished)`n`t`t`tpreviousRoundFinished = finished")
             $diagnosticMedia = $diagnosticMedia.Replace($writerAnchors[5], "started := time.Now()`n`t`terr := node.client.Renew(ctx, checks)`n`t`trecordFixtureRenewalBatch(time.Since(started), len(checks), err)")
             $sources['pkg/sfu/syncwave_protected_media.go'] = $diagnosticMedia
+            $authorityPath = 'pkg/sfu/syncwave_lease_wire.go'
+            $sources[$authorityPath] = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'lease_authority.go')).Replace("`r`n", "`n")
+            $startRequest = 'response, err := authority.client.Do(request)'
+            $traceRequest = @'
+trace := newFixtureRenewalHTTP(started)
+	if trace != nil {
+		request = trace.attach(request)
+		defer trace.finish()
+	}
+	response, err := authority.client.Do(request)
+	trace.mark(fixtureRenewalHeadersRead, err == nil)
+'@
+            Replace-CandidateAnchor $authorityPath $startRequest $traceRequest.TrimEnd()
+            $readBody = 'data, err := io.ReadAll(io.LimitReader(response.Body, p0MaxAuthorityResponse+1))'
+            Replace-CandidateAnchor $authorityPath $readBody "$readBody`n`ttrace.mark(fixtureRenewalBodyRead, err == nil)"
+            $settle = 'renewal.Lease.settleRenewal(revisions[index], permittedUntil)'
+            Replace-CandidateAnchor $authorityPath "$settle`n`t}" "$settle`n`t}`n`ttrace.mark(fixtureRenewalSettled, true)"
+            $requestFailure = 'return errors.New("RTC authority unavailable")'
+            Replace-CandidateAnchor $authorityPath $requestFailure "trace.recordFailure(err)`n`t`t$requestFailure"
             $diagnosticLease = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'lease_state.go')).Replace("`r`n", "`n")
             $leaseAnchors = @('closed   bool', 'lease.deadline.Store(deadline)', 'lease.deadline.Store(nil)')
             foreach ($anchor in $leaseAnchors) {
@@ -419,6 +448,18 @@ type syncwaveFixtureOriginalObserver interface {
                 $overlay["/src/pkg/rtc/syncwave_$file"] = "/candidate/$file"
                 "$file sha256=$((Get-FileHash -LiteralPath (Join-Path $PSScriptRoot $file)).Hash)" | Add-Content -LiteralPath $environment
             }
+        }
+        if ($EgressTraceFixture) {
+            $rtcConfigAnchor = "`t// we don't want to use active TCP on a server, clients should be dialing"
+            $install = @'
+	if err := installSyncwaveEgressTrace(webRTCConfig); err != nil {
+		return nil, err
+	}
+'@
+            Replace-CandidateAnchor 'pkg/rtc/config.go' $rtcConfigAnchor "$install`n`n$rtcConfigAnchor"
+            $file = 'media_egress_trace_fixture.go'
+            $overlay["/src/pkg/rtc/syncwave_$file"] = "/candidate/$file"
+            "$file sha256=$((Get-FileHash -LiteralPath (Join-Path $PSScriptRoot $file)).Hash)" | Add-Content -LiteralPath $environment
         }
         foreach ($item in $sources.GetEnumerator()) {
             $file = ".candidate-$suffix-$(Split-Path -Leaf $item.Key)"

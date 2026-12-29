@@ -2,12 +2,14 @@ param(
   [Parameter(Mandatory)][string]$ToolchainPath,
   [Parameter(Mandatory)][string]$EvidencePath,
   [Parameter(Mandatory)][string]$DesktopExecutable,
-  [Parameter(Mandatory)][string]$ProtectedLiveKit,
+  [string]$ProtectedLiveKit,
+  [string]$RustDesktopSfu,
   [Parameter(Mandatory)][string]$TurnCertificateDirectory,
   [Parameter(Mandatory)][ValidatePattern('^[0-9a-fA-F]{40}$')][string]$ApprovedThumbprint
 )
 
 $ErrorActionPreference = 'Stop'
+if ([bool]$ProtectedLiveKit -eq [bool]$RustDesktopSfu) { throw 'Choose exactly one isolated desktop media engine' }
 $rootFile = (Resolve-Path -LiteralPath (Join-Path $TurnCertificateDirectory 'root.cer')).Path
 $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new($rootFile)
 $thumbprint = $ApprovedThumbprint.ToUpperInvariant()
@@ -35,9 +37,11 @@ try {
   Write-TrustEvent 'imported'
   $fixture = Join-Path $PSScriptRoot 'run-group-http-windows.ps1'
   $arguments = @('-NoProfile', '-File', $fixture, '-ToolchainPath', $ToolchainPath,
-    '-DesktopExecutable', $DesktopExecutable, '-ProtectedLiveKit', $ProtectedLiveKit,
+    '-DesktopExecutable', $DesktopExecutable,
     '-TurnCertificateDirectory', $TurnCertificateDirectory, '-DesktopScenario', 'turn-tls',
     '-EvidencePath', $evidence)
+  if ($RustDesktopSfu) { $arguments += @('-RustDesktopSfu', $RustDesktopSfu) }
+  else { $arguments += @('-ProtectedLiveKit', $ProtectedLiveKit) }
   & pwsh @arguments
   $fixtureExit = $LASTEXITCODE
   Write-TrustEvent "fixture_exit=$fixtureExit"

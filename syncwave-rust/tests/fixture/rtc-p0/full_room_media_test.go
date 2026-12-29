@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 	testclient "github.com/livekit/livekit-server/test/client"
 	"github.com/livekit/protocol/livekit"
 	"github.com/pion/rtp"
+	"github.com/pion/rtp/codecs"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 	"github.com/stretchr/testify/require"
@@ -85,21 +87,104 @@ func (r *mediaReceiver) counts(source webrtc.SSRC) mediaCounters {
 }
 
 type mediaLoadWriter struct {
-	track   *webrtc.TrackLocalStaticSample
-	source  mediaLoadSource
-	id      string
-	index   int
-	samples atomic.Uint64
-	clock   *mediaLoadClock
+	track     *webrtc.TrackLocalStaticSample
+	opusTrack *webrtc.TrackLocalStaticRTP
+	opus      fixedOpusRTP
+	source    mediaLoadSource
+	id        string
+	index     int
+	samples   atomic.Uint64
+	clock     *mediaLoadClock
+}
+
+type fixedOpusRTP struct {
+	packet rtp.Packet
+	ticks  uint32
+}
+
+func newFixedOpusRTP(sequence uint16, timestamp, ticks uint32) fixedOpusRTP {
+	return fixedOpusRTP{
+		packet: rtp.Packet{Header: rtp.Header{
+			Version: 2, Marker: true, SequenceNumber: sequence, Timestamp: timestamp,
+		}},
+		ticks: ticks,
+	}
+}
+
+func (p *fixedOpusRTP) sample(payload []byte) *rtp.Packet {
+	p.packet.Payload = append(p.packet.Payload[:0], payload...)
+	return &p.packet
+}
+
+func (p *fixedOpusRTP) advance() {
+	p.packet.SequenceNumber++
+	p.packet.Timestamp += p.ticks
+}
+
+func (w *mediaLoadWriter) write(payload []byte, period time.Duration) error {
+	if w.opusTrack == nil {
+		return w.track.WriteSample(media.Sample{Data: payload, Duration: period})
+	}
+	err := w.opusTrack.WriteRTP(w.opus.sample(payload))
+	w.opus.advance()
+	return err
+}
+
+func TestSyncwaveFixedOpusRTPMatchesPionPayloadAndTimeline(t *testing.T) {
+	const ticks = 960
+	const start = ^uint32(0) - ticks + 1
+	const seq = ^uint16(0)
+	original := rtp.NewPacketizerWithOptions(1200, &codecs.OpusPayloader{},
+		rtp.NewFixedSequencer(seq), 48000, rtp.WithTimestamp(start))
+	fixed := newFixedOpusRTP(seq, start, ticks)
+	for _, frame := range [][]byte{{0x78, 1, 2}, {0x78, 3}, {0x78, 4, 5, 6}} {
+		want := original.Packetize(frame, ticks)
+		require.Len(t, want, 1)
+		got := fixed.sample(frame)
+		require.Equal(t, want[0].Header, got.Header)
+		require.Equal(t, want[0].Payload, got.Payload)
+		got.Payload[0] ^= 0xff
+		require.Equal(t, byte(0x78), frame[0], "the reusable packet may not mutate the source")
+		fixed.advance()
+	}
 }
 
 type mediaLoadClock struct {
 	period  time.Duration
 	pending chan *mediaLoadWriter
+	phase   *time.Duration
 	ticks   atomic.Uint64
 	missed  atomic.Uint64
 	wakeNS  atomic.Uint64
 	writeNS atomic.Uint64
+}
+
+const sourceClockPhaseSlots = 64
+
+func nextClockPhase(now time.Time, period, phase time.Duration) time.Time {
+	offset := (phase - time.Duration(now.UnixNano()%int64(period)) + period) % period
+	if offset == 0 {
+		offset = period
+	}
+	return now.Add(offset)
+}
+
+func lastDueClockPhase(expected, now time.Time, period time.Duration) time.Time {
+	return expected.Add(max(0, now.Sub(expected)/period) * period)
+}
+
+func TestSyncwaveSourceClockPhaseSkipsWithoutReplay(t *testing.T) {
+	now := time.Unix(100, int64(8*time.Millisecond))
+	period := 20 * time.Millisecond
+	phase := 3 * time.Millisecond
+	first := nextClockPhase(now, period, phase)
+	require.Equal(t, 15*time.Millisecond, first.Sub(now))
+	require.Equal(t, int64(phase), first.UnixNano()%int64(period))
+	require.Equal(t, first.Add(period), nextClockPhase(first, period, phase))
+	woken := first.Add(3*period + time.Millisecond)
+	due := lastDueClockPhase(first, woken, period)
+	require.Equal(t, first.Add(3*period), due)
+	require.Equal(t, period-time.Millisecond, due.Add(period).Sub(woken))
 }
 
 type mediaLoadClockCounts struct {
@@ -119,8 +204,19 @@ func (c *mediaLoadClock) run(ctx context.Context, active []*mediaLoadWriter, wri
 			active = append(active, writer)
 		}
 	}
-	ticker := time.NewTicker(c.period)
-	defer ticker.Stop()
+	var ticks <-chan time.Time
+	var timer *time.Timer
+	var expected time.Time
+	if c.phase != nil {
+		expected = nextClockPhase(time.Now(), c.period, *c.phase)
+		timer = time.NewTimer(time.Until(expected))
+		ticks = timer.C
+		defer timer.Stop()
+	} else {
+		ticker := time.NewTicker(c.period)
+		ticks = ticker.C
+		defer ticker.Stop()
+	}
 	var previous time.Time
 	for {
 		select {
@@ -128,11 +224,15 @@ func (c *mediaLoadClock) run(ctx context.Context, active []*mediaLoadWriter, wri
 			return
 		case writer := <-c.pending:
 			active = append(active, writer)
-		case scheduled := <-ticker.C:
+		case scheduled := <-ticks:
 			if ctx.Err() != nil {
 				return
 			}
 			workStarted := time.Now()
+			if timer != nil {
+				scheduled = lastDueClockPhase(expected, workStarted, c.period)
+				expected = scheduled.Add(c.period)
+			}
 			c.ticks.Add(1)
 			c.wakeNS.Add(uint64(max(0, workStarted.Sub(scheduled))))
 			if !previous.IsZero() {
@@ -147,7 +247,7 @@ func (c *mediaLoadClock) run(ctx context.Context, active []*mediaLoadWriter, wri
 					return
 				}
 				packet := writer.source.Packets[writer.index]
-				if err := writer.track.WriteSample(media.Sample{Data: packet.Data, Duration: c.period}); err != nil {
+				if err := writer.write(packet.Data, c.period); err != nil {
 					writeErrors <- fmt.Errorf("%s: write media: %w", writer.id, err)
 					continue
 				}
@@ -161,27 +261,38 @@ func (c *mediaLoadClock) run(ctx context.Context, active []*mediaLoadWriter, wri
 			if len(active) == 0 && c.pending == nil {
 				return
 			}
+			if timer != nil {
+				timer.Reset(time.Until(expected))
+			}
 		}
 	}
 }
 
-func newRoomSourceClock(ctx context.Context, source mediaLoadSource, tracks int, writeErrors chan<- error) *mediaLoadClock {
+func newRoomSourceClock(ctx context.Context, source mediaLoadSource, tracks, phaseSlot int, writeErrors chan<- error) *mediaLoadClock {
 	clock := &mediaLoadClock{
 		period:  time.Duration(source.Packets[0].DurationUs) * time.Microsecond,
 		pending: make(chan *mediaLoadWriter, tracks),
+	}
+	if phaseSlot >= 0 {
+		phase := time.Duration(phaseSlot) * clock.period / sourceClockPhaseSlots
+		clock.phase = &phase
 	}
 	go clock.run(ctx, nil, writeErrors)
 	return clock
 }
 
-func roomSourceClocks(ctx context.Context, source mediaLoadSource, tracks, perClock int, writeErrors chan<- error) []*mediaLoadClock {
+func roomSourceClocks(ctx context.Context, source mediaLoadSource, tracks, perClock, roomWithPhase int, writeErrors chan<- error) []*mediaLoadClock {
 	result := make([]*mediaLoadClock, tracks)
 	if perClock == 0 {
 		return result
 	}
 	for start := 0; start < tracks; start += perClock {
 		stop := min(tracks, start+perClock)
-		clock := newRoomSourceClock(ctx, source, stop-start, writeErrors)
+		phaseSlot := -1
+		if roomWithPhase >= 0 {
+			phaseSlot = (roomWithPhase*29 + (start/perClock)*11) % sourceClockPhaseSlots
+		}
+		clock := newRoomSourceClock(ctx, source, stop-start, phaseSlot, writeErrors)
 		for seat := start; seat < stop; seat++ {
 			result[seat] = clock
 		}
@@ -189,18 +300,33 @@ func roomSourceClocks(ctx context.Context, source mediaLoadSource, tracks, perCl
 	return result
 }
 
-func publishLoadSource(ctx context.Context, peer *quotaPeer, kind livekit.TrackSource, id string, source mediaLoadSource, sharedClock *mediaLoadClock, writeErrors chan<- error) (*mediaLoadWriter, error) {
+func publishLoadSource(ctx context.Context, peer *quotaPeer, kind livekit.TrackSource, id string, source mediaLoadSource, sharedClock *mediaLoadClock, writeErrors chan<- error, fixedOpus bool) (*mediaLoadWriter, error) {
 	codec := webrtc.RTPCodecCapability{MimeType: source.Codec, ClockRate: 90000}
 	if source.Codec == "audio/opus" {
 		codec.ClockRate = 48000
 		codec.Channels = 2
 	}
-	track, err := webrtc.NewTrackLocalStaticSample(codec, id, id)
-	if err != nil {
-		return nil, fmt.Errorf("cannot create local %s track", id)
-	}
+	writer := &mediaLoadWriter{source: source, id: id, clock: sharedClock}
 	peer.source.Store(int32(kind))
-	_, err = peer.client.AddTrack(track, "", testclient.AddTrackNoWriter())
+	var err error
+	if fixedOpus {
+		if source.Codec != "audio/opus" {
+			return nil, fmt.Errorf("fixed Opus packetization requires an Opus source")
+		}
+		writer.opusTrack, err = webrtc.NewTrackLocalStaticRTP(codec, id, id)
+		if err != nil {
+			return nil, fmt.Errorf("cannot create local %s track", id)
+		}
+		ticks := uint32(uint64(source.Packets[0].DurationUs) * uint64(codec.ClockRate) / 1_000_000)
+		writer.opus = newFixedOpusRTP(uint16(rand.Uint32()), rand.Uint32(), ticks)
+		err = peer.client.SyncwaveAddStaticRTPFixture(writer.opusTrack)
+	} else {
+		writer.track, err = webrtc.NewTrackLocalStaticSample(codec, id, id)
+		if err != nil {
+			return nil, fmt.Errorf("cannot create local %s track", id)
+		}
+		_, err = peer.client.AddTrack(writer.track, "", testclient.AddTrackNoWriter())
+	}
 	if err != nil {
 		reason := "add_track"
 		if strings.Contains(err.Error(), "after timeout") {
@@ -208,7 +334,6 @@ func publishLoadSource(ctx context.Context, peer *quotaPeer, kind livekit.TrackS
 		}
 		return nil, fmt.Errorf("%s: %s", id, reason)
 	}
-	writer := &mediaLoadWriter{track: track, source: source, id: id, clock: sharedClock}
 	if writer.clock == nil {
 		writer.clock = &mediaLoadClock{period: time.Duration(source.Packets[0].DurationUs) * time.Microsecond}
 		go writer.clock.run(ctx, []*mediaLoadWriter{writer}, writeErrors)
@@ -234,9 +359,13 @@ type mediaSources struct {
 type roomGrant struct {
 	Room                int
 	Port                int
-	MediaIP             string `json:"media_ip"`
+	MediaIP             string    `json:"media_ip"`
+	MediaUDPRange       [2]uint16 `json:"media_udp_range"`
+	FixedOpusRTP        bool      `json:"fixed_opus_rtp"`
+	StaggerVoiceClocks  bool      `json:"stagger_voice_clocks"`
 	Profile             string
 	JoinDelayMs         int64 `json:"join_delay_ms"`
+	PublishDelayMs      int64 `json:"publish_delay_ms"`
 	SeatJoinParallel    int   `json:"seat_join_parallel"`
 	SeatPublishParallel int   `json:"seat_publish_parallel"`
 	WorkerSeatLimit     int   `json:"worker_seat_limit"`
@@ -264,18 +393,35 @@ func loadProfile(t *testing.T, name string) mediaProfile {
 	}
 }
 
-func waitForSharedMediaWindow(input *json.Decoder, marker string) error {
+const sharedWindowClockTolerance = 250 * time.Millisecond
+
+func waitForSharedMediaWindow(input *json.Decoder, marker string, observation bool) (time.Time, error) {
 	fmt.Println(marker)
 	var millis int64
 	if err := input.Decode(&millis); err != nil {
-		return fmt.Errorf("read scheduled window: %w", err)
+		return time.Time{}, fmt.Errorf("read scheduled window: %w", err)
 	}
-	delay := time.Until(time.UnixMilli(millis))
-	if delay < -250*time.Millisecond || delay > 3*time.Second {
-		return fmt.Errorf("scheduled window outside clock tolerance: delay=%v", delay)
+	target := time.UnixMilli(millis)
+	delay := time.Until(target)
+	maxLead := 3 * time.Second
+	if observation {
+		maxLead = 8 * time.Second
 	}
-	time.Sleep(delay)
-	return nil
+	if delay < -sharedWindowClockTolerance || delay > maxLead {
+		return time.Time{}, fmt.Errorf("scheduled window outside clock tolerance: delay=%v", delay)
+	}
+	if observation {
+		fmt.Printf("SYNCWAVE_RTC_STEADY_ARMED scheduled_unix_ms=%d\n", millis)
+	}
+	time.Sleep(time.Until(target))
+	return target, nil
+}
+
+func TestSyncwaveSteadyWindowRejectsLateInstructions(t *testing.T) {
+	start := time.Now().Add(-time.Second).UnixMilli()
+	decoder := json.NewDecoder(strings.NewReader(strconv.FormatInt(start, 10)))
+	_, err := waitForSharedMediaWindow(decoder, "SYNCWAVE_RTC_WORKER_READY", true)
+	require.ErrorContains(t, err, "scheduled window outside clock tolerance")
 }
 
 func loadRoomSources(t *testing.T, profile mediaProfile) mediaSources {
@@ -536,7 +682,7 @@ func TestSyncwaveConcurrentRoomSources(t *testing.T) {
 		}
 		if deferPublish {
 			if awaitRooms(transportReady) {
-				if err := waitForSharedMediaWindow(input, "SYNCWAVE_RTC_WORKER_TRANSPORT_READY"); err == nil {
+				if _, err := waitForSharedMediaWindow(input, "SYNCWAVE_RTC_WORKER_TRANSPORT_READY", false); err == nil {
 					publishAllowed.Store(true)
 				} else {
 					fmt.Printf("SYNCWAVE_RTC_PUBLISH_BARRIER_ERROR %v\n", err)
@@ -550,23 +696,28 @@ func TestSyncwaveConcurrentRoomSources(t *testing.T) {
 		if !awaitRooms(ready) {
 			return
 		}
-		if err := waitForSharedMediaWindow(input, "SYNCWAVE_RTC_WORKER_READY"); err != nil {
+		target, err := waitForSharedMediaWindow(input, "SYNCWAVE_RTC_WORKER_READY", true)
+		if err != nil {
 			fmt.Printf("SYNCWAVE_RTC_BARRIER_ERROR %v\n", err)
 			return
 		}
+		startTime := time.Now()
+		if offset := startTime.Sub(target); offset > sharedWindowClockTolerance || offset < -sharedWindowClockTolerance {
+			fmt.Printf("SYNCWAVE_RTC_BARRIER_ERROR window start outside clock tolerance: offset=%v\n", offset)
+			return
+		}
+		allReady.Store(true)
+		started = true
+		close(start)
+		fmt.Printf("SYNCWAVE_RTC_WINDOW_START utc=%s rooms=%d seconds=%d worker=%s\n", startTime.UTC().Format(time.RFC3339Nano), len(grants), seconds, os.Getenv("SYNCWAVE_RTC_MEDIA_LOAD_WORKER"))
+		fmt.Printf("SYNCWAVE_RTC_STEADY_STARTED unix_ms=%d\n", startTime.UnixMilli())
 		go func() {
 			if err := readSoakRoomCommands(input, retirable); !errors.Is(err, io.EOF) {
 				fmt.Println("SYNCWAVE_RTC_SOAK_CONTROL_REJECTED")
 			}
 			endWindow()
 		}()
-		before := readWorkerRuntime()
-		startTime := time.Now()
-		allReady.Store(true)
-		fmt.Printf("SYNCWAVE_RTC_WINDOW_START utc=%s rooms=%d seconds=%d worker=%s\n", startTime.UTC().Format(time.RFC3339Nano), len(grants), seconds, os.Getenv("SYNCWAVE_RTC_MEDIA_LOAD_WORKER"))
-		started = true
-		close(start)
-		observeWorkerRuntime(window, startTime, time.Duration(seconds)*time.Second, before)
+		observeWorkerRuntime(window, startTime, time.Duration(seconds)*time.Second)
 	}()
 	for index, grant := range grants {
 		profile := profiles[index]
@@ -625,6 +776,7 @@ type soakRetirementEvidence struct {
 
 func observeRoomSoak(
 	t *testing.T, window context.Context, profile mediaProfile, room, seconds, sampleSeconds int, mediaIP string,
+	mediaPorts [2]uint16,
 	clients []*testclient.RTCClient, receivers []*mediaReceiver, writers map[publisherSource]*mediaLoadWriter,
 	previous []map[webrtc.SSRC]mediaCounters, priorWrites map[publisherSource]uint64, screenPublisher livekit.ParticipantID,
 	expectedTracks func(int) int, writeErrors <-chan error,
@@ -695,7 +847,7 @@ func observeRoomSoak(
 		graphChanged := false
 		routeMatched := mediaIP != ""
 		for seat, client := range clients {
-			routeMatched = routeMatched && client.SyncwaveCapacityUDPRouteFixture(mediaIP)
+			routeMatched = routeMatched && client.SyncwaveCapacityUDPRouteFixture(mediaIP, mediaPorts)
 			trackCount := 0
 			for publisher, items := range client.SubscribedTracks() {
 				for _, track := range items {
@@ -764,6 +916,39 @@ func observeRoomSoak(
 	return nil
 }
 
+func waitCapacityGraph(ctx context.Context, ready func() bool) error {
+	deadline, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if err := deadline.Err(); err != nil {
+			return err
+		}
+		if ready() {
+			return nil
+		}
+		select {
+		case <-deadline.Done():
+			return deadline.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func TestSyncwaveCapacityGraphStopsOnAbort(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	checks := 0
+	err := waitCapacityGraph(ctx, func() bool {
+		checks++
+		cancel()
+		return false
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 1, checks)
+}
+
 func verifyRoomSources(t *testing.T, window context.Context, profile mediaProfile, sources mediaSources, grant roomGrant, room, seconds int, joinSlots, publishSlots chan struct{}, startPublishing, startWindow func()) {
 	t.Helper()
 	seats, cameras := profile.seats, profile.cameras
@@ -827,6 +1012,17 @@ func verifyRoomSources(t *testing.T, window context.Context, profile mediaProfil
 	if startPublishing != nil {
 		fmt.Printf("SYNCWAVE_RTC_ROOM_TRANSPORT_READY room=%d seats=%d\n", room, seats)
 		startPublishing()
+		if grant.PublishDelayMs > 0 {
+			timer := time.NewTimer(time.Duration(grant.PublishDelayMs) * time.Millisecond)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+			case <-window.Done():
+				t.Fatal("observation canceled while waiting for scheduled room publication")
+			}
+		}
+		fmt.Printf("SYNCWAVE_RTC_ROOM_PUBLISH_BEGIN room=%d delay_ms=%d utc=%s\n",
+			room, grant.PublishDelayMs, time.Now().UTC().Format(time.RFC3339Nano))
 	}
 	ctx, stop := context.WithCancel(window)
 	t.Cleanup(stop)
@@ -839,11 +1035,16 @@ func verifyRoomSources(t *testing.T, window context.Context, profile mediaProfil
 		}
 		require.Positive(t, perClock)
 	}
-	voiceClocks := roomSourceClocks(ctx, sources.voice, seats, perClock, writeErrors)
-	cameraClocks := roomSourceClocks(ctx, sources.camera, cameras, perClock, writeErrors)
+	voicePhaseRoom := -1
+	if grant.StaggerVoiceClocks {
+		require.Positive(t, perClock)
+		voicePhaseRoom = room
+	}
+	voiceClocks := roomSourceClocks(ctx, sources.voice, seats, perClock, voicePhaseRoom, writeErrors)
+	cameraClocks := roomSourceClocks(ctx, sources.camera, cameras, perClock, -1, writeErrors)
 	var screenClock *mediaLoadClock
 	if profile.share && perClock > 0 {
-		screenClock = newRoomSourceClock(ctx, sources.share, 1, writeErrors)
+		screenClock = newRoomSourceClock(ctx, sources.share, 1, -1, writeErrors)
 	}
 	type seatTracks struct {
 		voice  *mediaLoadWriter
@@ -851,31 +1052,36 @@ func verifyRoomSources(t *testing.T, window context.Context, profile mediaProfil
 		screen *mediaLoadWriter
 	}
 	published := make([]seatTracks, seats)
+	publishStarted := time.Now()
 	publishErrs := capacitySeatOperations(ctx, seats, grant.SeatPublishParallel, publishSlots, func(i int) error {
 		var err error
 		tracks := &published[i]
 		peer := peers[i].quotaPeer
-		tracks.voice, err = publishLoadSource(ctx, peer, livekit.TrackSource_MICROPHONE, fmt.Sprintf("voice-%d", i), sources.voice, voiceClocks[i], writeErrors)
+		tracks.voice, err = publishLoadSource(ctx, peer, livekit.TrackSource_MICROPHONE, fmt.Sprintf("voice-%d", i), sources.voice, voiceClocks[i], writeErrors, grant.FixedOpusRTP)
 		if err != nil {
 			return err
 		}
 		if i < cameras {
-			tracks.camera, err = publishLoadSource(ctx, peer, livekit.TrackSource_CAMERA, fmt.Sprintf("camera-%d", i), sources.camera, cameraClocks[i], writeErrors)
+			tracks.camera, err = publishLoadSource(ctx, peer, livekit.TrackSource_CAMERA, fmt.Sprintf("camera-%d", i), sources.camera, cameraClocks[i], writeErrors, false)
 			if err != nil {
 				return err
 			}
 		}
 		if i == sharingSeat {
-			tracks.screen, err = publishLoadSource(ctx, peer, livekit.TrackSource_SCREEN_SHARE, "screen", sources.share, screenClock, writeErrors)
+			tracks.screen, err = publishLoadSource(ctx, peer, livekit.TrackSource_SCREEN_SHARE, "screen", sources.share, screenClock, writeErrors, false)
 		}
 		return err
 	})
+	publishFailures := 0
 	for i, err := range publishErrs {
 		if err != nil {
+			publishFailures++
 			fmt.Printf("SYNCWAVE_RTC_PUBLISH_FAILED room=%d seat=%d error=%v\n", room, i, err)
-			t.Fatal("capacity publication was not established")
 		}
 	}
+	fmt.Printf("SYNCWAVE_RTC_ROOM_PUBLICATION room=%d seats=%d failed_seats=%d elapsed_ms=%d\n",
+		room, seats, publishFailures, time.Since(publishStarted).Milliseconds())
+	require.Zero(t, publishFailures, "capacity publication was not established")
 	writers := make(map[publisherSource]*mediaLoadWriter, seats+cameras+1)
 	for i, tracks := range published {
 		owner := clients[i].ID()
@@ -898,7 +1104,7 @@ func verifyRoomSources(t *testing.T, window context.Context, profile mediaProfil
 		}
 		return count
 	}
-	require.Eventually(t, func() bool {
+	if err := waitCapacityGraph(ctx, func() bool {
 		for i, client := range clients {
 			tracks := 0
 			for _, items := range client.SubscribedTracks() {
@@ -909,17 +1115,74 @@ func verifyRoomSources(t *testing.T, window context.Context, profile mediaProfil
 			}
 		}
 		return true
-	}, 12*time.Second, 50*time.Millisecond, "the full subscription graph did not receive media")
-	assertMediaRoute := func() {
+	}); err != nil {
+		if ctx.Err() != nil {
+			fmt.Printf("SYNCWAVE_RTC_GRAPH_CANCELED room=%d\n", room)
+			t.Fatal("capacity preparation was canceled before the subscription graph was ready")
+		}
+		for seat, client := range clients {
+			var audio, video, withoutRTP int
+			subscribed := client.SubscribedTracks()
+			for _, items := range subscribed {
+				for _, track := range items {
+					switch track.Kind() {
+					case webrtc.RTPCodecTypeAudio:
+						audio++
+					case webrtc.RTPCodecTypeVideo:
+						video++
+					}
+					if receivers[seat].counts(track.SSRC()).packets == 0 {
+						withoutRTP++
+					}
+				}
+			}
+			readinessBytes := client.BytesReceived()
+			if audio+video != expectedTracks(seat) || readinessBytes == 0 {
+				fmt.Printf("SYNCWAVE_RTC_GRAPH_TIMEOUT room=%d seat=%d expected_audio=%d actual_audio=%d expected_video=%d actual_video=%d without_rtp=%d readiness_bytes=%d\n",
+					room, seat, seats-1, audio, expectedTracks(seat)-(seats-1), video, withoutRTP, readinessBytes)
+			}
+			if audio < seats-1 {
+				for sourceSeat, publisher := range clients {
+					if sourceSeat == seat {
+						continue
+					}
+					found := false
+					for _, track := range subscribed[publisher.ID()] {
+						found = found || track.Kind() == webrtc.RTPCodecTypeAudio
+					}
+					if !found {
+						fmt.Printf("SYNCWAVE_RTC_GRAPH_MISSING_AUDIO room=%d seat=%d source_seat=%d writes=%d\n",
+							room, seat, sourceSeat, published[sourceSeat].voice.samples.Load())
+					}
+				}
+			}
+		}
+		t.Fatal("the full subscription graph did not receive media")
+	}
+	assertMediaRoute := func(phase string) {
 		if grant.MediaIP == "" {
 			return
 		}
 		for seat, client := range clients {
-			require.Truef(t, client.SyncwaveCapacityUDPRouteFixture(grant.MediaIP),
-				"seat %d must select the configured SFU host UDP address in both directions", seat)
+			require.Truef(t, client.SyncwaveCapacityUDPRouteFixture(grant.MediaIP, grant.MediaUDPRange),
+				"seat %d must select the configured SFU host UDP path in both directions", seat)
+		}
+		if grant.MediaUDPRange[0] != 0 {
+			fmt.Printf("SYNCWAVE_RTC_DEDICATED_ICE_ROUTE phase=%s room=%d seats=%d first=%d last=%d\n",
+				phase, room, seats, grant.MediaUDPRange[0], grant.MediaUDPRange[1])
 		}
 	}
-	assertMediaRoute()
+	assertMediaRoute("before")
+	if grant.FixedOpusRTP {
+		fmt.Printf("SYNCWAVE_RTC_FIXED_OPUS_RTP room=%d tracks=%d\n", room, seats)
+	}
+	if grant.StaggerVoiceClocks {
+		phases := []int64{}
+		for start := 0; start < seats; start += perClock {
+			phases = append(phases, voiceClocks[start].phase.Nanoseconds())
+		}
+		fmt.Printf("SYNCWAVE_RTC_VOICE_CLOCK_PHASES room=%d phases_ns=%v\n", room, phases)
+	}
 	fmt.Printf("SYNCWAVE_RTC_ROOM_READY room=%d seats=%d port=%d\n", room, seats, grant.Port)
 	if startWindow != nil {
 		startWindow()
@@ -957,14 +1220,14 @@ func verifyRoomSources(t *testing.T, window context.Context, profile mediaProfil
 			t.Fatal("capacity controller disconnected before the observation ended")
 		}
 	} else {
-		retirement = observeRoomSoak(t, window, profile, room, seconds, grant.SoakSampleSeconds, grant.MediaIP,
+		retirement = observeRoomSoak(t, window, profile, room, seconds, grant.SoakSampleSeconds, grant.MediaIP, grant.MediaUDPRange,
 			clients, receivers, writers, previous, priorWrites, screenPublisher, expectedTracks, writeErrors)
 	}
 	stop()
 	if retirement != nil {
 		return
 	}
-	assertMediaRoute()
+	assertMediaRoute("after")
 	inputSamples := make(map[publisherSource]uint64, len(writers))
 	for publisher, writer := range writers {
 		inputSamples[publisher] = writer.samples.Load() - priorWrites[publisher]

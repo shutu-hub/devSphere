@@ -13,7 +13,7 @@ use bytes::BytesMut;
 use rtc::{
     data_channel::RTCDataChannelInit,
     interceptor::{
-        Attribute, CongestionControlBuilder, Gcc, Interceptor, NackGeneratorBuilder,
+        Attribute, CongestionControlBuilder, Interceptor, NackGeneratorBuilder,
         NackResponderBuilder, Packet as InterceptorPacket, Registry, Slot, StreamInfo,
         TaggedPacket, TwccReceiverBuilder, TwccSenderBuilder,
     },
@@ -53,7 +53,9 @@ use tokio::net::UdpSocket;
 
 use crate::signaling::livekit::SessionDescription;
 use crate::video_layers::VideoEncoding;
-use crate::video_pacer::{layer_switch_key, VideoPacer, TWCC_URI, VIDEO_REPAIR_HISTORY};
+use crate::video_pacer::{
+    layer_switch_key, trace_millis, VideoPacer, TWCC_URI, VIDEO_REPAIR_HISTORY,
+};
 use crate::video_probe::{ProbingGcc, VideoProbe};
 
 pub(crate) struct Transport {
@@ -65,6 +67,7 @@ pub(crate) struct Transport {
     video_estimate: Arc<AtomicU64>,
     video_layer_switch: Arc<AtomicU64>,
     video_probe: Arc<VideoProbe>,
+    egress_trace: Option<u128>,
 }
 
 #[derive(Default)]
@@ -94,6 +97,8 @@ pub(crate) enum Codec {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct H264Format(u32, u8);
 
+const H264_HIGH_LEVEL_31: u32 = 0x64001f;
+
 // The profiles and packetization modes exercised by the fixed R0 browser matrix.
 const H264_FORMATS: [H264Format; 7] = [
     H264Format(0x42001f, 0),
@@ -102,19 +107,57 @@ const H264_FORMATS: [H264Format; 7] = [
     H264Format(0x42e01f, 1),
     H264Format(0x4d001f, 0),
     H264Format(0x4d001f, 1),
-    H264Format(0x64001f, 1),
+    H264Format(H264_HIGH_LEVEL_31, 1),
 ];
+
+fn fmtp_value<'a>(fmtp: &'a str, name: &str) -> Option<&'a str> {
+    fmtp.split(';')
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find_map(|(key, value)| key.eq_ignore_ascii_case(name).then_some(value.trim()))
+}
+
+fn constrain_asymmetric_high_offer(fmtp: &str) -> Option<String> {
+    if fmtp_value(fmtp, "packetization-mode") != Some("1")
+        || fmtp_value(fmtp, "level-asymmetry-allowed") != Some("1")
+    {
+        return None;
+    }
+    let profile = u32::from_str_radix(fmtp_value(fmtp, "profile-level-id")?, 16).ok()?;
+    if profile >> 8 != H264_HIGH_LEVEL_31 >> 8
+        || !matches!(
+            profile & 0xff,
+            32 | 40 | 41 | 42 | 50 | 51 | 52 | 60 | 61 | 62
+        )
+    {
+        return None;
+    }
+    Some(
+        fmtp.split(';')
+            .map(|part| {
+                if part
+                    .trim()
+                    .split_once('=')
+                    .is_some_and(|(key, _)| key.eq_ignore_ascii_case("profile-level-id"))
+                {
+                    format!("profile-level-id={H264_HIGH_LEVEL_31:06x}")
+                } else {
+                    part.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(";"),
+    )
+}
 
 impl H264Format {
     fn parse(fmtp: &str) -> Option<Self> {
-        let field = |name| {
-            fmtp.split(';')
-                .filter_map(|pair| pair.trim().split_once('='))
-                .find_map(|(key, value)| key.eq_ignore_ascii_case(name).then_some(value.trim()))
-        };
         let profile =
-            u32::from_str_radix(field("profile-level-id").unwrap_or("42e01f"), 16).ok()?;
-        let mode = field("packetization-mode").unwrap_or("0").parse().ok()?;
+            u32::from_str_radix(fmtp_value(fmtp, "profile-level-id").unwrap_or("42e01f"), 16)
+                .ok()?;
+        let mode = fmtp_value(fmtp, "packetization-mode")
+            .unwrap_or("0")
+            .parse()
+            .ok()?;
         let format = Self(profile, mode);
         H264_FORMATS.contains(&format).then_some(format)
     }
@@ -304,11 +347,7 @@ impl Transport {
             .with(Slot::TwccReceiver, TwccReceiverBuilder::new().build())
             .with(
                 Slot::CongestionControl,
-                CongestionControlBuilder::new(ProbingGcc {
-                    inner: Gcc::default(),
-                    probe: video_probe.clone(),
-                })
-                .build(),
+                CongestionControlBuilder::new(ProbingGcc::new(video_probe.clone())).build(),
             )
             .with(
                 Slot::Pacer,
@@ -325,7 +364,7 @@ impl Transport {
             .with_interceptor_registry(interceptors)
             .build(now)
             .map_err(|_| failed())?;
-        // IDs from the fixed LiveKit NegotiatedDataChannelID enum. Business data is not forwarded.
+        // Negotiate the SDK's reserved channels while keeping data forwarding disabled.
         for (id, name, reliable) in [
             (100, "_reliable", true),
             (101, "_lossy", false),
@@ -369,6 +408,8 @@ impl Transport {
             video_estimate,
             video_layer_switch,
             video_probe,
+            egress_trace: (std::env::var("SYNCWAVE_SFU_TRACE_EGRESS").as_deref() == Ok("1"))
+                .then_some(0),
         })
     }
 
@@ -384,9 +425,55 @@ impl Transport {
             return Err(invalid());
         }
         let remote = RTCSessionDescription::offer(offer.sdp).map_err(|_| invalid())?;
-        let video_sources = remote
-            .unmarshal()
-            .map_err(|_| invalid())?
+        let mut description = remote.unmarshal().map_err(|_| invalid())?;
+        let mut constrained = false;
+        for section in description
+            .media_descriptions
+            .iter_mut()
+            .filter(|section| section.media_name.media == "video")
+        {
+            let h264 = section
+                .attributes
+                .iter()
+                .filter_map(|attribute| {
+                    if attribute.key != "rtpmap" {
+                        return None;
+                    }
+                    let (pt, codec) = attribute.value.as_deref()?.split_once(' ')?;
+                    codec
+                        .trim()
+                        .eq_ignore_ascii_case("H264/90000")
+                        .then(|| pt.to_owned())
+                })
+                .collect::<HashSet<_>>();
+            for attribute in section
+                .attributes
+                .iter_mut()
+                .filter(|attribute| attribute.key == "fmtp")
+            {
+                let Some((pt, fmtp)) = attribute
+                    .value
+                    .as_deref()
+                    .and_then(|value| value.split_once(' '))
+                else {
+                    continue;
+                };
+                if !h264.contains(pt) {
+                    continue;
+                }
+                if let Some(fmtp) = constrain_asymmetric_high_offer(fmtp) {
+                    attribute.value = Some(format!("{pt} {fmtp}"));
+                    constrained = true;
+                }
+            }
+        }
+        // Advertise the configured H.264 receive level so the answer and ingress agree.
+        let remote = if constrained {
+            RTCSessionDescription::offer(description.marshal()).map_err(|_| invalid())?
+        } else {
+            remote
+        };
+        let video_sources = description
             .media_descriptions
             .into_iter()
             .filter(|section| {
@@ -425,7 +512,7 @@ impl Transport {
         self.local.port()
     }
 
-    pub fn switch_video_layer(&self, ssrc: u32, timestamp: u32) {
+    pub fn reset_video_queue(&self, ssrc: u32, timestamp: u32) {
         self.video_layer_switch
             .store(layer_switch_key(ssrc, timestamp), Ordering::Relaxed);
     }
@@ -753,16 +840,23 @@ impl Transport {
             if self.local.is_ipv4() != outgoing.transport.peer_addr.is_ipv4() {
                 continue;
             }
-            if let Some(ssrc) = media_ssrc(&outgoing.message) {
+            let ssrc = media_ssrc(&outgoing.message);
+            if let Some(ssrc) = ssrc {
                 if !media_allowed(ssrc) {
                     continue;
                 }
             }
-            if let Err(error) = self
+            match self
                 .socket
                 .try_send_to(&outgoing.message, outgoing.transport.peer_addr)
             {
-                if !candidate_io_error(&error) {
+                Ok(_) => {
+                    if ssrc.is_some() && self.egress_trace.is_some() {
+                        self.egress_trace = Some(trace_millis());
+                    }
+                }
+                Err(error) if candidate_io_error(&error) => {}
+                Err(error) => {
                     eprintln!(
                         "sfu_datagram_send_error kind={:?} os={:?}",
                         error.kind(),
@@ -773,6 +867,17 @@ impl Transport {
             }
         }
         Ok(())
+    }
+}
+
+impl Drop for Transport {
+    fn drop(&mut self) {
+        if let Some(last) = self.egress_trace.filter(|last| *last > 0) {
+            eprintln!(
+                "SYNCWAVE_SFU_EGRESS_CLOSED port={} last_rtp_ms={last}",
+                self.local.port()
+            );
+        }
     }
 }
 
@@ -834,6 +939,32 @@ impl Interceptor for MediaFeedbackDelivery {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asymmetric_high_offer_uses_the_configured_receive_level() {
+        let remote = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640033";
+        assert!(H264Format::parse(remote).is_none());
+        let local = constrain_asymmetric_high_offer(remote).unwrap();
+        assert_eq!(
+            local,
+            "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64001f"
+        );
+        assert!(H264Format::parse(&local) == Some(H264Format(H264_HIGH_LEVEL_31, 1)));
+    }
+
+    #[test]
+    fn asymmetric_high_offer_preserves_other_profiles_and_unpermitted_modes() {
+        for fmtp in [
+            "level-asymmetry-allowed=0;packetization-mode=1;profile-level-id=640033",
+            "packetization-mode=1;profile-level-id=640033",
+            "level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=640033",
+            "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d0033",
+            "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64001f",
+            "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=6400ff",
+        ] {
+            assert!(constrain_asymmetric_high_offer(fmtp).is_none(), "{fmtp}");
+        }
+    }
     use rtc::rtcp::receiver_report::ReceiverReport;
 
     #[test]

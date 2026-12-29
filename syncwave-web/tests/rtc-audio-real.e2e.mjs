@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, X509Certificate } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createSocket } from 'node:dgram';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
-import { createServer } from 'node:net';
+import { createConnection, createServer } from 'node:net';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import tls from 'node:tls';
+import { promisify } from 'node:util';
 import { _electron as electron } from 'playwright';
 import { contrast } from './contrast.mjs';
 import { observeWeakTurnMedia, startWeakTurnLink, verifyWeakTurnBurst, verifyWeakTurnNatRebind, waitForWeakTurnOutput, weakTurnObservation, weakTurnProfile } from './rtc-p0/weak-turn-link.mjs';
@@ -28,7 +29,12 @@ const healthyDirect = process.env.SYNCWAVE_RTC_DESKTOP_HEALTHY_DIRECT === 'true'
 const turnOutageMs = Number(process.env.SYNCWAVE_RTC_DESKTOP_TURN_OUTAGE_MS ?? '2400');
 const failoverMode = process.env.SYNCWAVE_RTC_DESKTOP_FAILOVER === 'true';
 const failoverMuted = process.env.SYNCWAVE_RTC_DESKTOP_FAILOVER_MUTED === 'true';
+const failoverPartition = process.env.SYNCWAVE_RTC_DESKTOP_FAILOVER_PARTITION === 'true';
+const rustDesktopSfu = process.env.SYNCWAVE_RTC_DESKTOP_RUST_SFU === 'true';
+const rustTurnProbe = process.env.SYNCWAVE_RTC_DESKTOP_RUST_TURN_PROBE;
+const rustTurnPinnedLeaf = process.env.SYNCWAVE_RTC_DESKTOP_RUST_TURN_PINNED_LEAF === 'true';
 const drainMode = process.env.SYNCWAVE_RTC_DESKTOP_DRAIN === 'true';
+const engineRollback = process.env.SYNCWAVE_RTC_DESKTOP_ENGINE_ROLLBACK === 'true';
 const turnDomain = 'turn.syncwave.test';
 const turnUrl = `turns:${turnDomain}:443?transport=tcp`;
 const checkCallLayout = process.env.SYNCWAVE_RTC_UI_VERIFY === 'true';
@@ -124,11 +130,11 @@ async function verifyVideoLayout({ app, page }) {
   console.log('rtc_ui_video_layout=960x640,1440x900,390x700_renderer,no_horizontal_scroll,visible_44px_hangup,reduced_motion');
 }
 
-async function verifyTurnListener(directory) {
+async function verifyTurnListener(directory, port = 443) {
   const ca = await readFile(path.join(directory, 'root.pem'));
   function connect(servername) {
     return new Promise((resolve, reject) => {
-      const socket = tls.connect({ host: '127.0.0.1', port: 443, servername, ca, minVersion: 'TLSv1.2' });
+      const socket = tls.connect({ host: '127.0.0.1', port, servername, ca, minVersion: 'TLSv1.2' });
       socket.once('error', reject);
       socket.setTimeout(4000, () => socket.destroy(new Error('TURN TLS handshake timed out')));
       socket.once('secureConnect', () => {
@@ -223,7 +229,64 @@ async function signalRelay(exchange, t, originFile = 'desktop-signal-origin.txt'
   return { origin, pin, setTarget(value) { target = value; } };
 }
 
-async function windowsProvider(t, exchange, collaboration, credentials, externalTurn) {
+async function loopbackFaultLink(t, sourcePort, targetPort) {
+  let port = sourcePort;
+  const sockets = new Set();
+  const server = createServer(incoming => {
+    const outgoing = createConnection({ host: '127.0.0.1', port: targetPort });
+    for (const socket of [incoming, outgoing]) {
+      sockets.add(socket);
+      socket.once('close', () => sockets.delete(socket));
+    }
+    incoming.on('error', () => outgoing.destroy());
+    outgoing.on('error', () => incoming.destroy());
+    incoming.once('close', () => outgoing.destroy());
+    outgoing.once('close', () => incoming.destroy());
+    incoming.pipe(outgoing).pipe(incoming);
+  });
+  const open = () => new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => {
+      server.off('error', reject);
+      port = server.address().port;
+      resolve();
+    });
+  });
+  const cut = () => new Promise((resolve, reject) => {
+    if (!server.listening) return resolve();
+    server.close(error => error ? reject(error) : resolve());
+    for (const socket of sockets) socket.destroy();
+  });
+  await open();
+  t.after(cut);
+  return { bind: `127.0.0.1:${port}`, cut, open };
+}
+
+async function providerFaultLinks(t, collaboration, observationBind) {
+  const authority = new URL(collaboration);
+  const observer = new URL(`http://${observationBind}`);
+  assert.equal(authority.hostname, '127.0.0.1');
+  assert.equal(observer.hostname, '127.0.0.1');
+  const backend = createServer();
+  await new Promise((resolve, reject) => {
+    backend.once('error', reject);
+    backend.listen(0, '127.0.0.1', resolve);
+  });
+  const observationPort = backend.address().port;
+  await new Promise(resolve => backend.close(resolve));
+  const links = await Promise.all([
+    loopbackFaultLink(t, 0, Number(authority.port)),
+    loopbackFaultLink(t, Number(observer.port), observationPort),
+  ]);
+  return {
+    authority: `http://${links[0].bind}`,
+    observationBind: `127.0.0.1:${observationPort}`,
+    cut: () => Promise.all(links.map(link => link.cut())),
+    open: () => Promise.all(links.map(link => link.open())),
+  };
+}
+
+async function windowsProvider(t, exchange, collaboration, credentials, externalTurn, useRust = rustDesktopSfu) {
   const tcp = createServer();
   const udp = createSocket('udp4');
   await Promise.all([
@@ -249,7 +312,7 @@ async function windowsProvider(t, exchange, collaboration, credentials, external
       cert_file: path.join(directory, 'turn.pem'), key_file: path.join(directory, 'turn-key.pem'),
     };
   }
-  if (externalTurn) {
+  if (externalTurn && !externalTurn.url) {
     configuration.rtc.turn_servers = (externalTurn.ports ?? [externalTurn.port]).map(port => ({
       host: '127.0.0.1', port, protocol: 'udp',
       username: 'syncwave-r0', credential: externalTurn.password,
@@ -258,21 +321,38 @@ async function windowsProvider(t, exchange, collaboration, credentials, external
   const debugMedia = healthyDirect || Boolean(turnMode) || process.env.SYNCWAVE_RTC_DESKTOP_GROUP === 'true' || process.env.SYNCWAVE_RTC_DESKTOP_VIDEO === 'true';
   let observedDirectDelay = false;
   let directDelayError = false;
+  const egress = new Map();
+  const faultLinks = failoverPartition ? await providerFaultLinks(t, collaboration, credentials.observeBind) : null;
   if (debugMedia) configuration.logging = { level: 'debug' };
-  const processHandle = spawn(path.join(exchange, 'rtc-livekit-protected.exe'), [], {
+  const rustEnvironment = {
+    SYNCWAVE_SFU_BIND: `127.0.0.1:${port}`,
+    SYNCWAVE_SFU_MEDIA_IP: '127.0.0.1',
+    SYNCWAVE_RTC_LIVEKIT_API_KEY: credentials.mediaKey,
+    SYNCWAVE_RTC_LIVEKIT_API_SECRET: credentials.mediaSecret,
+    SYNCWAVE_SFU_WEBHOOK_API_KEY: credentials.callbackKey,
+    SYNCWAVE_SFU_WEBHOOK_API_SECRET: credentials.callbackSecret,
+    ...(externalTurn?.url ? { SYNCWAVE_SFU_TURN_URLS: externalTurn.url, SYNCWAVE_SFU_TURN_SHARED_SECRET: externalTurn.password } : {}),
+    ...(faultLinks ? { SYNCWAVE_SFU_TRACE_EGRESS: '1' } : {}),
+  };
+  const processHandle = spawn(path.join(exchange, useRust ? 'syncwave-sfu.exe' : 'rtc-livekit-protected.exe'), [], {
     windowsHide: true, stdio: debugMedia ? ['ignore', 'pipe', 'pipe'] : 'ignore', cwd: exchange,
-    env: { ...process.env, LIVEKIT_CONFIG: JSON.stringify(configuration),
-      SYNCWAVE_RTC_AUTHORITY_URL: collaboration, SYNCWAVE_RTC_AUTHORITY_TOKEN: credentials.nodeToken,
-      ...(credentials.observeBind ? { SYNCWAVE_RTC_OBSERVATION_BIND: credentials.observeBind,
+    env: { ...process.env, ...(useRust ? rustEnvironment : { LIVEKIT_CONFIG: JSON.stringify(configuration) }),
+      SYNCWAVE_RTC_AUTHORITY_URL: faultLinks?.authority ?? collaboration, SYNCWAVE_RTC_AUTHORITY_TOKEN: credentials.nodeToken,
+      ...(credentials.observeBind ? { SYNCWAVE_RTC_OBSERVATION_BIND: faultLinks?.observationBind ?? credentials.observeBind,
         SYNCWAVE_RTC_OBSERVATION_TOKEN: credentials.observeToken } : {}),
     },
   });
   if (debugMedia) {
     for (const stream of [processHandle.stdout, processHandle.stderr]) {
       createInterface({ input: stream }).on('line', line => {
-        if (healthyDirect && line === `SYNCWAVE_RTC_DIRECT_DELAY port=${udpPort} ingress_ms=30`) observedDirectDelay = true;
+        if (healthyDirect && line === `SYNCWAVE_RTC_DIRECT_DELAY port=${udpPort} ingress_ms=33`) observedDirectDelay = true;
         if (healthyDirect && line.startsWith('SYNCWAVE_RTC_DIRECT_DELAY_ERROR ')) directDelayError = true;
         if (line.startsWith('SYNCWAVE_RTC_DIRECT_DELAY')) console.log(line);
+        const sent = /^SYNCWAVE_SFU_EGRESS_CLOSED port=(\d+) last_rtp_ms=(\d+)$/.exec(line);
+        if (sent) {
+          egress.set(Number(sent[1]), Number(sent[2]));
+          console.log(line);
+        }
         if (/starting TURN server|track (?:un)?published|media track received|syncwave visual publication (?:denied|retired)|dropping media|can't find MediaTrack|could not get mid for track|stream allocation|streamed tracks changed|subscribed to track/i.test(line)) {
           console.log(`rtc_sfu_media ${line}`);
         }
@@ -293,11 +373,14 @@ async function windowsProvider(t, exchange, collaboration, credentials, external
     }
     let ready = false;
     try {
-      ready = (await fetch(target, { signal: AbortSignal.timeout(200) })).ok;
+      const response = await fetch(useRust ? new URL('/rtc/validate', target) : target,
+        { signal: AbortSignal.timeout(200) });
+      ready = useRust ? response.status === 401 : response.ok;
     } catch { /* Wait for the isolated provider to listen. */ }
     if (ready && (!healthyDirect || observedDirectDelay)) {
-      if (turnMode) await verifyTurnListener(process.env.SYNCWAVE_RTC_TURN_CERTIFICATE_DIRECTORY);
-      return { target, udpPort, processHandle, hasDirectDelayError: () => directDelayError };
+      if (turnMode) await verifyTurnListener(process.env.SYNCWAVE_RTC_TURN_CERTIFICATE_DIRECTORY, externalTurn?.url ? externalTurn.port : 443);
+      return { target, udpPort, processHandle, useRust, egress, faultLinks, hasDirectDelayError: () => directDelayError,
+        observation: useRust ? { bind: credentials.observeBind, token: credentials.observeToken } : undefined };
     }
     await new Promise(resolve => setTimeout(resolve, 100));
   }
@@ -318,15 +401,34 @@ async function desktop(t, executablePath, exchange, login, label, { endpoints, o
   const cameraFile = !physicalAudio && !deviceSwitch ? path.join(exchange, 'fixture-camera.y4m') : null;
   const fakeDevices = deviceSwitch ? '=device-count=4' : '';
   const relayUdpPort = externalTurn?.ports?.[label === 'caller' ? 0 : 1] ?? externalTurn?.port;
+  const profile = path.join(exchange, `profile-${label}`);
+  const certificatePins = [pin];
+  if (rustTurnPinnedLeaf) {
+    assert.ok(rustDesktopSfu && turnMode === 'turn-tls' && externalTurn?.url, 'the leaf pin belongs to the isolated TLS relay');
+    const leafFile = path.join(process.env.SYNCWAVE_RTC_TURN_CERTIFICATE_DIRECTORY, 'turn.pem');
+    const certificate = new X509Certificate(await readFile(leafFile));
+    certificatePins.push(createHash('sha256').update(certificate.publicKey.export({ type: 'spki', format: 'der' })).digest('base64'));
+    console.log(`rtc_desktop_turn_leaf_pin=${label}`);
+  }
   const app = await electron.launch({ executablePath, env, timeout: 30000, args: [
-    `--user-data-dir=${path.join(exchange, `profile-${label}`)}`,
-    `--ignore-certificate-errors-spki-list=${pin}`,
+    `--user-data-dir=${profile}`,
+    `--ignore-certificate-errors-spki-list=${certificatePins.join(',')}`,
     ...(turnMode ? [`--host-resolver-rules=MAP ${turnDomain} 127.0.0.1`, '--no-proxy-server'] : []),
-    ...(externalTurn || healthyDirect ? ['--allow-loopback-in-peer-connection'] : []),
+    ...(externalTurn || healthyDirect || rustDesktopSfu || engineRollback ? ['--allow-loopback-in-peer-connection'] : []),
     ...(physicalAudio ? [] : [`--use-fake-device-for-media-stream${fakeDevices}`]),
     ...(cameraFile ? [`--use-file-for-fake-video-capture=${cameraFile}`] : []),
   ] });
-  t.after(() => app.close().catch(() => {}));
+  t.after(async () => {
+    await app.close().catch(() => {});
+    if (externalTurn?.url) {
+      const directory = await realpath(exchange);
+      const ownedProfile = await realpath(profile);
+      assert.ok(path.basename(directory).startsWith('syncwave-rtc-group-exchange-') &&
+        path.dirname(ownedProfile) === directory && path.basename(ownedProfile) === `profile-${label}`);
+      await rm(ownedProfile, { recursive: true, maxRetries: 4, retryDelay: 100 });
+      console.log(`rtc_desktop_turn_profile_removed=${label}`);
+    }
+  });
   const page = await app.firstWindow();
   const readSetupTrace = weakTurnProbe || healthyDirect ? await startWeakTurnSetupTrace(app, page, origin) : null;
   page.on('requestfailed', request => {
@@ -448,7 +550,7 @@ async function desktop(t, executablePath, exchange, login, label, { endpoints, o
       }
     };
     window.rtcMediaProof = { connections, tracks, displayTracks, displayAttempts, captureEvents, relayAttempts, relayIceErrors, setupTrace, uiTrace };
-  }, { onlyRelayUrl: turnMode ? turnUrl : relayUdpPort ? `turn:127.0.0.1:${relayUdpPort}?transport=udp` : null,
+  }, { onlyRelayUrl: turnMode ? (externalTurn?.url ?? turnUrl) : relayUdpPort ? `turn:127.0.0.1:${relayUdpPort}?transport=udp` : null,
     traceSetup: Boolean(readSetupTrace) });
   const blocked = await page.evaluate(() => new Promise(resolve => {
     const deadline = setTimeout(() => resolve(false), 2000);
@@ -589,8 +691,8 @@ function chromiumTlsProbe(app, url) {
   }), url);
 }
 
-async function assertUntrustedTurnCertificate(app, label) {
-  const result = await chromiumTlsProbe(app, `https://${turnDomain}:443/`);
+async function assertUntrustedTurnCertificate(app, label, port) {
+  const result = await chromiumTlsProbe(app, `https://${turnDomain}:${port}/`);
   console.log(`rtc_turn_chromium_certificate=${label} ${result}`);
   assert.equal(result, 'net::ERR_CERT_AUTHORITY_INVALID');
 }
@@ -617,9 +719,9 @@ async function assertSelectedTurnPath(page, label) {
     'all selected desktop media paths use TURN/TLS');
 }
 
-async function verifyUntrustedTurn(callerApp, calleeApp, exchange) {
+async function verifyUntrustedTurn(callerApp, calleeApp, exchange, port = 443) {
   for (const [label, desktopApp] of [['caller', callerApp], ['callee', calleeApp]]) {
-    await assertUntrustedTurnCertificate(desktopApp.app, label);
+    await assertUntrustedTurnCertificate(desktopApp.app, label, port);
     await desktopApp.page.waitForFunction(() => {
       const proof = window.rtcMediaProof;
       return proof.relayIceErrors.length > 0 || proof.connections.some(peer =>
@@ -636,7 +738,7 @@ async function verifyUntrustedTurn(callerApp, calleeApp, exchange) {
     });
     console.log(`rtc_turn_browser_attempt=${label} ${JSON.stringify(observed)}`);
     assert.ok(observed.peers > 0, 'a real peer connection attempted to connect');
-    assert.ok(observed.attempts.some(attempt => attempt.tlsServers > 0), 'the SFU issued the real embedded TURN credential');
+    assert.ok(observed.attempts.some(attempt => attempt.tlsServers > 0), 'the SFU issued a credential for the real TURN endpoint');
     assert.deepEqual({ connected: observed.connected, capture: observed.capture }, { connected: false, capture: 0 });
   }
   if (checkCallLayout) {
@@ -987,6 +1089,69 @@ async function verifyWindowsAudioEndpoints(page, panel) {
   console.log(`rtc_windows_physical_audio=${JSON.stringify({ capture: endpoints.capture, outputs: endpoints.outputs.slice(0, 2).map(output => output.label) })}`);
 }
 
+async function ownedMediaPorts(provider) {
+  if (!provider.useRust) return [provider.udpPort];
+  const pid = provider.processHandle.pid;
+  assert.ok(Number.isSafeInteger(pid) && pid > 0);
+  const { stdout } = await promisify(execFile)('pwsh.exe', [
+    '-NoProfile', '-NonInteractive', '-Command',
+    `Get-NetUDPEndpoint -ErrorAction Stop | Where-Object OwningProcess -eq ${pid} | Select-Object -ExpandProperty LocalPort`,
+  ], { windowsHide: true, timeout: 5000 });
+  return stdout.trim().split(/\s+/).filter(Boolean).map(Number);
+}
+
+async function providerForPorts(providers, selectedPorts) {
+  assert.ok(selectedPorts.length > 0);
+  const ownership = await Promise.all(providers.map(async node => ({ node, ports: await ownedMediaPorts(node) })));
+  const candidates = ownership.filter(({ ports }) => selectedPorts.every(port => ports.includes(port)));
+  assert.equal(candidates.length, 1, 'all selected UDP ports must belong to one live fixture node');
+  return candidates[0].node;
+}
+
+function postRustObservation(target, body, token) {
+  return fetch(target, {
+    method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(2000),
+    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+  });
+}
+
+async function verifyRustObservation(provider, page) {
+  const call = await page.evaluate(async () => {
+    const response = await window.syncwave.chat.request({ method: 'GET', path: '/v1/calls/active' });
+    return response.data?.items.find(view => view.my_seat.on_this_device);
+  });
+  assert.ok(call?.call_id);
+  const room = `rtc_${call.call_id}_${call.room_generation}`;
+  const missingRoom = `rtc_${call.call_id}_99`;
+  const nonce = randomBytes(16).toString('hex');
+  const endpoint = '/internal/v1/rtc/room-observations';
+  const url = new URL(endpoint, `http://${provider.observation.bind}`);
+  const valid = { nonce, rooms: [room, missingRoom] };
+  const { token } = provider.observation;
+  const reply = await postRustObservation(url, valid, token);
+  assert.equal(reply.status, 200);
+  const observed = await reply.json();
+  assert.equal(observed.nonce, nonce);
+  assert.deepEqual(observed.rooms.map(row => row.room), valid.rooms);
+  assert.equal(observed.rooms[0].participants.length, 2);
+  assert.ok(observed.rooms[0].participants.every(row => /^p_/.test(row.identity) &&
+    /^PA_/.test(row.sid) && row.joined_at_ms > 0));
+  assert.equal(observed.rooms[1].participants.length, 0);
+  for (const [target, body, credential, status] of [
+    [url, valid, null, 401],
+    [url, valid, 'wrong', 401],
+    [url, { ...valid, rooms: [room, room] }, token, 400],
+    [url, { ...valid, nonce: 'invalid' }, token, 400],
+    [new URL(endpoint, provider.target), valid, token, 404],
+  ]) {
+    const result = await postRustObservation(target, body, credential);
+    assert.equal(result.status, status);
+    await result.body?.cancel();
+  }
+  console.log('rtc_rust_observation_private=two_active,empty_room,nonce_echo,unauthorized_and_invalid_rejected,public_404');
+  return { room, callId: call.call_id };
+}
+
 async function verifyMediaFailover(exchange, pages, providers) {
   const microphones = failoverMuted ? [true, false] : [true, true];
   await Promise.all(pages.map(page => page.evaluate(() => {
@@ -1013,16 +1178,41 @@ async function verifyMediaFailover(exchange, pages, providers) {
     return [...new Set(ports)];
   })));
   assert.equal(selectedPorts[0].length, 1);
-  assert.deepEqual(selectedPorts[1], selectedPorts[0]);
-  const previous = providers.find(node => node.udpPort === selectedPorts[0][0]);
+  assert.equal(selectedPorts[1].length, 1);
+  if (!rustDesktopSfu) assert.deepEqual(selectedPorts[1], selectedPorts[0]);
+  const previous = await providerForPorts(providers, selectedPorts.flat());
   const standby = providers.find(node => node !== previous);
   assert.ok(previous && standby && standby.processHandle.exitCode === null);
+  const oldBinding = rustDesktopSfu ? await verifyRustObservation(previous, pages[0]) : undefined;
   const oldTracks = await Promise.all(pages.map(page => page.evaluate(() =>
     window.rtcMediaProof.tracks.filter(track => track.readyState === 'live').map(track => track.id))));
   assert.deepEqual(oldTracks.map(tracks => tracks.length), microphones.map(active => active ? 2 : 1));
+  const oldGrant = failoverPartition ? await pages[0].evaluate(async callId => {
+    const result = await window.syncwave.rtc.authorize(callId, 'connect');
+    return result.ok ? result.data : null;
+  }, oldBinding.callId) : null;
+  const originalGrantStatus = async () => {
+    const response = await fetch(new URL('/rtc/validate', previous.target), {
+      headers: { authorization: `Bearer ${oldGrant.token}` }, signal: AbortSignal.timeout(2500),
+    });
+    await response.body?.cancel();
+    return response.status;
+  };
+  if (failoverPartition) {
+    assert.equal(oldGrant?.room_generation, 1);
+    assert.equal(await originalGrantStatus(), 200);
+  }
 
   const started = performance.now();
-  await new Promise(resolve => { previous.processHandle.once('exit', resolve); previous.processHandle.kill(); });
+  const faultAt = Date.now();
+  let duringPartition;
+  if (failoverPartition) {
+    await previous.faultLinks.cut();
+    assert.equal(previous.processHandle.exitCode, null);
+    duringPartition = originalGrantStatus().catch(() => null);
+  } else {
+    await new Promise(resolve => { previous.processHandle.once('exit', resolve); previous.processHandle.kill(); });
+  }
   const probe = (page, index) => page.evaluate(async ({ port, tracks }) => {
     const captures = window.rtcMediaProof.tracks;
     const retired = captures.filter(track => tracks.includes(track.id)).every(track => track.readyState === 'ended');
@@ -1036,8 +1226,8 @@ async function verifyMediaFailover(exchange, pages, providers) {
         if (stat.type !== 'inbound-rtp') continue;
         const transport = report.get(stat.transportId);
         const remote = report.get(report.get(transport?.selectedCandidatePairId)?.remoteCandidateId);
-        if (remote) observedPorts.push(remote.port);
-        if (remote?.port !== port) continue;
+        if (!remote || remote.protocol !== 'udp' || (port !== null && remote.port !== port)) continue;
+        observedPorts.push(remote.port);
         if (stat.kind === 'audio' && stat.totalSamplesReceived > 0 && stat.totalAudioEnergy > 0) media.audio = true;
         if (stat.kind === 'video' && stat.framesDecoded > 0) media.video = true;
       }
@@ -1048,7 +1238,7 @@ async function verifyMediaFailover(exchange, pages, providers) {
       .some(element => element.videoWidth > 0 && element.currentTime > 0);
     return { media, retired, live, observedPorts: [...new Set(observedPorts)], audioPlaying, videoPlaying,
       newGenerations: window.rtcMediaProof.newGenerations };
-  }, { port: standby.udpPort, tracks: oldTracks[index] });
+  }, { port: rustDesktopSfu ? null : standby.udpPort, tracks: oldTracks[index] });
   let observed;
   let recovered = false;
   while (performance.now() - started < 12000) {
@@ -1059,11 +1249,38 @@ async function verifyMediaFailover(exchange, pages, providers) {
     if (recovered) break;
     await new Promise(resolve => setTimeout(resolve, 50));
   }
-  console.log(`rtc_desktop_failover_observation=${JSON.stringify({ oldPort: previous.udpPort, newPort: standby.udpPort, microphones, clients: observed })}`);
-  assert.ok(recovered, 'both desktop clients must decode and play audio and video on the new media node');
   const recoveryMs = Math.ceil(performance.now() - started);
+  const newPorts = recovered ? await ownedMediaPorts(standby) : [];
+  if (recovered && rustDesktopSfu) {
+    assert.ok(observed.every(client => client.observedPorts.length > 0 &&
+      client.observedPorts.every(port => newPorts.includes(port))));
+  }
+  console.log(`rtc_desktop_failover_observation=${JSON.stringify({ oldPorts: selectedPorts.flat(), newPorts, microphones, clients: observed })}`);
+  assert.ok(recovered, 'both desktop clients must decode and play audio and video on the new media node');
   assert.ok(recoveryMs <= 12000);
-  console.log(`rtc_desktop_media_failover=old_node_terminated,authorized_audio_playing,both_video_rendering,old_tracks_ended recovery_ms=${recoveryMs}`);
+  if (failoverPartition) {
+    const oldPorts = selectedPorts.flat();
+    for (const until = Date.now() + 1000; Date.now() < until && oldPorts.some(port => !previous.egress.has(port));) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.equal(previous.processHandle.exitCode, null);
+    const oldEgress = oldPorts.map(port => previous.egress.get(port));
+    assert.ok(oldEgress.every(last => last > 0 && last <= faultAt + 3000), 'partitioned media must stop sending within 3 seconds');
+    assert.equal(await duringPartition, 503);
+    await previous.faultLinks.open();
+    const { bind, token } = previous.observation;
+    const nonce = randomBytes(16).toString('hex');
+    const response = await postRustObservation(`http://${bind}/internal/v1/rtc/room-observations`, { nonce, rooms: [oldBinding.room] }, token);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { nonce, rooms: [{ room: oldBinding.room, participants: [] }] });
+    assert.ok(Date.parse(oldGrant.expires_at) > Date.now());
+    assert.equal(await originalGrantStatus(), 403);
+    assert.equal(previous.processHandle.exitCode, null);
+    console.log(`rtc_rust_partition_egress=${JSON.stringify({ faultAt, oldPorts, observedLastMs: oldEgress.map(last => last - faultAt),
+      oldProcessAlive: true, healedOldRoomEmpty: true, oldGrantDuringPartition: 503, healedOldGrant: 403 })}`);
+  }
+  const fault = failoverPartition ? 'old_node_partitioned' : 'old_node_terminated';
+  console.log(`rtc_desktop_media_failover=${fault},authorized_audio_playing,both_video_rendering,old_tracks_ended recovery_ms=${recoveryMs}`);
   await writeFile(path.join(exchange, 'desktop-failover-recovered'), 'yes');
   await fixtureFile(exchange, 'desktop-failover-confirmed');
 }
@@ -1092,15 +1309,20 @@ async function drainSamples(pages, kind) {
     await new Promise(resolve => setTimeout(resolve, 50));
   }
   assert.ok(samples?.every(Boolean), `both clients must play actual ${kind}`);
-  assert.equal(samples[0].port, samples[1].port);
   return samples;
 }
 
-async function startStandaloneTurn(t, password, port = 0) {
-  const child = spawn(turnRestartProbe ?? weakTurnProbe, ['--standalone-udp', String(port)], {
+async function startStandaloneTurn(t, password, port = 0, issuedTls = false) {
+  const certificates = process.env.SYNCWAVE_RTC_TURN_CERTIFICATE_DIRECTORY;
+  const child = spawn(issuedTls ? rustTurnProbe : turnRestartProbe ?? weakTurnProbe,
+    [issuedTls ? '--standalone-tls-rest' : '--standalone-udp', String(port)], {
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe'],
-    env: { ...process.env, SYNCWAVE_R0_TURN_TRANSPORT: 'udp', SYNCWAVE_R0_TURN_STANDALONE_PASSWORD: password },
+    env: { ...process.env, ...(issuedTls ? {
+      SYNCWAVE_R0_TURN_TRANSPORT: 'tls', SYNCWAVE_R0_TURN_REST_SECRET: password,
+      SYNCWAVE_R0_TURN_TLS_HOST: turnDomain, SYNCWAVE_R0_TURN_TLS_CERT: path.join(certificates, 'turn.pem'),
+      SYNCWAVE_R0_TURN_TLS_KEY: path.join(certificates, 'turn-key.pem'),
+    } : { SYNCWAVE_R0_TURN_TRANSPORT: 'udp', SYNCWAVE_R0_TURN_STANDALONE_PASSWORD: password }) },
   });
   let childError;
   child.on('error', error => { childError = error.code; });
@@ -1129,6 +1351,7 @@ async function startStandaloneTurn(t, password, port = 0) {
   }
   const ready = await response('ready');
   return { port: ready.port, password, pid: child.pid,
+    ...(issuedTls && { url: `turns:${turnDomain}:${ready.port}?transport=tcp` }),
     async terminate() { assert.ok(child.kill()); await closed; },
     async allocations() {
       child.stdin.write('stats\n');
@@ -1225,7 +1448,7 @@ function assertDrainContinuity(before, after) {
   }
 }
 
-test('Windows packages establish an authorized call on protected Go LiveKit',
+test('Windows packages establish authorized calls through the configured media topology',
   { timeout: latencyTrials ? 60_000 + latencyTrials * (latencyVideoOnly ? 1 : 2) * 62_000 : 250_000 + cameraEnduranceCycles * 35_000 }, async t => {
   const exchange = process.env.SYNCWAVE_RTC_DESKTOP_EXCHANGE;
   const executablePath = process.env.SYNCWAVE_TEST_EXECUTABLE;
@@ -1234,7 +1457,9 @@ test('Windows packages establish an authorized call on protected Go LiveKit',
   const standbyRelay = failoverMode || drainMode ? await signalRelay(exchange, t, 'desktop-standby-signal-origin.txt') : null;
   const fixture = JSON.parse(await fixtureFile(exchange, 'desktop-ready.json'));
   const endpoints = fixture.endpoints ?? JSON.parse(await fixtureFile(exchange, 'desktop-host-endpoints.json'));
-  const externalTurn = turnRestartProbe || weakTurnProbe ? await startStandaloneTurn(t, randomBytes(32).toString('hex')) : null;
+  const issuedDesktopTurn = rustDesktopSfu && Boolean(turnMode);
+  const externalTurn = turnRestartProbe || weakTurnProbe || issuedDesktopTurn
+    ? await startStandaloneTurn(t, randomBytes(32).toString('hex'), 0, issuedDesktopTurn) : null;
   let weakLinks;
   if (weakTurnProbe) {
     const seed = Number(process.env.SYNCWAVE_RTC_DESKTOP_TURN_WEAKNET_SEED);
@@ -1251,7 +1476,9 @@ test('Windows packages establish an authorized call on protected Go LiveKit',
   }
   const provider = await windowsProvider(t, exchange, settings.endpoints.collaboration, fixture.provider, externalTurn);
   relay.setTarget(provider.target);
-  const standby = standbyRelay ? await windowsProvider(t, exchange, settings.endpoints.collaboration, fixture.standby) : null;
+  const standby = standbyRelay
+    ? await windowsProvider(t, exchange, settings.endpoints.collaboration, fixture.standby, undefined, engineRollback || rustDesktopSfu)
+    : null;
   if (standby) standbyRelay.setTarget(standby.target);
   const [callerApp, calleeApp] = await Promise.all([
     desktop(t, executablePath, exchange, fixture.caller, 'caller', settings),
@@ -1346,7 +1573,12 @@ test('Windows packages establish an authorized call on protected Go LiveKit',
   await answerAudio.click();
   const audioClickMs = Math.ceil(performance.now() - audioAccepted);
   if (turnMode === 'turn-tls-untrusted') {
-    await verifyUntrustedTurn(callerApp, calleeApp, exchange);
+    await verifyUntrustedTurn(callerApp, calleeApp, exchange, issuedDesktopTurn ? externalTurn.port : 443);
+    if (issuedDesktopTurn) {
+      const allocations = await externalTurn.allocations();
+      assert.equal(allocations, 0);
+      console.log('rtc_desktop_rust_turn_allocations=0');
+    }
     return;
   }
   try {
@@ -1422,19 +1654,21 @@ test('Windows packages establish an authorized call on protected Go LiveKit',
   await caller.getByRole('button', { name: '开启麦克风', exact: true }).click();
   await caller.waitForFunction(() => window.rtcMediaProof.tracks.length >= 2 &&
     window.rtcMediaProof.tracks.some(track => track.readyState === 'live'));
+  const drainAudioBaseline = drainMode ? await drainSamples([caller, callee], 'audio') : null;
   await writeFile(path.join(exchange, 'desktop-audio-decoded'), 'yes');
   await fixtureFile(exchange, 'desktop-authority-active');
   if (turnRestartProbe) await verifyStandaloneTurnRestart(t, exchange, [caller, callee], externalTurn);
-  let drainedAudio;
+  let drainedProvider;
   if (drainMode) {
     await fixtureFile(exchange, 'desktop-drain-active');
-    const before = await drainSamples([caller, callee], 'audio');
     await new Promise(resolve => setTimeout(resolve, 650));
-    drainedAudio = await drainSamples([caller, callee], 'audio');
-    assertDrainContinuity(before, drainedAudio);
+    const drainedAudio = await drainSamples([caller, callee], 'audio');
+    assertDrainContinuity(drainAudioBaseline, drainedAudio);
+    drainedProvider = await providerForPorts([provider, standby], drainedAudio.map(sample => sample.port));
+    if (engineRollback) assert.equal(drainedProvider, provider, 'the existing Go call must keep its media node');
     await writeFile(path.join(exchange, 'desktop-drain-stable'), 'yes');
     await fixtureFile(exchange, 'desktop-drain-stable-confirmed');
-    console.log(`rtc_desktop_drain_audio=${JSON.stringify({ before, after: drainedAudio })}`);
+    console.log(`rtc_desktop_drain_audio=${JSON.stringify({ before: drainAudioBaseline, after: drainedAudio })}`);
   }
   const dependency = process.env.SYNCWAVE_RTC_DESKTOP_DEPENDENCY_RESTART;
   if (dependency) await verifyDependencyRestart(exchange, [caller, callee], dependency);
@@ -1544,6 +1778,11 @@ test('Windows packages establish an authorized call on protected Go LiveKit',
     if (turnMode) {
       await assertSelectedTurnPath(caller, 'caller_video');
       await assertSelectedTurnPath(callee, 'callee_video');
+      if (issuedDesktopTurn) {
+        const allocations = await externalTurn.allocations();
+        assert.ok(allocations >= 2);
+        console.log(`rtc_desktop_rust_turn_allocations=${allocations}`);
+      }
     }
     if (switching) await verifyCameraSwitch(caller, callee);
     const beforeClose = await remoteCameraId(callee);
@@ -1607,13 +1846,15 @@ test('Windows packages establish an authorized call on protected Go LiveKit',
     if (failoverMode) await verifyMediaFailover(exchange, [caller, callee], [provider, standby]);
     if (drainMode) {
       const before = await drainSamples([caller, callee], 'video');
-      assert.notEqual(before[0].port, drainedAudio[0].port);
-      assert.ok([provider, standby].some(node => node?.udpPort === before[0].port));
+      const selected = await providerForPorts([provider, standby], before.map(sample => sample.port));
+      assert.notEqual(selected, drainedProvider);
+      if (engineRollback) assert.equal(selected, standby, 'the new call must play through Rust');
       await writeFile(path.join(exchange, 'desktop-drain-bypassed'), 'yes');
       await fixtureFile(exchange, 'desktop-drain-cleared');
       await new Promise(resolve => setTimeout(resolve, 650));
       const after = await drainSamples([caller, callee], 'video');
       assertDrainContinuity(before, after);
+      assert.equal(await providerForPorts([provider, standby], after.map(sample => sample.port)), selected);
       await writeFile(path.join(exchange, 'desktop-drain-video-stable'), 'yes');
       await fixtureFile(exchange, 'desktop-drain-video-confirmed');
       console.log(`rtc_desktop_drain_alternate=${JSON.stringify({ before, after })}`);
@@ -1632,7 +1873,8 @@ test('Windows packages establish an authorized call on protected Go LiveKit',
     await callee.getByRole('button', { name: '接听', exact: true }).click();
     await Promise.all([caller, callee].map(page => page.getByRole('button', { name: '开启麦克风', exact: true }).click()));
     const returned = await drainSamples([caller, callee], 'audio');
-    assert.equal(returned[0].port, drainedAudio[0].port);
+    assert.equal(await providerForPorts([provider, standby], returned.map(sample => sample.port)), drainedProvider);
+    if (engineRollback) console.log('rtc_desktop_engine_rollback=go_audio,rust_video,go_audio');
     console.log(`rtc_desktop_drain_original_again=${JSON.stringify(returned)}`);
     await writeFile(path.join(exchange, 'desktop-drain-returned'), 'yes');
     await fixtureFile(exchange, 'desktop-drain-return-confirmed');

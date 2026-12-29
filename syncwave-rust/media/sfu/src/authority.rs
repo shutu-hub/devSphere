@@ -11,7 +11,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_millis(1500);
 const LEASE_LIFETIME: Duration = Duration::from_secs(2);
 const MAX_RESPONSE_BYTES: usize = 32 * 1024;
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 pub struct LeaseScope {
     call_id: SnowflakeId,
     room_generation: i64,

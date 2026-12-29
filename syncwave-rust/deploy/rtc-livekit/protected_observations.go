@@ -1,4 +1,3 @@
-// Compiled into the pinned LiveKit service by the protected candidate overlay.
 package service
 
 import (

@@ -38,23 +38,23 @@ mod command_budget_fixture;
 mod group_call_fixture;
 #[path = "rtc_fixture/identity_restart.rs"]
 mod identity_restart_fixture;
-#[cfg(windows)]
-#[path = "rtc_fixture/media_pause.rs"]
-mod media_pause_fixture;
 #[path = "rtc_fixture/media_capacity.rs"]
 mod media_capacity_fixture;
 #[path = "rtc_fixture/media_cpu_affinity.rs"]
 mod media_cpu_affinity;
+#[cfg(windows)]
+#[path = "rtc_fixture/media_pause.rs"]
+mod media_pause_fixture;
 #[path = "rtc_fixture/outbox.rs"]
 mod outbox_fixture;
 #[path = "rtc_fixture/publish_quota.rs"]
 mod publish_quota_fixture;
 #[path = "rtc_fixture/realtime.rs"]
 mod realtime_fixture;
-#[path = "rtc_fixture/signal_recovery.rs"]
-mod signal_recovery_fixture;
 #[path = "rtc_fixture/rust_sfu_preflight.rs"]
 mod rust_sfu_preflight_fixture;
+#[path = "rtc_fixture/signal_recovery.rs"]
+mod signal_recovery_fixture;
 #[path = "rtc_fixture/summary_delivery.rs"]
 mod summary_delivery_fixture;
 
@@ -428,7 +428,8 @@ async fn start_call_server_with_endpoints(
     let bind = reserved.local_addr().unwrap();
     drop(reserved);
     let mut command = Command::new(env!("CARGO_BIN_EXE_collaboration-server"));
-    command.env("SYNCWAVE_BIND", bind.to_string())
+    command
+        .env("SYNCWAVE_BIND", bind.to_string())
         .env("SYNCWAVE_SNOWFLAKE_INSTANCE_ID", instance.to_string());
     if let Some(identity) = identity {
         command.env("SYNCWAVE_IDENTITY_INTERNAL_URL", identity);
@@ -853,7 +854,8 @@ async fn verify_call_commands(
         .await;
     }
     if outbox_fixture::test_summary_sources() {
-        outbox_fixture::verify_summary_sources(pool, [call, expired_call, group_call, waiting]).await;
+        outbox_fixture::verify_summary_sources(pool, [call, expired_call, group_call, waiting])
+            .await;
         outbox_fixture::verify_atomic_rollback(app, pool, ids, group, &alice).await;
     }
     if test_call_events() {
@@ -877,12 +879,21 @@ async fn verify_call_commands(
     println!("rtc_commands=direct_group_idempotency_race_timeout_passed");
 }
 
-async fn verify_media_expiry_boundary(app: &CallApi, identity: &str, call: SnowflakeId, actor: &mut EndpointSession) {
-    let identity_pool = PgPool::connect(&required("SYNCWAVE_P0_IDENTITY_POSTGRES_URL")).await.unwrap();
+async fn verify_media_expiry_boundary(
+    app: &CallApi,
+    identity: &str,
+    call: SnowflakeId,
+    actor: &mut EndpointSession,
+) {
+    let identity_pool = PgPool::connect(&required("SYNCWAVE_P0_IDENTITY_POSTGRES_URL"))
+        .await
+        .unwrap();
     let mut observed = false;
     for _ in 0..3 {
         let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
-            .fetch_one(&identity_pool).await.unwrap();
+            .fetch_one(&identity_pool)
+            .await
+            .unwrap();
         let next_second = 1_000_000 - u64::from(now.timestamp_subsec_micros());
         tokio::time::sleep(Duration::from_micros(next_second + 20_000)).await;
         let expiry: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
@@ -891,17 +902,34 @@ async fn verify_media_expiry_boundary(app: &CallApi, identity: &str, call: Snowf
         ).bind(actor.session).fetch_one(&identity_pool).await.unwrap();
         let status = media_status(app, call, actor).await;
         let checked: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
-            .fetch_one(&identity_pool).await.unwrap();
+            .fetch_one(&identity_pool)
+            .await
+            .unwrap();
         if checked < expiry && checked.timestamp() == expiry.timestamp() {
-            assert_eq!(status, StatusCode::UNAUTHORIZED, "a subsecond access window must request refresh");
-            println!("rtc_media_expiry_boundary=401 before_full_precision_expiry residual_ms={}", (expiry - checked).num_milliseconds());
+            assert_eq!(
+                status,
+                StatusCode::UNAUTHORIZED,
+                "a subsecond access window must request refresh"
+            );
+            println!(
+                "rtc_media_expiry_boundary=401 before_full_precision_expiry residual_ms={}",
+                (expiry - checked).num_milliseconds()
+            );
             observed = true;
             break;
         }
     }
-    assert!(observed, "did not measure the HTTP outcome before the full-precision expiry");
-    let refreshed = app.http.post(format!("{identity}/v1/auth/refresh"))
-        .json(&json!({"refresh_token":actor.refresh})).send().await.unwrap();
+    assert!(
+        observed,
+        "did not measure the HTTP outcome before the full-precision expiry"
+    );
+    let refreshed = app
+        .http
+        .post(format!("{identity}/v1/auth/refresh"))
+        .json(&json!({"refresh_token":actor.refresh}))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(refreshed.status(), StatusCode::OK);
     let body: Value = refreshed.json().await.unwrap();
     actor.access = body["access_token"].as_str().unwrap().to_owned();
@@ -990,7 +1018,10 @@ async fn verify_active_pages_and_revocation(
     assert!(!initial_history.contains(&not_invited));
     let visible = call_page(app, &format!("{group_history}?limit=1"), guest).await;
     assert_eq!(page_ids(&visible), [initial_history[0]]);
-    assert_eq!(visible["next_cursor"].is_string(), initial_history.len() > 1);
+    assert_eq!(
+        visible["next_cursor"].is_string(),
+        initial_history.len() > 1
+    );
     let outsider = call_api(
         app,
         Method::GET,
@@ -2139,6 +2170,7 @@ struct CandidateFixtureOptions<'a> {
     metrics_port: Option<u16>,
     profile: Option<(&'a std::path::Path, u64)>,
     udp_range: Option<(u16, u16)>,
+    ice_udp_range: Option<(u16, u16)>,
     go_procs: Option<u16>,
     signal_port: Option<u16>,
     media_ip: Option<std::net::Ipv4Addr>,
@@ -2157,9 +2189,15 @@ impl CandidateNode {
         node_token: &str,
         callbacks: Option<&MediaCallbacks>,
     ) -> Self {
-        Self::start_configured(binary, authority, node_token, CandidateFixtureOptions {
-            callbacks, ..Default::default()
-        })
+        Self::start_configured(
+            binary,
+            authority,
+            node_token,
+            CandidateFixtureOptions {
+                callbacks,
+                ..Default::default()
+            },
+        )
     }
 
     fn start_configured(
@@ -2175,11 +2213,17 @@ impl CandidateNode {
                 .unwrap()
                 .port()
         });
-        let udp = match options.udp_range {
-            Some((first, last)) if first < last => format!("{first}-{last}"),
-            Some((port, _)) => port.to_string(),
-            None => std::net::UdpSocket::bind("127.0.0.1:0").unwrap()
-                .local_addr().unwrap().port().to_string(),
+        let udp = match (options.ice_udp_range, options.udp_range) {
+            (Some((first, last)), None) => {
+                format!("port_range_start: {first}\n  port_range_end: {last}")
+            }
+            (None, Some((first, last))) if first < last => format!("udp_port: {first}-{last}"),
+            (None, Some((port, _))) => format!("udp_port: {port}"),
+            (None, None) => {
+                let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+                format!("udp_port: {}", socket.local_addr().unwrap().port())
+            }
+            _ => panic!("choose one fixture media UDP allocation mode"),
         };
         let key = required("SYNCWAVE_RTC_LIVEKIT_API_KEY");
         let secret = required("SYNCWAVE_RTC_LIVEKIT_API_SECRET");
@@ -2191,12 +2235,13 @@ impl CandidateNode {
             ""
         };
         let mut config = format!(
-            "port: {port}\nbind_addresses: [127.0.0.1]\nrtc:\n  udp_port: {udp}\n  tcp_port: 0\n  node_ip: {media_ip}\n  enable_loopback_candidate: {loopback_media}\n  use_external_ip: false\n  ips:\n    includes: [{media_ip}/32]\n{bwe}keys:\n  {key}: \"{secret}\"\n"
+            "port: {port}\nbind_addresses: [127.0.0.1]\nrtc:\n  {udp}\n  tcp_port: 0\n  node_ip: {media_ip}\n  enable_loopback_candidate: {loopback_media}\n  use_external_ip: false\n  ips:\n    includes: [{media_ip}/32]\n{bwe}keys:\n  {key}: \"{secret}\"\n"
         );
-        if let Some((node, url)) = options
-            .webhook
-            .or_else(|| options.callbacks.map(|callback| (callback.node.as_str(), callback.url.as_str())))
-        {
+        if let Some((node, url)) = options.webhook.or_else(|| {
+            options
+                .callbacks
+                .map(|callback| (callback.node.as_str(), callback.url.as_str()))
+        }) {
             let callback_key = callback_key(node);
             let callback_secret = callback_secret(node);
             config.push_str(&format!("  {callback_key}: \"{callback_secret}\"\nwebhook:\n  api_key: {callback_key}\n  urls: [\"{url}\"]\n  filter_params:\n    include_events: [participant_joined, participant_left, participant_connection_aborted]\n"));
@@ -2209,11 +2254,15 @@ impl CandidateNode {
             command.env("GOMAXPROCS", procs.to_string());
         }
         if let Some((name, seconds)) = options.profile {
-            command.env("SYNCWAVE_RTC_FIXTURE_PROFILE_NAME", name)
+            command
+                .env("SYNCWAVE_RTC_FIXTURE_PROFILE_NAME", name)
                 .env("SYNCWAVE_RTC_FIXTURE_PROFILE_SECONDS", seconds.to_string());
         }
         let observation = options.observation_node.or_else(|| {
-            options.callbacks.filter(|_| test_reconciliation()).map(|callbacks| callbacks.node.as_str())
+            options
+                .callbacks
+                .filter(|_| test_reconciliation())
+                .map(|callbacks| callbacks.node.as_str())
         });
         if let Some(node) = observation {
             let (bind, token) = observation_env(node);
@@ -2248,6 +2297,11 @@ impl CandidateNode {
         ] {
             std::thread::spawn(move || {
                 for line in BufReader::new(reader).lines().map_while(Result::ok) {
+                    if line.starts_with("SYNCWAVE_RTC_AUDIO_FANOUT_ACTIVE ")
+                        || line.starts_with("SYNCWAVE_GO_RTP_EGRESS")
+                    {
+                        println!("{line}");
+                    }
                     let mut messages = tail.lock().unwrap();
                     if messages.len() >= 12 {
                         messages.pop_front();
@@ -2332,11 +2386,18 @@ impl Drop for RestartedFixturePostgres {
     fn drop(&mut self) {
         if let Ok(log) = std::fs::File::create(&self.log) {
             let mut command = Command::new("pg_ctl.exe");
-            command.arg("stop").arg("-D").arg(&self.data)
+            command
+                .arg("stop")
+                .arg("-D")
+                .arg(&self.data)
                 .args(["-m", "fast", "-w", "-t", "10"])
-                .stderr(Stdio::from(log.try_clone().unwrap())).stdout(Stdio::from(log));
+                .stderr(Stdio::from(log.try_clone().unwrap()))
+                .stdout(Stdio::from(log));
             if !command.status().is_ok_and(|status| status.success()) {
-                eprintln!("could not stop restarted fixture PostgreSQL: {:?}", self.log);
+                eprintln!(
+                    "could not stop restarted fixture PostgreSQL: {:?}",
+                    self.log
+                );
             }
         }
     }
@@ -2345,9 +2406,17 @@ impl Drop for RestartedFixturePostgres {
 async fn control_fixture_postgres(restart: bool) -> Option<RestartedFixturePostgres> {
     let data = std::fs::canonicalize(required("SYNCWAVE_RTC_P0_POSTGRES_FIXTURE_DATA")).unwrap();
     assert_eq!(data.file_name().unwrap(), "pgdata");
-    assert!(data.parent().unwrap().file_name().unwrap().to_string_lossy().starts_with("rtc-group-fixture-"));
+    assert!(data
+        .parent()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .starts_with("rtc-group-fixture-"));
     assert!(data.join("PG_VERSION").is_file());
-    let port: u16 = required("SYNCWAVE_RTC_P0_POSTGRES_FIXTURE_PORT").parse().unwrap();
+    let port: u16 = required("SYNCWAVE_RTC_P0_POSTGRES_FIXTURE_PORT")
+        .parse()
+        .unwrap();
     let evidence = std::path::PathBuf::from(required("SYNCWAVE_RTC_P0_POSTGRES_FAULT_EVIDENCE"));
     let restarted = restart.then(|| RestartedFixturePostgres {
         data: data.clone(),
@@ -2355,21 +2424,40 @@ async fn control_fixture_postgres(restart: bool) -> Option<RestartedFixturePostg
     });
     let output = tokio::task::spawn_blocking(move || {
         let mut command = Command::new("pg_ctl.exe");
-        command.arg(if restart { "start" } else { "stop" }).arg("-D").arg(&data).args(["-w", "-t", "10"]);
+        command
+            .arg(if restart { "start" } else { "stop" })
+            .arg("-D")
+            .arg(&data)
+            .args(["-w", "-t", "10"]);
         if restart {
-            command.arg("-l").arg(data.parent().unwrap().join("postgres-restarted.log"))
-                .arg("-o").arg(format!("-h 127.0.0.1 -p {port}"));
+            command
+                .arg("-l")
+                .arg(data.parent().unwrap().join("postgres-restarted.log"))
+                .arg("-o")
+                .arg(format!("-h 127.0.0.1 -p {port}"));
         } else {
             command.args(["-m", "fast"]);
         }
-        let log = evidence.join(if restart { "fault-pg-start.log" } else { "fault-pg-stop.log" });
+        let log = evidence.join(if restart {
+            "fault-pg-start.log"
+        } else {
+            "fault-pg-stop.log"
+        });
         // pg_ctl can pass inherited output handles to the restarted Windows process.
         // A file sink lets the test wait on pg_ctl without waiting for PostgreSQL to exit.
         let log = std::fs::File::create(log).unwrap();
-        command.stdout(Stdio::from(log.try_clone().unwrap()))
-            .stderr(Stdio::from(log)).status().unwrap()
-    }).await.unwrap();
-    assert!(output.success(), "isolated PostgreSQL control failed: {output}");
+        command
+            .stdout(Stdio::from(log.try_clone().unwrap()))
+            .stderr(Stdio::from(log))
+            .status()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(
+        output.success(),
+        "isolated PostgreSQL control failed: {output}"
+    );
     restarted
 }
 
@@ -2389,12 +2477,23 @@ async fn takeover_counters(api: &CallApi, replica: Option<&CallApi>) -> (u64, u6
     let mut blocked = 0;
     let mut committed = 0;
     for server in std::iter::once(api).chain(replica) {
-        let body = server.http.get(format!("{}/metrics", server.base))
-            .send().await.unwrap().error_for_status().unwrap().text().await.unwrap();
+        let body = server
+            .http
+            .get(format!("{}/metrics", server.base))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
         let read = |prefix: &str| -> u64 {
-            body.lines().find_map(|line| line.strip_prefix(prefix))
+            body.lines()
+                .find_map(|line| line.strip_prefix(prefix))
                 .unwrap_or_else(|| panic!("missing live takeover counter {prefix}"))
-                .parse().unwrap()
+                .parse()
+                .unwrap()
         };
         blocked += read("syncwave_rtc_takeovers_blocked_total ");
         committed += read("syncwave_rtc_takeovers_committed_total ");
@@ -2423,12 +2522,16 @@ async fn verify_candidate_nodes(
     let reconciliation = if media_node_exit {
         let relays = configure_observation_fixture().await;
         let primary = start_call_server(145).await;
-        let peer = if env::var("SYNCWAVE_RTC_FIXTURE_CONCURRENT_TAKEOVER").as_deref() == Ok("true") {
+        let peer = if env::var("SYNCWAVE_RTC_FIXTURE_CONCURRENT_TAKEOVER").as_deref() == Ok("true")
+        {
             Some(start_call_server(146).await)
         } else {
             None
         };
-        println!("rtc_candidate_reconciliation_replicas={}", if peer.is_some() { 2 } else { 1 });
+        println!(
+            "rtc_candidate_reconciliation_replicas={}",
+            if peer.is_some() { 2 } else { 1 }
+        );
         Some((relays, primary, peer))
     } else {
         None
@@ -2447,13 +2550,19 @@ async fn verify_candidate_nodes(
         binary,
         &first_authority,
         &required("SYNCWAVE_P0_NODE_A_TOKEN"),
-        CandidateFixtureOptions { observation_node: media_node_exit.then_some("p0-a"), ..Default::default() },
+        CandidateFixtureOptions {
+            observation_node: media_node_exit.then_some("p0-a"),
+            ..Default::default()
+        },
     );
     let mut b = CandidateNode::start_configured(
         binary,
         &authority,
         &required("SYNCWAVE_P0_NODE_B_TOKEN"),
-        CandidateFixtureOptions { observation_node: media_node_exit.then_some("p0-b"), ..Default::default() },
+        CandidateFixtureOptions {
+            observation_node: media_node_exit.then_some("p0-b"),
+            ..Default::default()
+        },
     );
     a.ready(http).await;
     b.ready(http).await;
@@ -2525,9 +2634,12 @@ async fn verify_candidate_nodes(
             }
         }).await.expect("production reconciliation did not observe both real participants");
         println!("rtc_candidate_before_exit_reconciled_participants=2");
-        let original: (i64, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
-            "SELECT version, connected_at FROM rtc_calls WHERE id = $1",
-        ).bind(call).fetch_one(pool).await.unwrap();
+        let original: (i64, Option<chrono::DateTime<chrono::Utc>>) =
+            sqlx::query_as("SELECT version, connected_at FROM rtc_calls WHERE id = $1")
+                .bind(call)
+                .fetch_one(pool)
+                .await
+                .unwrap();
         Some(original)
     } else {
         None
@@ -2539,9 +2651,13 @@ async fn verify_candidate_nodes(
     let drained_standby = if media_node_exit
         && env::var("SYNCWAVE_RTC_FIXTURE_STANDBY_DRAINED").as_deref() == Ok("true")
     {
-        let operator = PgPool::connect(&required("SYNCWAVE_COLLABORATION_MIGRATE_POSTGRES_URL")).await.unwrap();
+        let operator = PgPool::connect(&required("SYNCWAVE_COLLABORATION_MIGRATE_POSTGRES_URL"))
+            .await
+            .unwrap();
         sqlx::query("INSERT INTO rtc_media_node_drains (node_id) VALUES ('p0-b')")
-            .execute(&operator).await.unwrap();
+            .execute(&operator)
+            .await
+            .unwrap();
         Some(operator)
     } else {
         None
@@ -2554,7 +2670,9 @@ async fn verify_candidate_nodes(
         assert!(control_fixture_postgres(false).await.is_none());
     } else if media_node_exit {
         let pid = a.process.id();
-        a.process.kill().expect("terminate the fixture-owned media node");
+        a.process
+            .kill()
+            .expect("terminate the fixture-owned media node");
         let exit = a.process.wait().expect("reap the fixture-owned media node");
         assert!(!exit.success());
         println!("rtc_candidate_killed_pid={pid} exit={exit}");
@@ -2576,29 +2694,49 @@ async fn verify_candidate_nodes(
     let mut recovery = None;
     let mut restarted_postgres = None;
     if postgres_restart {
-        assert_eq!(issue_media(app, call, &actors[0].access).await.0, StatusCode::SERVICE_UNAVAILABLE);
-        let rejected = tokio::time::timeout(Duration::from_secs(20), observed.recv()).await.unwrap();
-        assert_eq!(rejected.as_deref(), Some("SYNCWAVE_P0_CANDIDATE_DB_OUTAGE_REJECTED"));
+        assert_eq!(
+            issue_media(app, call, &actors[0].access).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        let rejected = tokio::time::timeout(Duration::from_secs(20), observed.recv())
+            .await
+            .unwrap();
+        assert_eq!(
+            rejected.as_deref(),
+            Some("SYNCWAVE_P0_CANDIDATE_DB_OUTAGE_REJECTED")
+        );
         recovery = Some(Instant::now());
         restarted_postgres = control_fixture_postgres(true).await;
         move_candidate_room(pool, call).await;
     }
     if let Some(operator) = &drained_standby {
         let deadline = move_started + Duration::from_secs(5);
-        let before: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
-            "SELECT next_media_probe_at FROM rtc_calls WHERE id = $1",
-        ).bind(call).fetch_one(pool).await.unwrap();
+        let before: chrono::DateTime<chrono::Utc> =
+            sqlx::query_scalar("SELECT next_media_probe_at FROM rtc_calls WHERE id = $1")
+                .bind(call)
+                .fetch_one(pool)
+                .await
+                .unwrap();
         loop {
             let binding: (String, i64) = sqlx::query_as(
                 "SELECT media_node_id, room_generation FROM rtc_calls WHERE id = $1",
-            ).bind(call).fetch_one(pool).await.unwrap();
+            )
+            .bind(call)
+            .fetch_one(pool)
+            .await
+            .unwrap();
             assert_eq!(binding, ("p0-a".to_owned(), 1));
-            if Instant::now() >= deadline { break; }
+            if Instant::now() >= deadline {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        let after: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
-            "SELECT next_media_probe_at FROM rtc_calls WHERE id = $1",
-        ).bind(call).fetch_one(pool).await.unwrap();
+        let after: chrono::DateTime<chrono::Utc> =
+            sqlx::query_scalar("SELECT next_media_probe_at FROM rtc_calls WHERE id = $1")
+                .bind(call)
+                .fetch_one(pool)
+                .await
+                .unwrap();
         assert!(after > before);
         b.ready(http).await;
         let (_, primary, peer) = reconciliation.as_ref().unwrap();
@@ -2606,10 +2744,14 @@ async fn verify_candidate_nodes(
         assert!(blocked > 0);
         assert_eq!(committed, 0);
         println!("rtc_takeover_metrics_blocked={blocked} committed={committed} local_rule=raised");
-        println!("rtc_candidate_drained_standby_skipped=true generation=1 reconciliation_advanced=true");
+        println!(
+            "rtc_candidate_drained_standby_skipped=true generation=1 reconciliation_advanced=true"
+        );
         recovery_started = Instant::now();
         sqlx::query("DELETE FROM rtc_media_node_drains WHERE node_id = 'p0-b'")
-            .execute(operator).await.unwrap();
+            .execute(operator)
+            .await
+            .unwrap();
     }
     if let Some((_, running_api, peer_api)) = &reconciliation {
         let deadline = recovery_started + Duration::from_secs(12);
@@ -2635,13 +2777,25 @@ async fn verify_candidate_nodes(
         ).bind(call).bind(version).fetch_one(pool).await.unwrap();
         assert_eq!(events, 1);
         b.ready(http).await;
-        println!("rtc_candidate_automatic_reassignment_ms={} generation=2 outbox_events=1", recovery_started.elapsed().as_millis());
+        println!(
+            "rtc_candidate_automatic_reassignment_ms={} generation=2 outbox_events=1",
+            recovery_started.elapsed().as_millis()
+        );
         let mut fresh = Vec::with_capacity(2);
         for (index, actor) in actors.into_iter().enumerate() {
-            let api = if index == 1 { peer_api.as_ref().unwrap_or(running_api) } else { running_api };
+            let api = if index == 1 {
+                peer_api.as_ref().unwrap_or(running_api)
+            } else {
+                running_api
+            };
             let (status, issued) = call_api(
-                api, Method::POST, &format!("/v1/calls/{call}/media-authorization"), actor, None,
-            ).await;
+                api,
+                Method::POST,
+                &format!("/v1/calls/{call}/media-authorization"),
+                actor,
+                None,
+            )
+            .await;
             assert_eq!(status, StatusCode::OK);
             assert_eq!(issued["url"], "wss://p0-b.fixture.invalid/");
             fresh.push(issued["token"].as_str().unwrap().to_owned());
@@ -2655,13 +2809,20 @@ async fn verify_candidate_nodes(
             assert_eq!(issued.2["url"], "wss://p0-b.fixture.invalid/");
         }
         serde_json::to_writer(
-            &mut control, &json!({"Tokens": [first.2["token"], second.2["token"]]}),
-        ).unwrap();
+            &mut control,
+            &json!({"Tokens": [first.2["token"], second.2["token"]]}),
+        )
+        .unwrap();
     }
     control.write_all(b"\n").unwrap();
     if postgres_restart {
-        let fenced = tokio::time::timeout(Duration::from_secs(15), observed.recv()).await.unwrap();
-        assert_eq!(fenced.as_deref(), Some("SYNCWAVE_P0_CANDIDATE_DB_RESTORED_FENCED"));
+        let fenced = tokio::time::timeout(Duration::from_secs(15), observed.recv())
+            .await
+            .unwrap();
+        assert_eq!(
+            fenced.as_deref(),
+            Some("SYNCWAVE_P0_CANDIDATE_DB_RESTORED_FENCED")
+        );
     }
     let transfer_budget = if media_node_exit {
         Duration::from_secs(12).saturating_sub(recovery_started.elapsed())
@@ -2669,7 +2830,8 @@ async fn verify_candidate_nodes(
         Duration::from_secs(20)
     };
     let transferred = tokio::time::timeout(transfer_budget, observed.recv())
-        .await.expect("new node did not restore bidirectional RTP within the recovery budget");
+        .await
+        .expect("new node did not restore bidirectional RTP within the recovery budget");
     assert_eq!(
         transferred.as_deref(),
         Some("SYNCWAVE_P0_CANDIDATE_NEW_MEDIA_ACTIVE")
@@ -2682,14 +2844,24 @@ async fn verify_candidate_nodes(
         println!("rtc_takeover_metrics_after_recovery=blocked_{blocked},committed_{committed}");
         println!("rtc_candidate_automatic_recovery=passed upper_ms={restored_ms}");
         let mut restarted = CandidateNode::start_configured(
-            binary, &authority, &required("SYNCWAVE_P0_NODE_A_TOKEN"),
-            CandidateFixtureOptions { observation_node: Some("p0-a"), ..Default::default() },
+            binary,
+            &authority,
+            &required("SYNCWAVE_P0_NODE_A_TOKEN"),
+            CandidateFixtureOptions {
+                observation_node: Some("p0-a"),
+                ..Default::default()
+            },
         );
         restarted.ready(http).await;
         serde_json::to_writer(&mut control, &json!({"RestartedPort": restarted.port})).unwrap();
         control.write_all(b"\n").unwrap();
-        let fenced = tokio::time::timeout(Duration::from_secs(10), observed.recv()).await.unwrap();
-        assert_eq!(fenced.as_deref(), Some("SYNCWAVE_P0_CANDIDATE_RESTARTED_NODE_FENCED"));
+        let fenced = tokio::time::timeout(Duration::from_secs(10), observed.recv())
+            .await
+            .unwrap();
+        assert_eq!(
+            fenced.as_deref(),
+            Some("SYNCWAVE_P0_CANDIDATE_RESTARTED_NODE_FENCED")
+        );
         println!("rtc_candidate_restarted_source_fenced=true");
         Some(restarted)
     } else {
@@ -2703,7 +2875,10 @@ async fn verify_candidate_nodes(
         "rtc_candidate_old_media_stop_upper_bound_ms={stop_upper_bound_ms} new_node_media=passed fault={fault}"
     );
     if let Some(recovery) = recovery {
-        println!("rtc_candidate_pg_restart_to_new_media_upper_ms={} old_generation=denied", recovery.elapsed().as_millis());
+        println!(
+            "rtc_candidate_pg_restart_to_new_media_upper_ms={} old_generation=denied",
+            recovery.elapsed().as_millis()
+        );
     }
     drop(restarted_media);
     authority_server.abort();
@@ -2888,15 +3063,35 @@ fn rtc_leases_follow_authoritative_room_seat_node_and_identity() {
         syncwave_platform::telemetry::init().expect("initialize RTC fixture diagnostics");
     }
     let mut runtime = if let Ok(value) = env::var("SYNCWAVE_RTC_MEDIA_CONTROL_THREADS") {
-        let threads = value.parse::<usize>().expect("valid media control thread count");
+        let threads = value
+            .parse::<usize>()
+            .expect("valid media control thread count");
         assert!((2..=16).contains(&threads));
+        let identity_threads = env::var("SYNCWAVE_RTC_MEDIA_IDENTITY_PROCESS_THREADS")
+            .ok()
+            .map_or(0, |value| {
+                value
+                    .parse::<usize>()
+                    .expect("valid Identity process thread count")
+            });
+        assert!(identity_threads < threads);
         let mut runtime = tokio::runtime::Builder::new_multi_thread();
-        runtime.worker_threads(threads);
+        runtime.worker_threads(threads - identity_threads);
+        if identity_threads != 0 {
+            println!(
+                "rtc_capacity_process_workers control={} identity={identity_threads} total={threads}",
+                threads - identity_threads
+            );
+        }
         runtime
     } else {
         tokio::runtime::Builder::new_current_thread()
     };
-    runtime.enable_all().build().unwrap().block_on(run_rtc_lease_fixture());
+    runtime
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(run_rtc_lease_fixture());
 }
 
 async fn run_rtc_lease_fixture() {
@@ -2913,8 +3108,9 @@ async fn run_rtc_lease_fixture() {
     let listener = isolated_app_listener("SYNCWAVE_RTC_DESKTOP_IDENTITY_PORT");
     listener.set_nonblocking(true).unwrap();
     let listener = TcpListener::from_std(listener).unwrap();
-    let identity = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let identity_server =
+    let identity_address = listener.local_addr().unwrap();
+    let identity = format!("http://{identity_address}");
+    let mut identity_server =
         tokio::spawn(async move { axum::serve(listener, identity_app).await.unwrap() });
     // This test binary has one test. Identity retains its own startup settings and database pool.
     env::set_var("SYNCWAVE_POSTGRES_URL", collaboration_dsn);
@@ -2946,6 +3142,8 @@ async fn run_rtc_lease_fixture() {
     env::set_var("SYNCWAVE_RTC_SIGNALING_URLS", signaling.to_string());
     if env::var("SYNCWAVE_RTC_P1_MEDIA_CALLBACKS").as_deref() == Ok("true")
         || env::var("SYNCWAVE_RTC_R1_WSS_ADAPTIVE").as_deref() == Ok("true")
+        || env::var("SYNCWAVE_RTC_R1_NODE_CAPACITY").as_deref() == Ok("true")
+        || env::var("SYNCWAVE_RTC_R1_ROOM_SERVICE_REMOVE").is_ok_and(|mode| !mode.is_empty())
         || desktop_signal.is_some()
     {
         let keys: Vec<_> = ["p0-a", "p0-b"]
@@ -2982,20 +3180,10 @@ async fn run_rtc_lease_fixture() {
     }
     if let Ok(path) = env::var("SYNCWAVE_RTC_RESTORED_HISTORY_WITNESS") {
         let witness: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        let call_api = start_call_server(144).await;
-        let actor = login_existing_device(
-            &call_api.http, &identity, &required("SYNCWAVE_IDENTITY_SERVICE_TOKEN"),
-            witness["username"].as_str().unwrap(), "win32",
-        ).await;
-        assert_eq!(actor.user, id(&witness["user"]));
-        let result = call_page(&call_api,
-            &format!("/v1/rooms/{}/calls?limit=1", id(&witness["room"])), &actor).await;
-        // History fields are restored, while a freshly logged-in device has its own display binding.
-        let mut expected = witness["item"].clone();
-        expected["my_seat"]["on_this_device"] = Value::Bool(false);
-        assert_eq!(result["items"][0], expected);
-        println!("rtc_restored_history=real_identity_login,room_epoch,terminal_call_and_current_device_verified");
-        drop(call_api);
+        let rounds: usize = required("SYNCWAVE_RTC_CONTROL_BUDGET_ROUNDS")
+            .parse()
+            .unwrap();
+        summary_delivery_fixture::verify_restored(pool, &identity, &witness, rounds * 4).await;
         identity_server.abort();
         identity_deps.close().await;
         deps.close().await;
@@ -3004,12 +3192,13 @@ async fn run_rtc_lease_fixture() {
     if let Ok(rounds) = env::var("SYNCWAVE_RTC_CONTROL_BUDGET_ROUNDS") {
         let rounds = rounds.parse::<usize>().expect("valid budget rounds");
         let output = required("SYNCWAVE_RTC_CONTROL_BUDGET_OUTPUT");
-        let _summary_workers = if env::var("SYNCWAVE_RTC_CONTROL_BUDGET_SUMMARY").as_deref() == Ok("true") {
-            summary_delivery_fixture::prepare_pipeline().await;
-            Some(summary_delivery_fixture::start_workers())
-        } else {
-            None
-        };
+        let _summary_workers =
+            if env::var("SYNCWAVE_RTC_CONTROL_BUDGET_SUMMARY").as_deref() == Ok("true") {
+                summary_delivery_fixture::prepare_pipeline().await;
+                Some(summary_delivery_fixture::start_workers())
+            } else {
+                None
+            };
         let call_api = start_call_server(144).await;
         let caller = required("SYNCWAVE_IDENTITY_SERVICE_TOKEN");
         let output = std::path::Path::new(&output);
@@ -3038,8 +3227,24 @@ async fn run_rtc_lease_fixture() {
     }
     if let Ok(rooms) = env::var("SYNCWAVE_RTC_MEDIA_LOAD_ROOMS") {
         let rooms = rooms.parse::<usize>().expect("valid concurrent room count");
+        let external_identity = if env::var("SYNCWAVE_RTC_MEDIA_IDENTITY_PROCESS_THREADS").is_ok() {
+            identity_server.abort();
+            let _ = (&mut identity_server).await;
+            identity_deps.close().await;
+            let http = Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_millis(350))
+                .build()
+                .unwrap();
+            Some(identity_restart_fixture::IdentityProcess::start(identity_address, &http).await)
+        } else {
+            None
+        };
         media_capacity_fixture::verify(&app, pool, &ids, &identity, rooms).await;
-        identity_server.abort();
+        if external_identity.is_none() {
+            identity_server.abort();
+        }
+        drop(external_identity);
         return;
     }
     if env::var("SYNCWAVE_RTC_P1_PUBLISH_QUOTA").as_deref() == Ok("true") {
@@ -3054,7 +3259,8 @@ async fn run_rtc_lease_fixture() {
             HashMap::new()
         };
         let check_cleanup = env::var("SYNCWAVE_RTC_P1_MEDIA_CALLBACKS").as_deref() == Ok("true");
-        let trace_history = env::var("SYNCWAVE_RTC_FIXTURE_CALLBACK_HISTORY").as_deref() == Ok("true");
+        let trace_history =
+            env::var("SYNCWAVE_RTC_FIXTURE_CALLBACK_HISTORY").as_deref() == Ok("true");
         if check_cleanup {
             if trace_history {
                 let written = sqlx::query(
@@ -3066,8 +3272,14 @@ async fn run_rtc_lease_fixture() {
                      FROM generate_series(1, 20000) AS history(n)",
                 ).execute(pool).await.unwrap();
                 assert_eq!(written.rows_affected(), 20_000);
-                let migrator = PgPool::connect(&required("SYNCWAVE_COLLABORATION_MIGRATE_POSTGRES_URL")).await.unwrap();
-                sqlx::query("ANALYZE rtc_media_event_receipts").execute(&migrator).await.unwrap();
+                let migrator =
+                    PgPool::connect(&required("SYNCWAVE_COLLABORATION_MIGRATE_POSTGRES_URL"))
+                        .await
+                        .unwrap();
+                sqlx::query("ANALYZE rtc_media_event_receipts")
+                    .execute(&migrator)
+                    .await
+                    .unwrap();
                 migrator.close().await;
             } else {
                 sqlx::query(
@@ -3151,7 +3363,14 @@ async fn run_rtc_lease_fixture() {
     if let Ok(binary) = env::var("SYNCWAVE_RTC_P0_CANDIDATE") {
         match env::var("SYNCWAVE_RTC_P0_MEDIA_FAULT").as_deref() {
             Ok("rust-sfu-preflight") => {
-                rust_sfu_preflight_fixture::verify(pool, call_id, [&alice, &bob], &binary, &identity).await;
+                rust_sfu_preflight_fixture::verify(
+                    pool,
+                    call_id,
+                    [&alice, &bob],
+                    &binary,
+                    &identity,
+                )
+                .await;
             }
             Ok("sdk-signal-recovery") => {
                 signal_recovery_fixture::verify(pool, call_id, [&alice, &bob], &binary).await;
@@ -3161,7 +3380,8 @@ async fn run_rtc_lease_fixture() {
             }
             Ok("media-node-pause") => {
                 #[cfg(windows)]
-                media_pause_fixture::verify(pool, call_id, [&alice, &bob], &binary, &identity).await;
+                media_pause_fixture::verify(pool, call_id, [&alice, &bob], &binary, &identity)
+                    .await;
                 #[cfg(not(windows))]
                 panic!("media process pause fixture requires Windows");
             }

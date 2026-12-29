@@ -175,6 +175,25 @@ impl Tracks {
         }
     }
 
+    pub fn apply_permission(
+        &mut self,
+        permission: &ParticipantPermission,
+        media: &mut Transport,
+    ) -> Result<(), SafeError> {
+        self.publish_sources = if permission.can_publish {
+            permission.can_publish_sources.clone()
+        } else {
+            Vec::new()
+        };
+        self.reservations
+            .retain(|_, entry| self.publish_sources.contains(&entry.track.source));
+        self.can_subscribe = permission.can_subscribe;
+        if !self.can_subscribe {
+            self.remove_unwanted(&BTreeMap::new(), media)?;
+        }
+        Ok(())
+    }
+
     fn reserve_track(
         &mut self,
         membership: &Membership,
@@ -404,23 +423,26 @@ impl Tracks {
             .min()
     }
 
-    pub fn select(&mut self, membership: &Membership, request: UpdateSubscription) {
+    pub fn select(&mut self, membership: &Membership, request: UpdateSubscription) -> bool {
         if !self.can_subscribe {
-            return;
+            return false;
         }
         let listed = request
             .participant_tracks
             .into_iter()
             .flat_map(|participant| participant.track_sids);
         let available = membership.publications();
+        let mut changed = false;
         for sid in request.track_sids.into_iter().chain(listed) {
             if available
                 .iter()
                 .any(|publication| publication.info.sid == sid)
             {
-                self.requested.insert(sid, request.subscribe);
+                let previous = self.requested.insert(sid, request.subscribe);
+                changed |= previous.unwrap_or(self.auto_subscribe) != request.subscribe;
             }
         }
+        changed
     }
 
     pub fn set_video_quality(&mut self, membership: &Membership, settings: UpdateTrackSettings) {
@@ -695,6 +717,7 @@ impl Tracks {
             return Ok(());
         }
         let mut switched = false;
+        let mut recovered = false;
         let mut probe = None;
         if subscription.codec == Codec::Vp8 {
             let requested = self
@@ -730,6 +753,7 @@ impl Tracks {
                         return Ok(());
                     }
                     switched = subscription.active_encoding.is_some() && begins_target;
+                    recovered = resumes_source && subscription.rebase_sequence;
                     subscription.active_encoding = Some(encoding);
                     subscription.video_started = true;
                     if switched {
@@ -805,8 +829,14 @@ impl Tracks {
             switched,
             now,
         );
-        if switched || std::mem::take(&mut subscription.resume_queue) {
-            media.switch_video_layer(subscription.ssrc, timestamp);
+        let resume_queue = std::mem::take(&mut subscription.resume_queue);
+        if switched || recovered || resume_queue {
+            // The new independent frame retires queued packets and repairs from the previous chain.
+            media.reset_video_queue(subscription.ssrc, timestamp);
+            if recovered && std::env::var("SYNCWAVE_SFU_PACING_TRACE").as_deref() == Ok("1") {
+                eprintln!("SYNCWAVE_SFU_VIDEO_RECOVERY_FENCE at_ms={} port={} ssrc={} encoding={encoding:?} sequence={sequence} timestamp={timestamp}",
+                    trace_millis(), media.media_port(), subscription.ssrc);
+            }
         }
         if let Some(target) = probe {
             media.probe_video(now, subscription.ssrc, timestamp, target);
@@ -945,12 +975,13 @@ impl Tracks {
     }
 
     pub fn allowed_ssrc(&self, ssrc: u32) -> bool {
-        self.subscriptions.iter().any(|(track, entry)| {
-            (entry.ssrc == ssrc || entry.rtx_ssrc == Some(ssrc))
-                && self.requested.get(track) != Some(&false)
-                && !entry.bandwidth_paused
-                && entry.permit.allowed(Instant::now())
-        })
+        self.can_subscribe
+            && self.subscriptions.iter().any(|(track, entry)| {
+                (entry.ssrc == ssrc || entry.rtx_ssrc == Some(ssrc))
+                    && self.requested.get(track) != Some(&false)
+                    && !entry.bandwidth_paused
+                    && entry.permit.allowed(Instant::now())
+            })
     }
 }
 

@@ -29,7 +29,7 @@ func (c *RTCClient) SyncwaveUnpublishFixture(sid string) error {
 	return nil
 }
 
-func (c *RTCClient) SyncwaveCapacityUDPRouteFixture(remoteIP string) bool {
+func (c *RTCClient) SyncwaveCapacityUDPRouteFixture(remoteIP string, ports [2]uint16) bool {
 	transports := []*types.ICEConnectionInfo{c.publisher.GetICEConnectionInfo()}
 	if c.subscriber != nil {
 		transports = append(transports, c.subscriber.GetICEConnectionInfo())
@@ -48,6 +48,9 @@ func (c *RTCClient) SyncwaveCapacityUDPRouteFixture(remoteIP string) bool {
 			selected.Candidate.Typ != webrtc.ICECandidateTypeHost ||
 			selected.Candidate.Protocol != webrtc.ICEProtocolUDP ||
 			selected.Candidate.Address != remoteIP {
+			return false
+		}
+		if ports != [2]uint16{} && (selected.Candidate.Port < ports[0] || selected.Candidate.Port > ports[1]) {
 			return false
 		}
 	}

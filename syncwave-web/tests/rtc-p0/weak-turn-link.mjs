@@ -30,6 +30,7 @@ function direction(seed, lossRate) {
   let nextTransmission = 0;
   let blockedUntil = 0;
   let bitsPerSecond = weakTurnProfile.bitsPerSecond;
+  let firstOverflowAt = null;
   return {
     offer(packet, send, isCurrent) {
       const now = performance.now();
@@ -47,6 +48,7 @@ function direction(seed, lossRate) {
       const complete = Math.max(now, nextTransmission) + (packet.length + 28) * 8000 / bitsPerSecond;
       if (complete - now > maxBacklogMs || timers.size >= maxQueued) {
         counts.overflowDrops += 1;
+        firstOverflowAt ??= Date.now();
         return;
       }
       nextTransmission = complete;
@@ -86,6 +88,7 @@ function direction(seed, lossRate) {
     setRate(rate) {
       assert.ok(Number.isFinite(rate) && rate > 0);
       bitsPerSecond = rate;
+      firstOverflowAt = null;
     },
     snapshot() {
       const quantile = p => {
@@ -94,7 +97,8 @@ function direction(seed, lossRate) {
         let seen = 0;
         return delayMs.findIndex(count => (seen += count) >= rank);
       };
-      return { ...counts, bitsPerSecond, pending: timers.size, p50DelayMs: quantile(0.5), p95DelayMs: quantile(0.95), p99DelayMs: quantile(0.99) };
+      return { ...counts, bitsPerSecond, firstOverflowAt, pending: timers.size,
+        p50DelayMs: quantile(0.5), p95DelayMs: quantile(0.95), p99DelayMs: quantile(0.99) };
     },
     close() {
       for (const task of timers) {

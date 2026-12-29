@@ -19,6 +19,8 @@ serde_json.workspace = true
 bytes.workspace = true
 rtc = { git = "https://github.com/webrtc-rs/rtc.git", rev = "1414099b968376e7547b5cf56240e6c06df054df", default-features = false, features = ["crypto-ring"] }
 sha2.workspace = true
+sha1 = "=0.10.7"
+subtle.workspace = true
 syncwave-platform.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

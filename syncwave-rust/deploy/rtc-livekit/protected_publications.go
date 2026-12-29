@@ -1,4 +1,3 @@
-// Compiled into the pinned LiveKit SFU by the protected candidate overlay.
 package sfu
 
 import (

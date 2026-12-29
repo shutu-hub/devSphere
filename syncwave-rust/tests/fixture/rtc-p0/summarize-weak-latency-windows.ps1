@@ -40,7 +40,7 @@ foreach ($trial in @($trialById.Values) + @($authorityById.Values)) {
   if (!$seen.ContainsKey($trial.trial)) { throw "Terminal record without an issued attempt: $($trial.trial)" }
 }
 
-function Get-Percentiles([int]$Denominator, [long[]]$Values) {
+function Get-Percentiles([int]$Denominator, [double[]]$Values) {
   $samples = @($Values | Sort-Object)
   $percentiles = [ordered]@{}
   foreach ($p in 50,95,99) {
@@ -70,6 +70,27 @@ $results = @(foreach ($kind in $kinds) {
   $worstEndpoint = Get-Percentiles $issued.Count $worst
   $successRate = if ($issued.Count) { $accepted.Count / $issued.Count } else { $null }
   $ring = Get-Percentiles $issued.Count @($accepted | ForEach-Object { $_.ringMs })
+  $pathRtt = $null
+  $ringObservation = $null
+  if ($healthyDirect) {
+    $observed = @($issued | ForEach-Object { $trialById[$_.trial] } | Where-Object { $null -ne $_ })
+    $roundTrips = @($observed.outputs | ForEach-Object { $_.pathRttMs } | Where-Object { $null -ne $_ })
+    $pathRtt = Get-Percentiles ($issued.Count * 2) $roundTrips
+    $pathRtt.minimumMs = ($roundTrips | Measure-Object -Minimum).Minimum
+    $pathRtt.maximumMs = ($roundTrips | Measure-Object -Maximum).Maximum
+    $pathRtt.below30Ms = @($roundTrips | Where-Object { $_ -lt 30 }).Count
+    $pathRtt.above50Ms = @($roundTrips | Where-Object { $_ -gt 50 }).Count
+
+    $withRenderer = @($observed | Where-Object { $null -ne $_.rendererRingMs })
+    $withPolling = @($observed | Where-Object { $null -ne $_.ringPollMs })
+    $withBoth = @($withPolling | Where-Object { $null -ne $_.rendererRingMs })
+    $ringObservation = [ordered]@{
+      renderer = Get-Percentiles $issued.Count $withRenderer.rendererRingMs
+      polling = Get-Percentiles $issued.Count $withPolling.ringPollMs
+      pollingLag = Get-Percentiles $issued.Count @($withBoth | ForEach-Object { $_.ringPollMs - $_.rendererRingMs })
+      pollingAbove300Ms = @($withPolling | Where-Object ringPollMs -gt 300).Count
+    }
+  }
   $within = @($worst | Where-Object { $_ -le $ceiling }).Count
   $requiredP95Count = [Math]::Ceiling($campaign[0].trialsPerKind * 0.95)
   $requiredSuccessCount = [Math]::Ceiling($campaign[0].trialsPerKind * $requiredSuccessRate)
@@ -80,6 +101,8 @@ $results = @(foreach ($kind in $kinds) {
     successRate = $successRate;
     ceilingMs = $ceiling; withinCeiling = $within;
     ring = $ring;
+    ringObservation = $ringObservation;
+    pathRtt = $pathRtt;
     worstEndpoint = $worstEndpoint;
     successRateReachesPlan = $null -ne $successRate -and $successRate -ge $requiredSuccessRate;
     ringP95WithinCeiling = if ($healthyDirect) { $null -ne $ring.quantiles.p95Ms -and $ring.quantiles.p95Ms -le 300 } else { $null };
@@ -95,11 +118,21 @@ $results = @(foreach ($kind in $kinds) {
   }
 })
 
+$campaignEnded = @($rows | Where-Object event -eq 'campaign-end').Count -eq 1
+$formalHealthyDirectPassed = if ($healthyDirect) {
+  $campaignEnded -and $layout -eq 'alternating_audio_video' -and $campaign[0].trialsPerKind -ge 1000 -and
+    @($results | Where-Object {
+      $_.unissued -ne 0 -or $_.pendingEvidence -ne 0 -or !$_.successRateReachesPlan -or
+        !$_.ringP95WithinCeiling -or !$_.p95WithinCeiling
+    }).Count -eq 0
+} else { $null }
+
 [ordered]@{
   networkProfile = $networkProfile;
   layout = $layout;
   requiredSuccessRate = $requiredSuccessRate;
-  campaignEnded = @($rows | Where-Object event -eq 'campaign-end').Count -eq 1;
+  campaignEnded = $campaignEnded;
+  formalHealthyDirectPassed = $formalHealthyDirectPassed;
   method = 'Nearest rank. Each unsuccessful or unverified issued call occupies the tail. A null quantile has no verified value at that rank.';
   groups = $results;
 } | ConvertTo-Json -Depth 10 | Tee-Object -FilePath (Join-Path $directory 'latency-summary.json')

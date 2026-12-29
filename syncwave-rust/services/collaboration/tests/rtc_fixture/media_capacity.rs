@@ -1,20 +1,19 @@
 use super::{
-    CandidateFixtureOptions, CandidateNode, EndpointSession, MEDIA_EVENTS_URI, add_room_member,
-    attach_media_seat, isolated_media_command, issue_media, login_device,
+    add_room_member, attach_media_seat, isolated_media_command, issue_media, login_device,
     media_cpu_affinity::{self, MediaCpuAffinity},
-    required,
+    required, CandidateFixtureOptions, CandidateNode, EndpointSession, MEDIA_EVENTS_URI,
 };
 use axum::{
-    Router,
     extract::Request,
     http::StatusCode,
     middleware::{self, Next},
+    Router,
 };
-use base64::{Engine, engine::general_purpose::STANDARD};
-use futures_util::{StreamExt, stream};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use futures_util::{stream, StreamExt};
 use reqwest::Client;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::{
     fs::File,
@@ -22,14 +21,39 @@ use std::{
     net::Ipv4Addr,
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
-    sync::{Arc, Mutex, mpsc},
+    sync::{mpsc, Arc, Mutex},
     time::{Duration, Instant},
 };
-use syncwave_platform::id::{IdGenerator, SnowflakeId, random_correlation_id};
+use syncwave_collaboration::rtc_lease_timings::{self, LeaseAuthorityTimings};
+use syncwave_platform::id::{random_correlation_id, IdGenerator, SnowflakeId};
 use tokio::{net::TcpListener, sync::oneshot};
 
 #[path = "media_soak_handoff.rs"]
 mod soak_handoff;
+
+#[derive(Serialize)]
+struct LeaseStageSample {
+    started_ms: i64,
+    elapsed_us: u64,
+    status: u16,
+    #[serde(flatten)]
+    timings: LeaseAuthorityTimings,
+}
+
+#[derive(Default)]
+struct LeaseSamples {
+    http: Vec<(u128, u16)>,
+    stages: Vec<LeaseStageSample>,
+}
+
+fn write_lease_stage_samples(path: &Path, samples: Vec<LeaseStageSample>) -> std::io::Result<()> {
+    let mut file = BufWriter::new(File::create(path)?);
+    for sample in samples {
+        serde_json::to_writer(&mut file, &sample).map_err(std::io::Error::other)?;
+        writeln!(&mut file)?;
+    }
+    file.flush()
+}
 
 fn reserve_udp_range(ip: Ipv4Addr, count: u16) -> (Vec<std::net::UdpSocket>, (u16, u16)) {
     use std::net::UdpSocket;
@@ -46,6 +70,30 @@ fn reserve_udp_range(ip: Ipv4Addr, count: u16) -> (Vec<std::net::UdpSocket>, (u1
         }
     }
     panic!("could not reserve isolated UDP ports for the media fixture");
+}
+
+fn reserve_ice_udp_range(ip: Ipv4Addr, count: u16) -> (Vec<std::net::UdpSocket>, (u16, u16)) {
+    use std::net::UdpSocket;
+    // Keep long fixture ranges below the default Windows dynamic port range.
+    const FIRST: u16 = 20_000;
+    const LAST: u16 = 47_999;
+    let blocks = (LAST - FIRST + 1) / count;
+    let seed = UdpSocket::bind((ip, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    for offset in 0..blocks {
+        let first = FIRST + ((seed % blocks + offset) % blocks) * count;
+        let last = first + count - 1;
+        if let Ok(sockets) = (first..=last)
+            .map(|port| UdpSocket::bind((ip, port)))
+            .collect::<Result<Vec<_>, _>>()
+        {
+            return (sockets, (first, last));
+        }
+    }
+    panic!("could not reserve a dedicated ICE UDP range for the fixture");
 }
 
 async fn record_node_metrics(
@@ -127,7 +175,11 @@ impl Profile {
     }
 
     fn seats(&self) -> usize {
-        if self.is_group() { 16 } else { 2 }
+        if self.is_group() {
+            16
+        } else {
+            2
+        }
     }
 
     fn is_group(&self) -> bool {
@@ -148,14 +200,21 @@ struct RoomGrant {
     room: usize,
     port: u16,
     media_ip: Ipv4Addr,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    media_udp_range: Option<(u16, u16)>,
     profile: &'static str,
     join_delay_ms: u64,
+    publish_delay_ms: u64,
     seat_join_parallel: u16,
     seat_publish_parallel: u16,
     worker_seat_limit: usize,
     defer_publish: bool,
     graceful_leave: bool,
     room_source_clock: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fixed_opus_rtp: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stagger_voice_clocks: Option<bool>,
     source_clock_seats: usize,
     soak_sample_seconds: u64,
     soak_retirable: bool,
@@ -295,6 +354,9 @@ impl Drop for LoadWorker {
 enum WorkerReadiness {
     Transport,
     Media,
+    SteadyArmed(i64),
+    SteadyStarted(i64),
+    SteadyRejected,
     SoakRetirementWindow {
         index: u64,
         passed: bool,
@@ -325,7 +387,7 @@ fn collect_load_output(
         let state = match safe {
             "SYNCWAVE_RTC_WORKER_TRANSPORT_READY" => Some(WorkerReadiness::Transport),
             "SYNCWAVE_RTC_WORKER_READY" => Some(WorkerReadiness::Media),
-            _ => None,
+            _ => steady_window_event(safe),
         };
         if let Some(state) = state {
             let _ = ready.send((index, state));
@@ -378,6 +440,19 @@ fn collect_load_output(
         }
     }
     (output, samples)
+}
+
+fn steady_window_event(line: &str) -> Option<WorkerReadiness> {
+    if line.starts_with("SYNCWAVE_RTC_BARRIER_ERROR ") {
+        return Some(WorkerReadiness::SteadyRejected);
+    }
+    if let Some(scheduled) = line.strip_prefix("SYNCWAVE_RTC_STEADY_ARMED scheduled_unix_ms=") {
+        return scheduled.parse().ok().map(WorkerReadiness::SteadyArmed);
+    }
+    line.strip_prefix("SYNCWAVE_RTC_STEADY_STARTED unix_ms=")?
+        .parse()
+        .ok()
+        .map(WorkerReadiness::SteadyStarted)
 }
 
 fn collect_worker_panics(stderr: std::process::ChildStderr) -> Vec<&'static str> {
@@ -488,6 +563,7 @@ fn run_load_workers(
     cycle: usize,
     defer_publish: bool,
     publish_spread_ms: i64,
+    room_publish_spread: bool,
     soak_started: Option<oneshot::Sender<bool>>,
     retirement: Option<SoakRetirement>,
     handoff: Option<soak_handoff::WorkerHandoff>,
@@ -539,34 +615,45 @@ fn run_load_workers(
     let mut announced = vec![false; workers];
     let mut transport_announced = vec![false; workers];
     let mut publish_released = !defer_publish;
-    let ready = loop {
+    let ready = 'preparing: loop {
         while let Ok((index, state)) = ready_rx.try_recv() {
             match state {
                 WorkerReadiness::Transport => transport_announced[index] = true,
                 WorkerReadiness::Media => announced[index] = true,
+                WorkerReadiness::SteadyArmed(_)
+                | WorkerReadiness::SteadyStarted(_)
+                | WorkerReadiness::SteadyRejected => {
+                    println!("rtc_capacity_steady_window premature_confirmation worker={index}");
+                    break 'preparing false;
+                }
                 WorkerReadiness::SoakRetirementWindow { .. } | WorkerReadiness::SoakRetired(_) => {
                     unreachable!("a soak sample cannot precede shared window scheduling")
                 }
             }
         }
         if !publish_released && transport_announced.iter().all(|value| *value) {
-            let Some(start) = schedule_workers(&mut drivers, publish_spread_ms) else {
+            let worker_spread_ms = if room_publish_spread {
+                0
+            } else {
+                publish_spread_ms
+            };
+            let Some(start) = schedule_workers(&mut drivers, worker_spread_ms) else {
                 println!("rtc_capacity_publish_window dispatch_failed");
                 break false;
             };
             println!(
                 "rtc_capacity_publish_window scheduled_unix_ms={start} load_workers={workers} spread_ms={publish_spread_ms}"
             );
+            if room_publish_spread {
+                println!("rtc_capacity_publish_scope scope=room window_ms={publish_spread_ms}");
+            }
             publish_released = true;
         }
         if announced.iter().all(|value| *value) {
-            let Some(start) = schedule_workers(&mut drivers, 0) else {
+            if !start_steady_window(&mut drivers, &ready_rx) {
                 break false;
-            };
-            println!("rtc_capacity_window scheduled_unix_ms={start} load_workers={workers}");
+            }
             if let Some(directory) = profile {
-                let wait = (start - chrono::Utc::now().timestamp_millis()).max(0) as u64;
-                std::thread::sleep(Duration::from_millis(wait));
                 std::fs::write(directory.join("begin-profile"), "start\n").unwrap();
             }
             break true;
@@ -760,6 +847,10 @@ fn retire_soak_room(
 
 fn schedule_workers(drivers: &mut [LoadWorker], spread_ms: i64) -> Option<i64> {
     let start = chrono::Utc::now().timestamp_millis() + 1000;
+    send_scheduled_window(drivers, start, spread_ms).then_some(start)
+}
+
+fn send_scheduled_window(drivers: &mut [LoadWorker], start: i64, spread_ms: i64) -> bool {
     let mut dispatched = true;
     let slots = drivers.len().saturating_sub(1).max(1) as i64;
     for (index, driver) in drivers.iter_mut().enumerate() {
@@ -770,7 +861,89 @@ fn schedule_workers(drivers: &mut [LoadWorker], spread_ms: i64) -> Option<i64> {
                 .is_ok()
         });
     }
-    dispatched.then_some(start)
+    dispatched
+}
+
+const STEADY_WINDOW_LEAD: Duration = Duration::from_secs(6);
+const STEADY_WINDOW_REPORT_GRACE: Duration = Duration::from_millis(750);
+const STEADY_WINDOW_TOLERANCE_MS: u64 = 250;
+
+fn start_steady_window(
+    drivers: &mut [LoadWorker],
+    events: &mpsc::Receiver<(usize, WorkerReadiness)>,
+) -> bool {
+    let end = Instant::now() + STEADY_WINDOW_LEAD + STEADY_WINDOW_REPORT_GRACE;
+    let start = chrono::Utc::now().timestamp_millis() + STEADY_WINDOW_LEAD.as_millis() as i64;
+    if !send_scheduled_window(drivers, start, 0) {
+        println!("rtc_capacity_steady_window dispatch_failed");
+        return false;
+    }
+    println!(
+        "rtc_capacity_window scheduled_unix_ms={start} load_workers={}",
+        drivers.len()
+    );
+    let mut states = vec![SteadyWindowState::Waiting; drivers.len()];
+    while !states
+        .iter()
+        .all(|state| *state == SteadyWindowState::Started)
+    {
+        let Ok((worker, event)) =
+            events.recv_timeout(end.saturating_duration_since(Instant::now()))
+        else {
+            println!("rtc_capacity_steady_window confirmation_timeout");
+            return false;
+        };
+        if !states
+            .get_mut(worker)
+            .is_some_and(|state| state.apply(event, start))
+        {
+            println!("rtc_capacity_steady_window confirmation_rejected worker={worker}");
+            return false;
+        }
+    }
+    println!(
+        "rtc_capacity_steady_window confirmed_unix_ms={start} load_workers={}",
+        drivers.len()
+    );
+    true
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SteadyWindowState {
+    Waiting,
+    Armed,
+    Started,
+}
+
+impl SteadyWindowState {
+    fn apply(&mut self, event: WorkerReadiness, start: i64) -> bool {
+        match (*self, event) {
+            (Self::Waiting, WorkerReadiness::SteadyArmed(target)) if target == start => {
+                *self = Self::Armed;
+            }
+            (Self::Armed, WorkerReadiness::SteadyStarted(actual))
+                if start.abs_diff(actual) <= STEADY_WINDOW_TOLERANCE_MS =>
+            {
+                *self = Self::Started;
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+#[test]
+fn steady_window_requires_the_right_arming_and_an_in_tolerance_start() {
+    let start = 10_000;
+    let mut state = SteadyWindowState::Waiting;
+    assert!(!state.apply(WorkerReadiness::SteadyStarted(start), start));
+    assert!(!state.apply(WorkerReadiness::SteadyArmed(start + 1), start));
+    assert!(state.apply(WorkerReadiness::SteadyArmed(start), start));
+    assert!(!state.apply(WorkerReadiness::SteadyArmed(start), start));
+    assert!(!state.apply(WorkerReadiness::SteadyStarted(start + 251), start));
+    assert!(!state.apply(WorkerReadiness::SteadyStarted(start - 251), start));
+    assert!(state.apply(WorkerReadiness::SteadyStarted(start + 250), start));
+    assert!(!state.apply(WorkerReadiness::SteadyStarted(start), start));
 }
 
 fn record_load_targets(drivers: &[LoadWorker], process_ids: [u32; 2], local: bool, cycle: usize) {
@@ -795,6 +968,32 @@ struct LoadRoom {
     id: SnowflakeId,
     profile: Profile,
     members: Vec<EndpointSession>,
+    expected_node: Option<&'static str>,
+}
+
+fn capacity_room_id(ids: &IdGenerator, expected: Option<&str>) -> SnowflakeId {
+    use sha2::{Digest, Sha256};
+
+    let Some(expected) = expected else {
+        return ids.next().unwrap();
+    };
+    // Match the pinned Collaboration initial placement, then verify against
+    // each real call's authority state. This only selects fixture inputs.
+    for _ in 0..128 {
+        let id = ids.next().unwrap();
+        let text = id.to_string();
+        let selected = ["p0-a", "p0-b"].into_iter().max_by_key(|node| {
+            let mut digest = Sha256::new();
+            digest.update(text.as_bytes());
+            digest.update(b":");
+            digest.update(node.as_bytes());
+            (digest.finalize(), *node)
+        });
+        if selected == Some(expected) {
+            return id;
+        }
+    }
+    panic!("the fixture could not prepare a room for its planned media node");
 }
 
 async fn seed_room(pool: &PgPool, room: &LoadRoom) {
@@ -850,12 +1049,10 @@ async fn create_load_call(http: &Client, authority: &str, room: &LoadRoom) -> Op
         "media_kind": room.profile.media_kind(),
     });
     if room.profile.is_group() {
-        command["invite_user_ids"] = json!(
-            room.members[1..]
-                .iter()
-                .map(|actor| actor.user)
-                .collect::<Vec<_>>()
-        );
+        command["invite_user_ids"] = json!(room.members[1..]
+            .iter()
+            .map(|actor| actor.user)
+            .collect::<Vec<_>>());
     }
     let response = http
         .post(format!("{authority}/v1/rooms/{}/calls", room.id))
@@ -1004,7 +1201,7 @@ fn rtc_reclamation_gauges_must_be_present() {
     );
 }
 
-async fn measure_reclamation(http: &Client, ports: [u16; 2]) {
+async fn measure_reclamation(http: &Client, ports: [u16; 2]) -> bool {
     let started = Instant::now();
     println!(
         "rtc_capacity_reclamation_started utc={}",
@@ -1036,11 +1233,15 @@ async fn measure_reclamation(http: &Client, ports: [u16; 2]) {
         "rtc_capacity_reclamation_last rooms_and_participants={last_metrics:?} utc={}",
         chrono::Utc::now().to_rfc3339()
     );
-    result.expect("media room reclamation was not observed");
+    if result.is_err() {
+        println!("rtc_capacity_reclamation_timeout media_nodes=2");
+        return false;
+    }
     println!(
         "rtc_capacity_reclaimed media_nodes=2 rooms=0 participants=0 wait_ms={}",
         started.elapsed().as_millis()
     );
+    true
 }
 
 async fn verify_join_receipts(
@@ -1049,36 +1250,55 @@ async fn verify_join_receipts(
     expected_seats: i64,
     cycle: usize,
 ) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let (connected, joined, applied) = loop {
-        let connected: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM rtc_calls WHERE id=ANY($1) AND connected_at IS NOT NULL",
-        )
-        .bind(calls)
-        .fetch_one(pool)
-        .await
-        .unwrap();
-        let (joined, applied): (i64, i64) = sqlx::query_as(
-            "SELECT count(DISTINCT (r.call_id,r.participant_id)), \
-             count(DISTINCT (r.call_id,r.participant_id)) FILTER (WHERE m.provider_sid=r.provider_sid) \
-             FROM rtc_media_event_receipts r \
-             JOIN rtc_calls c ON c.id=r.call_id AND c.media_node_id=r.node_id AND c.room_generation=r.room_generation \
-             LEFT JOIN rtc_call_members m ON m.call_id=r.call_id AND m.participant_id=r.participant_id AND m.seat_generation=r.seat_generation \
-             WHERE r.call_id=ANY($1) AND r.joined",
-        ).bind(calls).fetch_one(pool).await.unwrap();
-        if (connected == calls.len() as i64
-            && joined == expected_seats
-            && applied == expected_seats)
-            || Instant::now() >= deadline
-        {
-            break (connected, joined, applied);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut last_counts = None;
+    let result = tokio::time::timeout_at(deadline, async {
+        loop {
+            let connected: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM rtc_calls WHERE id=ANY($1) AND connected_at IS NOT NULL",
+            )
+            .bind(calls)
+            .fetch_one(pool)
+            .await?;
+            let (joined, applied): (i64, i64) = sqlx::query_as(
+                "SELECT count(DISTINCT (r.call_id,r.participant_id)), \
+                 count(DISTINCT (r.call_id,r.participant_id)) FILTER (WHERE m.provider_sid=r.provider_sid) \
+                 FROM rtc_media_event_receipts r \
+                 JOIN rtc_calls c ON c.id=r.call_id AND c.media_node_id=r.node_id AND c.room_generation=r.room_generation \
+                 LEFT JOIN rtc_call_members m ON m.call_id=r.call_id AND m.participant_id=r.participant_id AND m.seat_generation=r.seat_generation \
+                 WHERE r.call_id=ANY($1) AND r.joined",
+            )
+            .bind(calls)
+            .fetch_one(pool)
+            .await?;
+            last_counts = Some((connected, joined, applied));
+            if connected == calls.len() as i64 && joined == expected_seats && applied == expected_seats {
+                return Ok::<(), sqlx::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    })
+    .await;
+    if let Some((connected, joined, applied)) = last_counts {
+        println!(
+            "rtc_capacity_callbacks cycle={cycle} calls_connected={connected} seats_joined={joined} expected_seats={expected_seats} seats_applied={applied}"
+        );
+    }
+    let reason = match result {
+        Ok(Ok(())) => return true,
+        Ok(Err(sqlx::Error::PoolTimedOut)) => "pool_timeout",
+        Ok(Err(_)) => "query_failed",
+        Err(_) => "deadline",
     };
-    println!(
-        "rtc_capacity_callbacks cycle={cycle} calls_connected={connected} seats_joined={joined} expected_seats={expected_seats} seats_applied={applied}"
-    );
-    connected == calls.len() as i64 && joined == expected_seats && applied == expected_seats
+    println!("rtc_capacity_callbacks_unavailable cycle={cycle} reason={reason}");
+    false
+}
+
+#[tokio::test]
+async fn closed_receipt_pool_returns_a_capacity_failure() {
+    let pool = PgPool::connect_lazy("postgres://127.0.0.1/syncwave_rtc_aborted_fixture").unwrap();
+    pool.close().await;
+    assert!(!verify_join_receipts(&pool, &[], 1, 1).await);
 }
 
 pub(super) async fn verify(
@@ -1091,8 +1311,8 @@ pub(super) async fn verify(
     let churn = std::env::var("SYNCWAVE_RTC_MEDIA_CHURN_ROUNDS")
         .ok()
         .map(|value| value.parse::<usize>().unwrap());
-    let profiles = if churn.is_some() {
-        let mix = required("SYNCWAVE_RTC_MEDIA_LOAD_MIX");
+    let mix = churn.and_then(|_| std::env::var("SYNCWAVE_RTC_MEDIA_LOAD_MIX").ok());
+    let profiles = if let Some(mix) = mix {
         let counts: Vec<usize> = mix.split(',').map(|value| value.parse().unwrap()).collect();
         assert_eq!(counts.len(), 3);
         [Profile::DirectAudio, Profile::DirectVideo, Profile::Group]
@@ -1116,6 +1336,12 @@ pub(super) async fn verify(
         std::env::var("SYNCWAVE_RTC_MEDIA_GRACEFUL_LEAVE").as_deref() == Ok("true");
     let room_source_clock =
         std::env::var("SYNCWAVE_RTC_MEDIA_ROOM_SOURCE_CLOCK").as_deref() == Ok("true");
+    let fixed_opus_rtp = (std::env::var("SYNCWAVE_RTC_MEDIA_FIXED_OPUS_RTP").as_deref()
+        == Ok("true"))
+    .then_some(true);
+    let stagger_voice_clocks =
+        (std::env::var("SYNCWAVE_RTC_MEDIA_STAGGER_VOICE_CLOCKS").as_deref() == Ok("true"))
+            .then_some(true);
     let source_clock_seats = std::env::var("SYNCWAVE_RTC_MEDIA_SOURCE_CLOCK_SEATS")
         .ok()
         .map_or(16, |value| value.parse::<usize>().unwrap());
@@ -1124,6 +1350,9 @@ pub(super) async fn verify(
         .ok()
         .map_or(0, |value| value.parse::<i64>().unwrap());
     assert!((0..=1800).contains(&publish_spread_ms));
+    let room_publish_spread =
+        std::env::var("SYNCWAVE_RTC_MEDIA_SPREAD_ROOM_PUBLISH").as_deref() == Ok("true");
+    assert!(!room_publish_spread || (defer_publish && publish_spread_ms > 0));
     let seat_join_parallel = std::env::var("SYNCWAVE_RTC_MEDIA_SEAT_JOIN_PARALLEL")
         .ok()
         .map_or(1, |value| value.parse::<u16>().unwrap());
@@ -1193,12 +1422,28 @@ pub(super) async fn verify(
         .collect::<Vec<_>>()
         .await;
     let mut actors = actors.into_iter();
+    let balanced_profiles =
+        std::env::var("SYNCWAVE_RTC_MEDIA_BALANCE_NODE_PROFILES").as_deref() == Ok("true");
+    assert!(
+        !balanced_profiles || churn.is_some(),
+        "profile balance requires real call placement"
+    );
+    let mut profile_counts = std::collections::BTreeMap::<&str, usize>::new();
     let mut load_rooms: Vec<_> = profiles
         .into_iter()
-        .map(|profile| LoadRoom {
-            id: ids.next().unwrap(),
-            profile,
-            members: actors.by_ref().take(profile.seats()).collect(),
+        .map(|profile| {
+            let expected_node = balanced_profiles.then(|| {
+                let count = profile_counts.entry(profile.name()).or_default();
+                let node = ["p0-a", "p0-b"][*count % 2];
+                *count += 1;
+                node
+            });
+            LoadRoom {
+                id: capacity_room_id(ids, expected_node),
+                profile,
+                members: actors.by_ref().take(profile.seats()).collect(),
+                expected_node,
+            }
         })
         .collect();
     for room in &load_rooms {
@@ -1210,10 +1455,12 @@ pub(super) async fn verify(
             .buffered(8)
             .collect()
             .await;
+        let expected_node = load_rooms[retirement.unwrap().room].expected_node;
         let room = LoadRoom {
-            id: ids.next().unwrap(),
+            id: capacity_room_id(ids, expected_node),
             profile,
             members,
+            expected_node,
         };
         seed_room(pool, &room).await;
         Some(room)
@@ -1224,7 +1471,10 @@ pub(super) async fn verify(
     let authority = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let authority_url = format!("http://{}", authority.local_addr().unwrap());
     let webhook_url = format!("{authority_url}{MEDIA_EVENTS_URI}");
-    let lease_timings = Arc::new(Mutex::new(Vec::new()));
+    let profile_directory =
+        std::env::var_os("SYNCWAVE_RTC_FIXTURE_PROFILE_DIRECTORY").map(std::path::PathBuf::from);
+    let record_stages = profile_directory.is_some();
+    let lease_timings = Arc::new(Mutex::new(LeaseSamples::default()));
     let recorder = Arc::clone(&lease_timings);
     let router = app
         .clone()
@@ -1232,13 +1482,28 @@ pub(super) async fn verify(
             let recorder = Arc::clone(&recorder);
             async move {
                 let record = request.uri().path() == "/internal/v1/rtc/lease-checks";
+                if !record {
+                    return next.run(request).await;
+                }
                 let started = Instant::now();
-                let response = next.run(request).await;
-                if record {
-                    recorder
-                        .lock()
-                        .unwrap()
-                        .push((started.elapsed().as_micros(), response.status().as_u16()));
+                let (response, stages) = if record_stages {
+                    let started_ms = chrono::Utc::now().timestamp_millis();
+                    let (response, timings) = rtc_lease_timings::observe(next.run(request)).await;
+                    (response, Some((started_ms, timings)))
+                } else {
+                    (next.run(request).await, None)
+                };
+                let elapsed_us = started.elapsed().as_micros();
+                let status = response.status().as_u16();
+                let mut recorder = recorder.lock().unwrap();
+                recorder.http.push((elapsed_us, status));
+                if let Some((started_ms, timings)) = stages {
+                    recorder.stages.push(LeaseStageSample {
+                        started_ms,
+                        elapsed_us: elapsed_us as u64,
+                        status,
+                        timings,
+                    });
                 }
                 response
             }
@@ -1250,8 +1515,6 @@ pub(super) async fn verify(
         .each_ref()
         .map(|listener| listener.local_addr().unwrap().port());
     drop(reserved);
-    let profile_directory =
-        std::env::var_os("SYNCWAVE_RTC_FIXTURE_PROFILE_DIRECTORY").map(std::path::PathBuf::from);
     let profile_names =
         ["sfu-a", "sfu-b"].map(|node| profile_directory.as_ref().map(|dir| dir.join(node)));
     let node_go_procs = std::env::var("SYNCWAVE_RTC_MEDIA_NODE_GO_PROCS")
@@ -1261,10 +1524,21 @@ pub(super) async fn verify(
         .parse()
         .unwrap();
     assert!((1..=32).contains(&udp_sockets));
-    let [
-        (first_reservation, first_udp),
-        (second_reservation, second_udp),
-    ] = [0, 1].map(|_| reserve_udp_range(media_ip.unwrap_or(Ipv4Addr::LOCALHOST), udp_sockets));
+    let ice_ports = std::env::var("SYNCWAVE_RTC_MEDIA_LOAD_ICE_PORTS")
+        .ok()
+        .map(|value| value.parse::<u16>().unwrap());
+    if let Some(count) = ice_ports {
+        assert!((32..=1024).contains(&count));
+    }
+    let reserve = || {
+        let ip = media_ip.unwrap_or(Ipv4Addr::LOCALHOST);
+        match ice_ports {
+            Some(count) => reserve_ice_udp_range(ip, count),
+            None => reserve_udp_range(ip, udp_sockets),
+        }
+    };
+    let [(first_reservation, first_udp), (second_reservation, second_udp)] = [reserve(), reserve()];
+    let ice_ranges = [first_udp, second_udp].map(|range| ice_ports.is_some().then_some(range));
     drop(first_reservation);
     let mut first = CandidateNode::start_configured(
         &binary,
@@ -1273,7 +1547,8 @@ pub(super) async fn verify(
         CandidateFixtureOptions {
             metrics_port: Some(ports[0]),
             profile: profile_names[0].as_deref().map(|name| (name, seconds)),
-            udp_range: Some(first_udp),
+            udp_range: ice_ports.is_none().then_some(first_udp),
+            ice_udp_range: ice_ranges[0],
             go_procs: node_go_procs,
             cpu_affinity: affinity.as_ref().map(|mask| ("sfu-a", mask.nodes[0])),
             media_ip,
@@ -1289,7 +1564,8 @@ pub(super) async fn verify(
         CandidateFixtureOptions {
             metrics_port: Some(ports[1]),
             profile: profile_names[1].as_deref().map(|name| (name, seconds)),
-            udp_range: Some(second_udp),
+            udp_range: ice_ports.is_none().then_some(second_udp),
+            ice_udp_range: ice_ranges[1],
             go_procs: node_go_procs,
             cpu_affinity: affinity.as_ref().map(|mask| ("sfu-b", mask.nodes[1])),
             media_ip,
@@ -1299,8 +1575,14 @@ pub(super) async fn verify(
     );
     first.ready(&http).await;
     second.ready(&http).await;
+    let udp_mode = if ice_ports.is_some() {
+        "dedicated-ice"
+    } else {
+        "mux"
+    };
+    let port_count = ice_ports.unwrap_or(udp_sockets);
     println!(
-        "rtc_capacity_udp_sockets count_per_node={udp_sockets} first={}-{} second={}-{}",
+        "rtc_capacity_udp_sockets mode={udp_mode} count_per_node={port_count} first={}-{} second={}-{}",
         first_udp.0, first_udp.1, second_udp.0, second_udp.1
     );
 
@@ -1358,6 +1640,7 @@ pub(super) async fn verify(
                 cycle,
                 defer_publish,
                 publish_spread_ms,
+                room_publish_spread,
                 soak_started,
                 retirement,
                 worker_handoff,
@@ -1387,6 +1670,10 @@ pub(super) async fn verify(
                                 .fetch_one(pool)
                                 .await
                                 .unwrap();
+                        if let Some(expected) = room.expected_node {
+                            assert_eq!(node, expected, "fixture {index} authority placement differs");
+                            println!("rtc_capacity_profile_placement room={index} profile={} node={node}", room.profile.name());
+                        }
                         let port = match node.as_str() {
                             "p0-a" => signal_ports[0],
                             "p0-b" => signal_ports[1],
@@ -1432,16 +1719,25 @@ pub(super) async fn verify(
                             room: index,
                             port,
                             media_ip: media_ip.unwrap_or(Ipv4Addr::LOCALHOST),
+                            media_udp_range: ice_ranges[usize::from(port != signal_ports[0])],
                             profile: room.profile.name(),
                             // The fixed permutation interleaves the contiguous profile groups.
                             join_delay_ms: ((index * 127) % rooms) as u64 * join_ramp_ms
                                 / rooms as u64,
+                            publish_delay_ms: if room_publish_spread {
+                                ((index * 127) % rooms) as u64 * publish_spread_ms as u64
+                                    / rooms as u64
+                            } else {
+                                0
+                            },
                             seat_join_parallel,
                             seat_publish_parallel,
                             worker_seat_limit: (128 / workers).min(32),
                             defer_publish,
                             graceful_leave,
                             room_source_clock,
+                            fixed_opus_rtp,
+                            stagger_voice_clocks,
                             source_clock_seats,
                             soak_sample_seconds,
                             soak_retirable: retirement.is_some_and(|target| target.room == index),
@@ -1498,6 +1794,7 @@ pub(super) async fn verify(
             identity,
             authority: base,
             signal_ports,
+            ice_ranges,
             seconds,
             cycle,
         };
@@ -1510,14 +1807,18 @@ pub(super) async fn verify(
                     room: target.room,
                     port: 0, // The real call placement determines the signaling endpoint.
                     media_ip: media_ip.unwrap_or(Ipv4Addr::LOCALHOST),
+                    media_udp_range: None, // Filled alongside authoritative signaling placement.
                     profile: load_rooms[target.room].profile.name(),
                     join_delay_ms: 0,
+                    publish_delay_ms: 0,
                     seat_join_parallel,
                     seat_publish_parallel,
                     worker_seat_limit: 32,
                     defer_publish,
                     graceful_leave,
                     room_source_clock,
+                    fixed_opus_rtp,
+                    stagger_voice_clocks,
                     source_clock_seats,
                     soak_sample_seconds,
                     soak_retirable: false,
@@ -1547,8 +1848,11 @@ pub(super) async fn verify(
             succeeded &= verify_join_receipts(pool, &calls, expected_seats, cycle).await;
         }
 
+        let LeaseSamples {
+            http: mut timings,
+            stages,
+        } = std::mem::take(&mut *lease_timings.lock().unwrap());
         {
-            let mut timings = std::mem::take(&mut *lease_timings.lock().unwrap());
             timings.sort_unstable();
             let p99 = if timings.is_empty() {
                 0
@@ -1569,18 +1873,36 @@ pub(super) async fn verify(
                 println!("rtc_capacity_lease_statuses cycle={cycle} statuses={statuses:?}");
             }
         }
+        if let Some(directory) = &profile_directory {
+            let file = directory.join(format!("authority-lease-stages-{cycle}.jsonl"));
+            if let Err(error) = write_lease_stage_samples(&file, stages) {
+                println!(
+                    "rtc_capacity_lease_stage_write_failed cycle={cycle} kind={:?}",
+                    error.kind()
+                );
+                succeeded = false;
+            }
+        }
         if churn.is_some() && (!media_ok || !succeeded) {
-            let states: Vec<(String, String, i64)> = sqlx::query_as(
-                "SELECT state, COALESCE(end_reason,'-'), count(*) FROM rtc_calls WHERE id=ANY($1) GROUP BY 1,2 ORDER BY 1,2",
-            ).bind(&calls).fetch_all(pool).await.unwrap();
-            let missing: Vec<(String, i64)> = sqlx::query_as(
-                "SELECT m.state, count(*) FROM rtc_call_members m WHERE m.call_id=ANY($1) \
-                 AND NOT EXISTS(SELECT 1 FROM rtc_media_event_receipts r WHERE r.call_id=m.call_id AND r.participant_id=m.participant_id AND r.joined) \
-                 GROUP BY 1 ORDER BY 1",
-            ).bind(&calls).fetch_all(pool).await.unwrap();
-            println!(
-                "rtc_capacity_pre_cleanup cycle={cycle} calls={states:?} seats_without_join_receipt={missing:?}"
-            );
+            let diagnostic = tokio::time::timeout(Duration::from_secs(5), async {
+                let states: Vec<(String, String, i64)> = sqlx::query_as(
+                    "SELECT state, COALESCE(end_reason,'-'), count(*) FROM rtc_calls WHERE id=ANY($1) GROUP BY 1,2 ORDER BY 1,2",
+                ).bind(&calls).fetch_all(pool).await?;
+                let missing: Vec<(String, i64)> = sqlx::query_as(
+                    "SELECT m.state, count(*) FROM rtc_call_members m WHERE m.call_id=ANY($1) \
+                     AND NOT EXISTS(SELECT 1 FROM rtc_media_event_receipts r WHERE r.call_id=m.call_id AND r.participant_id=m.participant_id AND r.joined) \
+                     GROUP BY 1 ORDER BY 1",
+                ).bind(&calls).fetch_all(pool).await?;
+                Ok::<_, sqlx::Error>((states, missing))
+            })
+            .await;
+            if let Ok(Ok((states, missing))) = diagnostic {
+                println!(
+                    "rtc_capacity_pre_cleanup cycle={cycle} calls={states:?} seats_without_join_receipt={missing:?}"
+                );
+            } else {
+                println!("rtc_capacity_pre_cleanup_unavailable cycle={cycle}");
+            }
         }
         if soak_sample_seconds > 0 {
             refresh_load_accounts(http, identity, &mut load_rooms).await;
@@ -1607,30 +1929,31 @@ pub(super) async fn verify(
             *end_statuses.entry(status.unwrap_or(0)).or_insert(0) += 1;
         }
         println!("rtc_capacity_end_commands cycle={cycle} statuses={end_statuses:?}");
-        let ended: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM rtc_calls WHERE id=ANY($1) AND state='ended'")
-                .bind(&calls)
-                .fetch_one(pool)
-                .await
-                .unwrap();
-        let slots: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM rtc_user_slots WHERE call_id=ANY($1)")
-                .bind(&calls)
-                .fetch_one(pool)
-                .await
-                .unwrap();
-        println!("rtc_capacity_cleanup ended={ended} slots_remaining={slots}");
+        let cleanup = tokio::time::timeout(
+            Duration::from_secs(5),
+            sqlx::query_as::<_, (i64, i64)>(
+                "SELECT (SELECT count(*) FROM rtc_calls WHERE id=ANY($1) AND state='ended'), \
+                        (SELECT count(*) FROM rtc_user_slots WHERE call_id=ANY($1))",
+            )
+            .bind(&calls)
+            .fetch_one(pool),
+        )
+        .await;
+        let cleanup_valid = if let Ok(Ok((ended, slots))) = cleanup {
+            println!("rtc_capacity_cleanup ended={ended} slots_remaining={slots}");
+            ended == rooms as i64 && slots == 0
+        } else {
+            println!("rtc_capacity_cleanup_unavailable cycle={cycle}");
+            false
+        };
         println!("rtc_capacity_cycle_end cycle={cycle} media_ok={media_ok}");
-        succeeded &= media_ok
-            && ended == rooms as i64
-            && slots == 0
-            && end_statuses.get(&200) == Some(&rooms);
+        succeeded &= media_ok && cleanup_valid && end_statuses.get(&200) == Some(&rooms);
         if !succeeded {
             break;
         }
     }
     if churn.is_some() {
-        measure_reclamation(&http, ports).await;
+        succeeded &= measure_reclamation(&http, ports).await;
     }
     stop_metrics.send(()).unwrap();
     metric_task.await.unwrap();

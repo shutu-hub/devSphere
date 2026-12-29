@@ -71,7 +71,7 @@ v1 同 SID 软恢复独立核对信令与实际 Opus。两席双向解码后终�
 | ListParticipants / GetParticipant | `room#1`，单人读取还接收 `identity#2` | `EnsureAdminPermission` 绑定房间，测试当前参与者、缺失身份、错房权限和跨房夹具。 |
 | RemoveParticipant | `room#1`、`identity#2`、`revoke_token_ts#3` | 管理房间授权后分别观察原凭证、刷新凭证、显式撤销截止和重复移除的效果。加固 Go/Rust 的存量媒体续租及停流按 O02 额外验证。 |
 | MutePublishedTrack | `room#1`、`identity#2`、`track_sid#3`、`muted#4` | 房间管理授权，核对告知发布者、接收端停流、取消静音、缺席和权限不足。原版默认管理解除静音为 `failed_precondition`，发布者主动解除静音恢复 RTP。 |
-| UpdateParticipant | `room#1`、`identity#2`、`metadata#3`、`permission#4`，同消息包含 name 和 attributes | 房间管理授权，核对权限变更前后的实际发布、订阅和房间元数据字段。使用合法、超限及错房输入。 |
+| UpdateParticipant | `room#1`、`identity#2`、`metadata#3`、`permission#4`、`name#5`、`attributes#6` | 房间管理授权，核对权限变更前后的实际发布、订阅和参与者字段。使用合法、超限及错房输入。 |
 | UpdateSubscriptions | `room#1`、`identity#2`、`track_sids#3`、`subscribe#4`、`participant_tracks#5` | 房间管理授权，验证名单、撤销、已经取消或不存在的轨道与 RTP 收敛。 |
 | UpdateRoomMetadata | `room#1`、`metadata#2` | 房间管理授权，比较 `Room` 返回与房间更新事件，验证空、超限和错房。 |
 | SendData / PerformRpc | `SendDataRequest` 的收件身份、topic 和 nonce，或 RPC 的目标、method、payload 与时限 | 上游要求房间管理授权。原版已向指定参与者投递可靠数据，并用浏览器 SDK 完成 RPC 往返。无目标身份为 `invalid_argument`，目标无路由为 `unavailable`，未注册方法为 `invalid_argument` / SDK 错误 `1400`。同频产品当前禁止用户数据发布，公开路径用拒绝夹具验证。 |
@@ -81,4 +81,4 @@ v1 同 SID 软恢复独立核对信令与实际 Opus。两席双向解码后终�
 
 [原版 Go RoomService 参考行为](../../../docs/engineering/evidence/rtc-rust-sfu/20261220-roomservice-baseline/REPORT.md) 已记录参会凭证对 14 项管理方法的拒绝、跨房管理边界、房间生命周期、实际 Opus 的订阅及撤销、管理静音和移除、定向数据及浏览器 RPC。后续补齐并发和可恢复错误，再执行加固 Go / Rust 差分。
 
-[Rust RoomService 首批只读实测](../../../docs/engineering/evidence/rtc-rust-sfu/20261222-r1-private-roomservice/REPORT.md) 记录官方 Protobuf 和 JSON Twirp 客户端经环回监听访问 `ListRooms`、`ListParticipants`、`GetParticipant`，覆盖真实 Active 参与者、已发布轨、命名过滤、错房管理与参会凭证拒绝、撤权后的移除及信令口 404。其余方法继续纳入 S03。
+[Rust RoomService 首批只读实测](../../../docs/engineering/evidence/rtc-rust-sfu/20261222-r1-private-roomservice/REPORT.md) 记录官方 Protobuf 和 JSON Twirp 客户端经环回监听访问 `ListRooms`、`ListParticipants`、`GetParticipant`，覆盖真实 Active 参与者、已发布轨、命名过滤、错房管理与参会凭证拒绝、撤权后的移除及信令口 404。写入操作与权限的行为边界见 [房间管理设计](design.md#s03-私有-roomservice)。

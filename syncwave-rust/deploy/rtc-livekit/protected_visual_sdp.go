@@ -1,4 +1,3 @@
-// Compiled into the pinned LiveKit RTC package by the protected candidate overlay.
 package rtc
 
 import (

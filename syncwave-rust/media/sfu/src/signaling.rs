@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     io::Read,
+    sync::Arc,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -15,7 +16,10 @@ use serde::Deserialize;
 use sha2::Sha256;
 use syncwave_platform::SafeError;
 
-use crate::authority::{Authority, LeaseScope};
+use crate::{
+    authority::{Authority, LeaseScope},
+    rooms::Rooms,
+};
 
 #[allow(dead_code)]
 pub(crate) mod livekit {
@@ -23,7 +27,11 @@ pub(crate) mod livekit {
 }
 
 const REQUEST_LIMIT: usize = 1024 * 1024;
-const SIGNAL_REFRESH_SECONDS: u64 = 30;
+pub(crate) const MEDIA_GRANT_SECONDS: u64 = 30;
+
+pub(crate) fn unix_seconds() -> Option<u64> {
+    Some(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs())
+}
 
 #[derive(Clone, Copy)]
 pub enum Rejection {
@@ -74,6 +82,8 @@ pub(crate) struct Admission {
     pub identity: String,
     pub permission: livekit::ParticipantPermission,
     pub scope: LeaseScope,
+    pub issued_at: u64,
+    pub expires_at: u64,
     pub deadline: Instant,
     pub request: Option<livekit::JoinRequest>,
 }
@@ -110,7 +120,7 @@ impl GrantVerifier {
         key.verify_slice(&URL_SAFE_NO_PAD.decode(signature).ok()?)
             .ok()?;
         let claims: Claims = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(body).ok()?).ok()?;
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+        let now = unix_seconds()?;
         if claims.iss != self.issuer
             || claims.exp <= now
             || claims.nbf.is_some_and(|start| start > now)
@@ -134,13 +144,20 @@ impl GrantVerifier {
 pub struct Preflight {
     grants: GrantVerifier,
     authority: Authority,
+    rooms: Arc<Rooms>,
 }
 
 impl Preflight {
-    pub fn new(issuer: String, secret: &str, authority: Authority) -> Result<Self, SafeError> {
+    pub fn new(
+        issuer: String,
+        secret: &str,
+        authority: Authority,
+        rooms: Arc<Rooms>,
+    ) -> Result<Self, SafeError> {
         Ok(Self {
             grants: GrantVerifier::new(issuer, secret)?,
             authority,
+            rooms,
         })
     }
 
@@ -159,16 +176,16 @@ impl Preflight {
         self.authority.lease(scope).await
     }
 
-    pub fn refresh_grant(&self, admission: &Admission) -> Result<String, SafeError> {
+    pub fn refresh_grant(
+        &self,
+        admission: &Admission,
+        permission: &livekit::ParticipantPermission,
+        now: u64,
+    ) -> Result<String, SafeError> {
         let unavailable = || SafeError("sfu_signal_refresh_failed");
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| unavailable())?
-            .as_secs();
         let expires = now
-            .checked_add(SIGNAL_REFRESH_SECONDS)
+            .checked_add(MEDIA_GRANT_SECONDS)
             .ok_or_else(unavailable)?;
-        let permission = &admission.permission;
         let sources: Vec<_> = permission
             .can_publish_sources
             .iter()
@@ -212,11 +229,20 @@ impl Preflight {
             None => query_token.as_deref(),
         }
         .ok_or(Rejection::Unauthorized)?;
-        let Claims { sub, video, .. } = self.grants.verify(token).ok_or(Rejection::Unauthorized)?;
+        let Claims {
+            sub,
+            video,
+            nbf,
+            exp,
+            ..
+        } = self.grants.verify(token).ok_or(Rejection::Unauthorized)?;
         let grant = video.ok_or(Rejection::Unauthorized)?;
         if !grant.room_join {
             return Err(Rejection::Forbidden);
         }
+        let issued_at = nbf
+            .filter(|issued| exp > *issued && exp - *issued <= MEDIA_GRANT_SECONDS)
+            .ok_or(Rejection::Unauthorized)?;
         let scope = LeaseScope::parse(&grant.room, &sub).ok_or(Rejection::Forbidden)?;
         let deadline = self
             .authority
@@ -224,6 +250,12 @@ impl Preflight {
             .await
             .map_err(|_| Rejection::Unavailable)?
             .ok_or(Rejection::Forbidden)?;
+        if self.rooms.grant_revoked(scope, issued_at) {
+            return Err(Rejection::Forbidden);
+        }
+        if unix_seconds().is_none_or(|now| now >= exp) {
+            return Err(Rejection::Unauthorized);
+        }
 
         let (requested_metadata, publish_suffix, request) =
             if let Some(encoded) = read("join_request").filter(|value| !value.is_empty()) {
@@ -284,6 +316,8 @@ impl Preflight {
                 ..Default::default()
             },
             scope,
+            issued_at,
+            expires_at: exp,
             deadline,
             request,
         })

@@ -25,7 +25,7 @@ struct Connection {
     room: String,
     identity: String,
     sid: String,
-    joined_ms: u64,
+    joined_ms: i64,
 }
 
 pub(crate) struct ConnectedWebhook {
@@ -85,12 +85,13 @@ impl MediaWebhook {
         room: String,
         identity: String,
         sid: String,
+        joined_ms: i64,
     ) -> ConnectedWebhook {
         let connection = Arc::new(Connection {
             room,
             identity,
             sid,
-            joined_ms: wall_millis(),
+            joined_ms,
         });
         let client = self.clone();
         let joined = connection.clone();

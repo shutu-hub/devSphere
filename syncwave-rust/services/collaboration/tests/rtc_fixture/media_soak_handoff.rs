@@ -1,5 +1,5 @@
 use super::{
-    accept_load_call, create_load_call, schedule_workers, start_load_worker,
+    accept_load_call, create_load_call, schedule_workers, start_load_worker, start_steady_window,
     try_refresh_load_accounts, verify_join_receipts, Client, LoadRoom, RoomGrant, SoakRetirement,
     WorkerReadiness,
 };
@@ -68,6 +68,7 @@ pub(super) struct HandoffEnvironment<'a> {
     pub(super) identity: &'a str,
     pub(super) authority: &'a str,
     pub(super) signal_ports: [u16; 2],
+    pub(super) ice_ranges: [Option<(u16, u16)>; 2],
     pub(super) seconds: u64,
     pub(super) cycle: usize,
 }
@@ -208,11 +209,19 @@ pub(super) async fn run_handoff(
     else {
         return decline_preparation(env, spare, Some(new_call), "placement").await;
     };
-    grant.port = match node.as_str() {
-        "p0-a" => env.signal_ports[0],
-        "p0-b" => env.signal_ports[1],
+    if spare
+        .expected_node
+        .is_some_and(|expected| expected != node.as_str())
+    {
+        return decline_preparation(env, spare, Some(new_call), "placement").await;
+    }
+    let node_index = match node.as_str() {
+        "p0-a" => 0,
+        "p0-b" => 1,
         _ => return decline_preparation(env, spare, Some(new_call), "placement").await,
     };
+    grant.port = env.signal_ports[node_index];
+    grant.media_udp_range = env.ice_ranges[node_index];
     let tokens: Vec<Option<String>> = stream::iter(&spare.members)
         .map(|actor| async move {
             let response = env
@@ -375,7 +384,7 @@ fn run_replacement_worker(
                 }
             }
             WorkerReadiness::Media => {
-                break schedule_workers(std::slice::from_mut(&mut driver), 0).is_some()
+                break start_steady_window(std::slice::from_mut(&mut driver), &ready)
             }
             _ => break false,
         }

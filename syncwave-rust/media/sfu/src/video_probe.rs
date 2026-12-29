@@ -236,8 +236,97 @@ impl Flight {
 }
 
 pub(crate) struct ProbingGcc {
-    pub inner: Gcc,
-    pub probe: std::sync::Arc<VideoProbe>,
+    inner: Gcc,
+    probe: std::sync::Arc<VideoProbe>,
+    feedback_traces_left: u16,
+    trace_departure_origin: Option<Instant>,
+}
+
+impl ProbingGcc {
+    pub fn new(probe: std::sync::Arc<VideoProbe>) -> Self {
+        Self {
+            inner: Gcc::default(),
+            feedback_traces_left: if probe.trace { 384 } else { 0 },
+            trace_departure_origin: None,
+            probe,
+        }
+    }
+
+    fn trace_feedback(&mut self, now: Instant, reports: &[PacketReport]) {
+        if self.feedback_traces_left == 0 {
+            return;
+        }
+        let mut twcc = reports.iter().filter(|report| report.is_twcc).peekable();
+        if twcc.peek().is_none() {
+            return;
+        }
+        self.feedback_traces_left -= 1;
+        let mut received = 0;
+        let mut lost = 0;
+        let mut bytes = 0;
+        let mut first = None::<(Duration, Instant, usize)>;
+        let mut last = None::<(Duration, Instant)>;
+        let mut newest = None::<(Duration, Instant)>;
+        for report in twcc {
+            let Some(arrival) = report.arrival.filter(|_| report.arrived) else {
+                lost += 1;
+                continue;
+            };
+            received += 1;
+            bytes += report.size;
+            if first.is_none_or(|(at, _, _)| arrival < at) {
+                first = Some((arrival, report.departure, report.size));
+            }
+            if last.is_none_or(|(at, _)| arrival > at) {
+                last = Some((arrival, report.departure));
+            }
+            if newest.is_none_or(|(_, sent)| report.departure > sent) {
+                newest = Some((arrival, report.departure));
+            }
+        }
+        // Compare spans on the two clocks. Their absolute timestamps have different origins.
+        let (arrival_span_us, departure_span_us, first_departure_age_ms, arrival_bps) = first
+            .zip(last)
+            .map_or((0, 0, 0, 0), |((arrival, sent, size), (end, last_sent))| {
+                let span = end.saturating_sub(arrival).as_micros();
+                let rate = ((bytes - size) as u128 * 8_000_000)
+                    .checked_div(span)
+                    .unwrap_or(0);
+                let send_span = if last_sent >= sent {
+                    last_sent.duration_since(sent).as_micros() as i128
+                } else {
+                    -(sent.duration_since(last_sent).as_micros() as i128)
+                };
+                (
+                    span,
+                    send_span,
+                    now.saturating_duration_since(sent).as_millis(),
+                    rate,
+                )
+            });
+        // Use one packet for both clocks so a reordered arrival cannot create a false delay sample.
+        let newest_clock_pair = newest.map_or(String::new(), |(arrival, departure)| {
+            let origin = *self.trace_departure_origin.get_or_insert(departure);
+            let departure_us = if departure >= origin {
+                departure.duration_since(origin).as_micros() as i128
+            } else {
+                -(origin.duration_since(departure).as_micros() as i128)
+            };
+            format!(
+                " paired_departure_us={departure_us} paired_arrival_us={} paired_departure_age_us={}",
+                arrival.as_micros(),
+                now.saturating_duration_since(departure).as_micros(),
+            )
+        });
+        eprintln!(
+            "SYNCWAVE_SFU_TWCC_BATCH at_ms={} port={} received={received} lost={lost} arrival_span_us={arrival_span_us} departure_span_us={departure_span_us} first_departure_age_ms={first_departure_age_ms} arrival_bps={arrival_bps} target_bps={:.0} delay_bps={:.0} loss_bps={:.0}{newest_clock_pair}",
+            trace_millis(),
+            self.probe.port,
+            self.inner.target_bitrate(),
+            self.inner.delay_based_bitrate(),
+            self.inner.loss_based_bitrate(),
+        );
+    }
 }
 
 impl BandwidthEstimator for ProbingGcc {
@@ -249,6 +338,7 @@ impl BandwidthEstimator for ProbingGcc {
                 self.inner = Gcc::new(rate as f64, GCC_MIN_BITRATE, GCC_MAX_BITRATE);
             }
         }
+        self.trace_feedback(now, reports);
     }
 
     fn target_bitrate(&self) -> f64 {

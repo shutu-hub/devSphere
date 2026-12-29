@@ -1,9 +1,9 @@
+use super::summary_delivery_fixture;
 use super::{
     add_room_member, call_api, call_command, call_page, call_state, callback_key, callback_secret,
     id, isolated_app_listener, login_device, observation_env, page_ids, required, CallApi,
     EndpointSession,
 };
-use super::summary_delivery_fixture;
 use async_nats::jetstream::{
     self,
     consumer::{pull, AckPolicy, DeliverPolicy},
@@ -455,6 +455,8 @@ async fn verify_audio_desktop(
     runtime: Option<&mut Process>,
 ) {
     let drain = std::env::var("SYNCWAVE_RTC_DESKTOP_DRAIN").as_deref() == Ok("true");
+    let engine_rollback =
+        std::env::var("SYNCWAVE_RTC_DESKTOP_ENGINE_ROLLBACK").as_deref() == Ok("true");
     let summary = std::env::var("SYNCWAVE_RTC_DESKTOP_SUMMARY").as_deref() == Ok("true");
     let credential = required("SYNCWAVE_IDENTITY_SERVICE_TOKEN");
     let caller = login_device(&app.http, identity, &credential).await;
@@ -490,7 +492,12 @@ async fn verify_audio_desktop(
             "room_id":room, "client_msg_id":"forged-rtc-summary", "content_type":"rtc_call_summary",
             "content":"{\"media_kind\":\"audio\",\"outcome\":\"missed\",\"duration_seconds\":null}"
         }).to_string().into())).await.unwrap();
-        let rejected = timeout(WS_WAIT, frame(&mut probe, |value| value["request_id"] == request_id)).await.unwrap();
+        let rejected = timeout(
+            WS_WAIT,
+            frame(&mut probe, |value| value["request_id"] == request_id),
+        )
+        .await
+        .unwrap();
         assert_eq!(rejected["type"], "error");
         assert_eq!(rejected["code"], "invalid_content_type");
         probe.close(None).await.unwrap();
@@ -520,6 +527,27 @@ async fn verify_audio_desktop(
                 "realtime": format!("http://127.0.0.1:{gateway}")})
         });
     let failover = std::env::var("SYNCWAVE_RTC_DESKTOP_FAILOVER").as_deref() == Ok("true");
+    let drain_operator = if drain {
+        let can_write: bool = sqlx::query_scalar(
+            "SELECT has_table_privilege(current_user, 'rtc_media_node_drains', 'INSERT, UPDATE, DELETE, TRUNCATE')",
+        ).fetch_one(pool).await.unwrap();
+        assert!(
+            !can_write,
+            "the online service cannot modify the operator drain marker"
+        );
+        let operator = PgPool::connect(&required("SYNCWAVE_COLLABORATION_MIGRATE_POSTGRES_URL"))
+            .await
+            .unwrap();
+        if engine_rollback {
+            sqlx::query("INSERT INTO rtc_media_node_drains (node_id) VALUES ('p0-b')")
+                .execute(&operator)
+                .await
+                .unwrap();
+        }
+        Some(operator)
+    } else {
+        None
+    };
     let provider = |node: &str, credential: &str| {
         let mut fields = json!({
             "mediaKey": required("SYNCWAVE_RTC_LIVEKIT_API_KEY"),
@@ -560,7 +588,11 @@ async fn verify_audio_desktop(
     }
     if let Some(per_kind) = std::env::var("SYNCWAVE_RTC_DESKTOP_LATENCY_TRIALS")
         .ok()
-        .map(|value| value.parse::<usize>().expect("valid RTC latency trial count"))
+        .map(|value| {
+            value
+                .parse::<usize>()
+                .expect("valid RTC latency trial count")
+        })
         .filter(|count| *count > 0)
     {
         verify_latency_campaign(pool, room, exchange, per_kind, [caller.user, callee.user]).await;
@@ -598,20 +630,29 @@ async fn verify_audio_desktop(
         println!("rtc_desktop_turn_restart_authority=original_active_call,original_generation,original_node");
         std::fs::write(exchange.join("desktop-turn-restart-confirmed"), "confirmed").unwrap();
     }
-    let drainage = if drain {
-        let can_write: bool = sqlx::query_scalar(
-            "SELECT has_table_privilege(current_user, 'rtc_media_node_drains', 'INSERT, UPDATE, DELETE, TRUNCATE')",
-        ).fetch_one(pool).await.unwrap();
-        assert!(!can_write, "the online service cannot modify the operator drain marker");
-        let operator = PgPool::connect(&required("SYNCWAVE_COLLABORATION_MIGRATE_POSTGRES_URL")).await.unwrap();
+    let drainage = if let Some(operator) = drain_operator {
         let original = media_binding(pool, call).await;
         assert_eq!(original.1, 1);
-        sqlx::query("INSERT INTO rtc_media_node_drains (node_id) VALUES ($1)")
-            .bind(&original.0).execute(&operator).await.unwrap();
+        let connected_at = call_state(app, call, &caller).await["connected_at"].clone();
+        if engine_rollback {
+            assert_eq!(original.0, "p0-a");
+            let swapped = sqlx::query(
+                "UPDATE rtc_media_node_drains SET node_id = 'p0-a', drained_at = statement_timestamp() WHERE node_id = 'p0-b'",
+            ).execute(&operator).await.unwrap();
+            assert_eq!(swapped.rows_affected(), 1);
+        } else {
+            sqlx::query("INSERT INTO rtc_media_node_drains (node_id) VALUES ($1)")
+                .bind(&original.0)
+                .execute(&operator)
+                .await
+                .unwrap();
+        }
         std::fs::write(exchange.join("desktop-drain-active"), "drained").unwrap();
         desktop_step(exchange, "desktop-drain-stable").await;
         assert_eq!(media_binding(pool, call).await, original);
-        assert_eq!(call_state(app, call, &caller).await["state"], "active");
+        let state = call_state(app, call, &caller).await;
+        assert_eq!(state["state"], "active");
+        assert_eq!(state["connected_at"], connected_at);
         println!("rtc_desktop_drain=live_call_kept,generation_1,runtime_read_only");
         std::fs::write(exchange.join("desktop-drain-stable-confirmed"), "confirmed").unwrap();
         Some((operator, original.0))
@@ -642,24 +683,47 @@ async fn verify_audio_desktop(
         let (message, duration): (SnowflakeId, i64) = sqlx::query_as(
             "SELECT s.message_id, floor(extract(epoch FROM c.ended_at - c.connected_at))::bigint \
              FROM rtc_call_summaries s JOIN rtc_calls c ON c.id = s.call_id WHERE s.call_id = $1",
-        ).bind(call).fetch_one(pool).await.unwrap();
-        std::fs::write(exchange.join("desktop-summary.pending"), json!({"id":message,"duration":duration}).to_string()).unwrap();
-        std::fs::rename(exchange.join("desktop-summary.pending"), exchange.join("desktop-summary.json")).unwrap();
+        )
+        .bind(call)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        std::fs::write(
+            exchange.join("desktop-summary.pending"),
+            json!({"id":message,"duration":duration}).to_string(),
+        )
+        .unwrap();
+        std::fs::rename(
+            exchange.join("desktop-summary.pending"),
+            exchange.join("desktop-summary.json"),
+        )
+        .unwrap();
         desktop_step(exchange, "desktop-summary-visible").await;
         println!("rtc_summary_desktop_authority=connected_duration_and_message_id_verified");
     }
     if let Some((operator, original)) = &drainage {
         let alternate = if original == "p0-a" { "p0-b" } else { "p0-a" };
         sqlx::query("INSERT INTO rtc_media_node_drains (node_id) VALUES ($1)")
-            .bind(alternate).execute(operator).await.unwrap();
+            .bind(alternate)
+            .execute(operator)
+            .await
+            .unwrap();
         let (status, _) = call_api(app, Method::POST, &format!("/v1/rooms/{room}/calls"), &caller,
             Some(json!({"command_id":random_correlation_id(), "media_kind":"audio", "invite_user_ids":[]}))).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        let live: i64 = sqlx::query_scalar("SELECT count(*) FROM rtc_calls WHERE room_id = $1 AND state <> 'ended'")
-            .bind(room).fetch_one(pool).await.unwrap();
+        let live: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM rtc_calls WHERE room_id = $1 AND state <> 'ended'",
+        )
+        .bind(room)
+        .fetch_one(pool)
+        .await
+        .unwrap();
         assert_eq!(live, 0);
         sqlx::query("DELETE FROM rtc_media_node_drains WHERE node_id = $1")
-            .bind(alternate).execute(operator).await.unwrap();
+            .bind(alternate)
+            .execute(operator)
+            .await
+            .unwrap();
         println!("rtc_desktop_drain_all_marked=503,no_call_created");
         std::fs::write(exchange.join("desktop-drain-placement-ready"), "ready").unwrap();
     }
@@ -673,7 +737,11 @@ async fn verify_audio_desktop(
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         }).await.expect("real video call did not reach active authority");
-        let before = if failover { Some(call_state(app, video_call, &caller).await) } else { None };
+        let before = if failover {
+            Some(call_state(app, video_call, &caller).await)
+        } else {
+            None
+        };
         std::fs::write(exchange.join("desktop-video-authority-active"), "active").unwrap();
         if std::env::var("SYNCWAVE_RTC_DESKTOP_TURN_NAT_REBIND").as_deref() == Ok("true") {
             let initial = call_state(app, video_call, &caller).await;
@@ -687,13 +755,21 @@ async fn verify_audio_desktop(
                     assert_eq!(state["connected_at"], initial["connected_at"]);
                     assert_eq!(state["my_seat"]["media_state"], "connected");
                 }
-                std::fs::write(exchange.join(format!("desktop-nat-rebound-confirmed-{endpoint}")), "confirmed").unwrap();
+                std::fs::write(
+                    exchange.join(format!("desktop-nat-rebound-confirmed-{endpoint}")),
+                    "confirmed",
+                )
+                .unwrap();
                 println!("rtc_desktop_nat_rebind_authority endpoint={endpoint} original_generation_both_connected");
             }
         }
         if let Some(cycles) = std::env::var("SYNCWAVE_RTC_DESKTOP_CAMERA_ENDURANCE")
             .ok()
-            .map(|value| value.parse::<usize>().expect("valid camera endurance cycle count"))
+            .map(|value| {
+                value
+                    .parse::<usize>()
+                    .expect("valid camera endurance cycle count")
+            })
             .filter(|count| *count > 0)
         {
             assert!(cycles <= 300);
@@ -706,20 +782,42 @@ async fn verify_audio_desktop(
             assert_eq!(final_state["room_generation"], initial["room_generation"]);
             assert_eq!(final_state["connected_at"], initial["connected_at"]);
             println!("rtc_camera_endurance_authority cycles={cycles} active_same_generation");
-            std::fs::write(exchange.join("desktop-camera-endurance-authority-confirmed"), "confirmed").unwrap();
+            std::fs::write(
+                exchange.join("desktop-camera-endurance-authority-confirmed"),
+                "confirmed",
+            )
+            .unwrap();
         }
         if let Some((operator, original)) = &drainage {
             desktop_step(exchange, "desktop-drain-bypassed").await;
             let placed = media_binding(pool, video_call).await;
             assert_ne!(&placed.0, original);
             assert_eq!(placed.1, 1);
-            sqlx::query("DELETE FROM rtc_media_node_drains WHERE node_id = $1")
-                .bind(original).execute(operator).await.unwrap();
+            let connected_at = call_state(app, video_call, &caller).await["connected_at"].clone();
+            if engine_rollback {
+                assert_eq!(placed.0, "p0-b");
+                let swapped = sqlx::query(
+                    "UPDATE rtc_media_node_drains SET node_id = 'p0-b', drained_at = statement_timestamp() WHERE node_id = 'p0-a'",
+                ).execute(operator).await.unwrap();
+                assert_eq!(swapped.rows_affected(), 1);
+            } else {
+                sqlx::query("DELETE FROM rtc_media_node_drains WHERE node_id = $1")
+                    .bind(original)
+                    .execute(operator)
+                    .await
+                    .unwrap();
+            }
             std::fs::write(exchange.join("desktop-drain-cleared"), "clear").unwrap();
             desktop_step(exchange, "desktop-drain-video-stable").await;
             assert_eq!(media_binding(pool, video_call).await, placed);
-            assert_eq!(call_state(app, video_call, &caller).await["state"], "active");
-            println!("rtc_desktop_drain=new_call_on_alternate,undrain_kept_alternate_call");
+            let state = call_state(app, video_call, &caller).await;
+            assert_eq!(state["state"], "active");
+            assert_eq!(state["connected_at"], connected_at);
+            if engine_rollback {
+                println!("rtc_desktop_engine_rollback=rust_call_active_same_generation_while_rust_draining");
+            } else {
+                println!("rtc_desktop_drain=new_call_on_alternate,undrain_kept_alternate_call");
+            }
             std::fs::write(exchange.join("desktop-drain-video-confirmed"), "confirmed").unwrap();
         }
         if let Some(before) = before {
@@ -733,13 +831,20 @@ async fn verify_audio_desktop(
                 loop {
                     let a = call_state(app, video_call, &caller).await;
                     let b = call_state(app, video_call, &callee).await;
-                    if [a, b].iter().all(|view| view["my_seat"]["media_state"] == "connected") {
+                    if [a, b]
+                        .iter()
+                        .all(|view| view["my_seat"]["media_state"] == "connected")
+                    {
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
-            }).await.expect("both recovered seats must converge in authoritative state");
-            println!("rtc_desktop_failover_authority=same_active_call,generation_2,both_seats_connected");
+            })
+            .await
+            .expect("both recovered seats must converge in authoritative state");
+            println!(
+                "rtc_desktop_failover_authority=same_active_call,generation_2,both_seats_connected"
+            );
             std::fs::write(exchange.join("desktop-failover-confirmed"), "confirmed").unwrap();
         }
         desktop_step(exchange, "desktop-video-ended").await;
@@ -752,11 +857,19 @@ async fn verify_audio_desktop(
             loop {
                 let current = sqlx::query_scalar(
                     "SELECT id FROM rtc_calls WHERE room_id = $1 AND state = 'active'",
-                ).bind(room).fetch_optional(pool).await.unwrap();
-                if let Some(current) = current { break current; }
+                )
+                .bind(room)
+                .fetch_optional(pool)
+                .await
+                .unwrap();
+                if let Some(current) = current {
+                    break current;
+                }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-        }).await.expect("the call after clearing drain must reach active authority");
+        })
+        .await
+        .expect("the call after clearing drain must reach active authority");
         assert_eq!(media_binding(pool, returned).await, (original, 1));
         std::fs::write(exchange.join("desktop-drain-return-confirmed"), "confirmed").unwrap();
         desktop_step(exchange, "desktop-drain-done").await;
@@ -771,35 +884,73 @@ pub(super) async fn verify_summary_desktop(app: &CallApi, pool: &PgPool, identit
         (rtc_delivery::STREAM, "events.collaboration.>"),
         (rtc_delivery::DLQ_STREAM, rtc_delivery::DLQ_SUBJECT),
         ("SYNCWAVE_FILES_REF_EVENTS", "events.files.file_reference.>"),
-        ("SYNCWAVE_NOTIFICATION_FANOUT", "events.notification.fanout.>"),
+        (
+            "SYNCWAVE_NOTIFICATION_FANOUT",
+            "events.notification.fanout.>",
+        ),
     ] {
         js.create_stream(Config {
-            name: name.to_owned(), subjects: vec![subject.to_owned()],
+            name: name.to_owned(),
+            subjects: vec![subject.to_owned()],
             ..Default::default()
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
     }
-    js.get_stream(rtc_delivery::STREAM).await.unwrap().create_consumer(pull::Config {
-        durable_name: Some(rtc_delivery::CONSUMER.into()),
-        filter_subject: rtc_delivery::SUBJECT.into(),
-        ack_policy: AckPolicy::Explicit,
-        max_deliver: -1,
-        max_ack_pending: 1,
-        ..Default::default()
-    }).await.unwrap();
+    js.get_stream(rtc_delivery::STREAM)
+        .await
+        .unwrap()
+        .create_consumer(pull::Config {
+            durable_name: Some(rtc_delivery::CONSUMER.into()),
+            filter_subject: rtc_delivery::SUBJECT.into(),
+            ack_policy: AckPolicy::Explicit,
+            max_deliver: -1,
+            max_ack_pending: 1,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     let _router = spawn_router(app, identity);
-    let _outbox = Process(Command::new(env!("CARGO_BIN_EXE_collaboration-outbox")).spawn().unwrap());
+    let _outbox = Process(
+        Command::new(env!("CARGO_BIN_EXE_collaboration-outbox"))
+            .spawn()
+            .unwrap(),
+    );
     let (port, _gateway) = gateway(app, identity, "rtc-a", 190).await;
     let _workers = summary_delivery_fixture::start_workers();
-    let _push = Process(realtime_process(app, identity, "realtime-push", "realtime", &required("SYNCWAVE_RTC_GATEWAY_NATS_PASSWORD"))
-        .env("SYNCWAVE_MESSAGE_REDIS_URL", required("SYNCWAVE_RTC_PUSH_REDIS"))
-        .spawn().unwrap());
+    let _push = Process(
+        realtime_process(
+            app,
+            identity,
+            "realtime-push",
+            "realtime",
+            &required("SYNCWAVE_RTC_GATEWAY_NATS_PASSWORD"),
+        )
+        .env(
+            "SYNCWAVE_MESSAGE_REDIS_URL",
+            required("SYNCWAVE_RTC_PUSH_REDIS"),
+        )
+        .spawn()
+        .unwrap(),
+    );
     let exchange = required("SYNCWAVE_RTC_DESKTOP_EXCHANGE");
-    verify_audio_desktop(app, pool, identity, port, std::path::Path::new(&exchange), None).await;
+    verify_audio_desktop(
+        app,
+        pool,
+        identity,
+        port,
+        std::path::Path::new(&exchange),
+        None,
+    )
+    .await;
 }
 
 async fn media_binding(pool: &PgPool, call: SnowflakeId) -> (String, i64) {
     sqlx::query_as("SELECT media_node_id, room_generation FROM rtc_calls WHERE id = $1")
-        .bind(call).fetch_one(pool).await.unwrap()
+        .bind(call)
+        .fetch_one(pool)
+        .await
+        .unwrap()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1086,17 +1237,33 @@ async fn verify_latency_campaign(
     use std::io::Write;
 
     assert!((1..=1000).contains(&per_kind));
-    let video_only = std::env::var("SYNCWAVE_RTC_DESKTOP_LATENCY_VIDEO_ONLY").as_deref() == Ok("true");
+    let video_only =
+        std::env::var("SYNCWAVE_RTC_DESKTOP_LATENCY_VIDEO_ONLY").as_deref() == Ok("true");
     let planned = if video_only { per_kind } else { per_kind * 2 };
-    let expiry_trials: Vec<usize> = std::env::var("SYNCWAVE_RTC_DESKTOP_LATENCY_EXPIRE_ACCESS_AFTER")
-        .ok()
-        .map(|value| value.split(',').map(|trial| trial.parse().expect("valid expiry trial index")).collect())
-        .unwrap_or_default();
+    let expiry_trials: Vec<usize> =
+        std::env::var("SYNCWAVE_RTC_DESKTOP_LATENCY_EXPIRE_ACCESS_AFTER")
+            .ok()
+            .map(|value| {
+                value
+                    .split(',')
+                    .map(|trial| trial.parse().expect("valid expiry trial index"))
+                    .collect()
+            })
+            .unwrap_or_default();
     let identity_pool = if expiry_trials.is_empty() {
         None
     } else {
-        assert!(video_only && expiry_trials.iter().all(|trial| *trial > 0 && *trial < planned));
-        Some(PgPool::connect(&required("SYNCWAVE_P0_IDENTITY_POSTGRES_URL")).await.unwrap())
+        assert!(
+            video_only
+                && expiry_trials
+                    .iter()
+                    .all(|trial| *trial > 0 && *trial < planned)
+        );
+        Some(
+            PgPool::connect(&required("SYNCWAVE_P0_IDENTITY_POSTGRES_URL"))
+                .await
+                .unwrap(),
+        )
     };
     let mut ledger = std::fs::File::create(exchange.join("latency-authority.jsonl")).unwrap();
     let mut previous: Option<SnowflakeId> = None;
@@ -1105,11 +1272,18 @@ async fn verify_latency_campaign(
         let marker = format!("latency-trial-{trial}");
         let request = format!("{marker}.json");
         desktop_step_with_limit(exchange, &request, Duration::from_secs(60)).await;
-        let sample: Value = serde_json::from_slice(&std::fs::read(exchange.join(request)).unwrap()).unwrap();
-        let media = if !video_only && trial % 2 == 1 { "audio" } else { "video" };
+        let sample: Value =
+            serde_json::from_slice(&std::fs::read(exchange.join(request)).unwrap()).unwrap();
+        let media = if !video_only && trial % 2 == 1 {
+            "audio"
+        } else {
+            "video"
+        };
         assert_eq!(sample["trial"], trial);
         assert_eq!(sample["mediaKind"], media);
-        let created = sample["dial"]["status"].as_u64().is_some_and(|code| (200..300).contains(&code));
+        let created = sample["dial"]["status"]
+            .as_u64()
+            .is_some_and(|code| (200..300).contains(&code));
         let until = tokio::time::Instant::now() + Duration::from_secs(5);
         let rows: Vec<(SnowflakeId, String, String, bool, Option<String>, bool)> = loop {
             let rows: Vec<(SnowflakeId, String, String, bool, Option<String>, bool)> = sqlx::query_as(
@@ -1123,14 +1297,19 @@ async fn verify_latency_campaign(
             .await
             .unwrap();
             let terminal = rows.iter().all(|row| row.2 == "ended" && !row.5);
-            if (terminal && (!created || !rows.is_empty())) || tokio::time::Instant::now() >= until {
+            if (terminal && (!created || !rows.is_empty())) || tokio::time::Instant::now() >= until
+            {
                 break rows;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
         let can_continue = rows.len() <= 1 && rows.iter().all(|row| row.2 == "ended" && !row.5);
-        let passed = can_continue && created && rows.len() == 1 && rows[0].1 == media && rows[0].3 &&
-            rows[0].4.as_deref() == Some("left");
+        let passed = can_continue
+            && created
+            && rows.len() == 1
+            && rows[0].1 == media
+            && rows[0].3
+            && rows[0].4.as_deref() == Some("left");
         if !passed || sample["status"] != "passed" {
             failures += 1;
         }
@@ -1145,7 +1324,10 @@ async fn verify_latency_campaign(
             .await
             .unwrap()
             .rows_affected();
-            assert!(expired_sessions >= 2, "expected live fixture sessions for both desktops");
+            assert!(
+                expired_sessions >= 2,
+                "expected live fixture sessions for both desktops"
+            );
         }
         let authority = json!({
             "trial": trial, "mediaKind": media, "passed": passed, "canContinue": can_continue, "expiredFixtureSessions": expired_sessions,
@@ -1161,7 +1343,10 @@ async fn verify_latency_campaign(
         let pending = exchange.join(format!("{marker}-authority.pending"));
         std::fs::write(&pending, authority.to_string()).unwrap();
         std::fs::rename(pending, exchange.join(format!("{marker}-authority.json"))).unwrap();
-        assert!(can_continue, "latency trial {trial} left its call or slot active");
+        assert!(
+            can_continue,
+            "latency trial {trial} left its call or slot active"
+        );
     }
     desktop_step(exchange, "latency-campaign-ended").await;
     println!("rtc_desktop_latency_authority trials={planned} failures={failures}");

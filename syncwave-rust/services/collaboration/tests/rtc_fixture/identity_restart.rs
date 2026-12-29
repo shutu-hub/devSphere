@@ -22,13 +22,15 @@ const RESTORED: &str = "SYNCWAVE_IDENTITY_MEDIA_RESTORED";
 const ONE_SEAT_RESTORED: &str = "SYNCWAVE_IDENTITY_ONE_SEAT_RESTORED";
 const LOGOUT_STOPPED: &str = "SYNCWAVE_IDENTITY_LOGOUT_MEDIA_STOPPED";
 
-struct IdentityProcess {
+pub(super) struct IdentityProcess {
     child: Child,
 }
 
 impl IdentityProcess {
-    async fn start(bind: SocketAddr, http: &Client) -> Self {
-        let child = Command::new(required("SYNCWAVE_RTC_IDENTITY_FIXTURE_BINARY"))
+    pub(super) async fn start(bind: SocketAddr, http: &Client) -> Self {
+        let capacity_threads = std::env::var("SYNCWAVE_RTC_MEDIA_IDENTITY_PROCESS_THREADS").ok();
+        let mut command = Command::new(required("SYNCWAVE_RTC_IDENTITY_FIXTURE_BINARY"));
+        command
             .env("SYNCWAVE_BIND", bind.to_string())
             .env(
                 "SYNCWAVE_POSTGRES_URL",
@@ -42,10 +44,25 @@ impl IdentityProcess {
                 "SYNCWAVE_BUSINESS_REDIS_URL",
                 required("SYNCWAVE_RTC_IDENTITY_FIXTURE_BUSINESS_REDIS"),
             )
-            .env("SYNCWAVE_SNOWFLAKE_INSTANCE_ID", "147")
-            .spawn()
-            .expect("start actual isolated Identity");
-        let mut process = Self { child };
+            .env("SYNCWAVE_SNOWFLAKE_INSTANCE_ID", "147");
+        if let Some(threads) = &capacity_threads {
+            command
+                .env("TOKIO_WORKER_THREADS", threads)
+                .env("RUST_LOG", "warn");
+        }
+        let mut process = Self {
+            child: command.spawn().expect("start actual isolated Identity"),
+        };
+        if let Some(threads) = capacity_threads {
+            if let Ok(mask) = std::env::var("SYNCWAVE_RTC_MEDIA_CONTROL_CPU_MASK") {
+                let mask = usize::from_str_radix(&mask, 16).expect("valid control CPU mask");
+                super::media_cpu_affinity::apply_to_child(&mut process.child, mask, "identity");
+            }
+            println!(
+                "rtc_capacity_identity_process pid={} workers={threads}",
+                process.child.id()
+            );
+        }
         let ready = format!("http://{bind}/health/ready");
         timeout(Duration::from_secs(6), async {
             loop {
