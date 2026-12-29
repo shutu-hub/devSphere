@@ -1,8 +1,8 @@
-# 同频（Syncwave）：React + Rust + PostgreSQL + NATS JetStream 重构设计
+# 同频迁移基线
 
 日期：2026-12-14；架构决策更新：2026-12-15。本文依据当前仓库的源码、Maven 配置、前端调用及 SQL 脚本梳理。
 
-本轮在 `refactor` 分支整理目标架构。先阅读 [技术架构与实施基线](docs/refactor/technical_architecture.md)：它收敛了最终选型、服务依赖、同步恢复与阶段验收；本文保留现状分析及迁移细节。两份文档均为规划，不表示 Rust 服务已经落地。
+本文保留重构前的模块分析和数据迁移设计。当前源码、技术架构与实施状态见 [技术架构与实施基线](technical_architecture.md)。
 
 范围：React 前端；Rust 后端；PostgreSQL 业务数据库；登录权限、即时通讯、好友群组、朋友圈、文件、通知、系统参数。**AI 面试本轮不迁移、不纳入新系统的部署依赖**；旧源码保留。作战室目前是占位页面，暂不扩展业务。
 
@@ -26,13 +26,13 @@
 
 关键源码入口：
 
-- [根依赖与模块](pom.xml)
-- [登录与 Token 实现](shutu-auth/shutu-auth-server/src/main/java/com/shutu/service/Impl/SysUserTokenServiceImpl.java)
-- [WS 接收、连接管理与路由](devSphere-chat/devSphere-chat-server/src/main/java/com/shutu/websocket/service/serviceImpl/WebSocketServiceImpl.java)
-- [消息消费与落库](devSphere-chat/devSphere-chat-server/src/main/java/com/shutu/common/listener/MessageStreamListener.java)
-- [历史记录、缓存与归档查询](devSphere-chat/devSphere-chat-server/src/main/java/com/shutu/service/impl/MessageServiceImpl.java)
-- [前端路由](dev-sphere-frontend-main/src/router/index.ts)、[前端依赖](dev-sphere-frontend-main/package.json)
-- [数据库结构](dev_sphere.sql)、[分表初始化](sharding_init.sql)
+- [根依赖与模块](../../pom.xml)
+- [登录与 Token 实现](../../shutu-auth/shutu-auth-server/src/main/java/com/shutu/service/Impl/SysUserTokenServiceImpl.java)
+- [WS 接收、连接管理与路由](../../devSphere-chat/devSphere-chat-server/src/main/java/com/shutu/websocket/service/serviceImpl/WebSocketServiceImpl.java)
+- [消息消费与落库](../../devSphere-chat/devSphere-chat-server/src/main/java/com/shutu/common/listener/MessageStreamListener.java)
+- [历史记录、缓存与归档查询](../../devSphere-chat/devSphere-chat-server/src/main/java/com/shutu/service/impl/MessageServiceImpl.java)
+- [前端路由](../../dev-sphere-frontend-main/src/router/index.ts)、[前端依赖](../../dev-sphere-frontend-main/package.json)
+- [数据库结构](../../dev_sphere.sql)、[分表初始化](../../sharding_init.sql)
 
 ### 当前运行链路
 
@@ -61,15 +61,15 @@ flowchart LR
 | 现状 | 对设计的影响 | 证据 |
 | --- | --- | --- |
 | 写 Redis Stream 后立即返回 ACK，数据库尚未提交；房间不存在时消费者会直接确认并跳过 | 新 ACK 明确表示数据库提交成功；业务校验必须先于成功确认 | `WebSocketServiceImpl.sendMessage`、`MessageStreamListener.resolveRoomId` |
-| 推送线程池为 16 线程、1000 队列，拒绝策略是 `DiscardPolicy` | 连接发送使用有界队列；过载必须可观察、可恢复，不能静默丢任务 | [ThreadPoolConfig](devSphere-chat/devSphere-chat-server/src/main/java/com/shutu/config/ThreadPoolConfig.java) |
-| 跨节点推送使用 Redis Pub/Sub；用户位置是一个 `uid -> node` 值 | 投递依赖可重放事件；位置改为每设备/连接独立租约，覆盖多节点多端登录 | [UserLocationServiceImpl](devSphere-chat/devSphere-chat-server/src/main/java/com/shutu/service/impl/UserLocationServiceImpl.java) |
+| 推送线程池为 16 线程、1000 队列，拒绝策略是 `DiscardPolicy` | 连接发送使用有界队列；过载必须可观察、可恢复，不能静默丢任务 | [ThreadPoolConfig](../../devSphere-chat/devSphere-chat-server/src/main/java/com/shutu/config/ThreadPoolConfig.java) |
+| 跨节点推送使用 Redis Pub/Sub；用户位置是一个 `uid -> node` 值 | 投递依赖可重放事件；位置改为每设备/连接独立租约，覆盖多节点多端登录 | [UserLocationServiceImpl](../../devSphere-chat/devSphere-chat-server/src/main/java/com/shutu/service/impl/UserLocationServiceImpl.java) |
 | 消费前按 `temp_id` 查重，但 SQL 只有普通索引；查询没有限定发送者与房间 | 用数据库唯一约束实现幂等；同一重试返回原消息 ID 与序号 | `MessageStreamListener.checkIdempotency`、`dev_sphere.sql` |
 | 多消费者处理同一 Stream；没有独立房间序号 | 明确会话内顺序；不要把全局 ID 或消费者完成顺序当作会话顺序 | `RedisStreamConfig`、`MessageStreamListener` |
-| 消息实体是自增 ID，按 `room_id % 3` 分到三个物理表；归档只有一张表 | 物理表间 ID 可能重复；单 ID 查询、归档唯一键与引用迁移需要专门处理 | [Message](devSphere-chat/devSphere-chat-server/src/main/java/com/shutu/model/entity/Message.java)、`sharding-config.yml`、SQL |
-| 前端有 `ackMessage`，但 WS 分发没有 ACK/ERROR 分支 | React 客户端实现完整发送状态机、超时与同 ID 重试 | [WebSocketService](dev-sphere-frontend-main/src/services/WebSocketService.ts)、[chatStore](dev-sphere-frontend-main/src/stores/chatStore.ts) |
+| 消息实体是自增 ID，按 `room_id % 3` 分到三个物理表；归档只有一张表 | 物理表间 ID 可能重复；单 ID 查询、归档唯一键与引用迁移需要专门处理 | [Message](../../devSphere-chat/devSphere-chat-server/src/main/java/com/shutu/model/entity/Message.java)、`sharding-config.yml`、SQL |
+| 前端有 `ackMessage`，但 WS 分发没有 ACK/ERROR 分支 | React 客户端实现完整发送状态机、超时与同 ID 重试 | [WebSocketService](../../dev-sphere-frontend-main/src/services/WebSocketService.ts)、[chatStore](../../dev-sphere-frontend-main/src/stores/chatStore.ts) |
 | 历史读取的成员关系缺失时可见下界返回 0；WS 群消息分支直接接受目标房间 ID | 发送、读取、搜索、撤回、文件访问都先检查资源权限；“已登录”不足以授权 | `MessageServiceImpl.getMinMsgId`、`MessageStreamListener.resolveRoomId` |
-| 重复点赞时仍无条件增加计数；动态列表未看到 visibility 条件 | 点赞只在成功插入记录时增加计数；动态查询显式实施可见性策略 | [MomentServiceImpl](devSphere-chat/devSphere-chat-server/src/main/java/com/shutu/service/impl/MomentServiceImpl.java) |
-| 文件上传先 `file.getBytes()`；没有对外暴露完整分片上传会话 | 采用流式上传或预签名直传，分片上传作为新增能力明确实现 | [OssController](shutu-module/shutu-oss/shutu-oss-server/src/main/java/com/shutu/controller/OssController.java) |
+| 重复点赞时仍无条件增加计数；动态列表未看到 visibility 条件 | 点赞只在成功插入记录时增加计数；动态查询显式实施可见性策略 | [MomentServiceImpl](../../devSphere-chat/devSphere-chat-server/src/main/java/com/shutu/service/impl/MomentServiceImpl.java) |
+| 文件上传先 `file.getBytes()`；没有对外暴露完整分片上传会话 | 采用流式上传或预签名直传，分片上传作为新增能力明确实现 | [OssController](../../shutu-module/shutu-oss/shutu-oss-server/src/main/java/com/shutu/controller/OssController.java) |
 
 另外，现有 Pending 重试只查看当前消费者名下的消息；节点永久消失后，需要其他节点接管其 Pending。Redis Stream 写入成功的持久性取决于 Redis 实际配置，不能仅凭调用成功承诺消息永久可靠。
 

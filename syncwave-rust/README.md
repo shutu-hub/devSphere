@@ -1,16 +1,13 @@
-# Syncwave Rust：S1 技术地基、P1 核心后端、Identity、Collaboration、Files、Social 与 Realtime/Outbox
+# 同频 Rust 后端
 
-当前 workspace 的真实运行与迁移入口以各 crate 的 `Cargo.toml` 为准（Identity、Collaboration、Files、Social、Realtime、Notifications 及各自 outbox/worker/migrator，共 25 个二进制）；`services/notifications` 已具备 9.2 scaffold、独立数据库/角色、真实依赖启动/就绪检查，9.3 离线意图流/ACL/所有权与 `notifications-worker`，9.4 Realtime Push 持久离线意图生产，9.5 真实意图消费、任务/幂等状态机、调用前复核与 DLQ，9.6 设备推送令牌/角标公开 API、Identity `sessions/status-batch` 与 worker 会话复核，9.7 FCM/GeTui/JPush HTTP 适配器、配置校验、响应分类与启用 provider 的任务过滤，以及 9.8 provider 任务派发、attempt/租约/退避重试/终态、task/intent DLQ 与受信 `notifications-ops` 统计/重放/丢弃，9.9 真实服务故障/积压下的消息接受、序号、持久化与在线 Push 解耦 E2E，9.10 真实供应商/设备凭据缺失的环境 blocked 记录，9.11 Notifications 配置/密钥模板、NATS setup 幂等、健康/重启/DLQ 运维手册与依赖验证。`p1-backend-foundation` 已建立 Identity 4 张、Collaboration 8 张 P1 核心表及独立 migrator/runtime 权限；S2 已实现 Identity 真实注册、登录、refresh、logout、资料、一次性 WS 票据和内部 caller 认证；S3 已实现真实房间/成员/消息/可见历史/已读、真实 Identity 出站会话验证与成员校验、控制事件和 Outbox 源事务；S4 已实现真实 Outbox Worker、JetStream 持久事件、单 Router、双 Gateway、WebSocket 协议、连接租约/心跳/会话撤销与显式 Stream setup；S5 已实现真实 `/v1/sync` BFF、控制/目录分页、history baseline、`after_change`、早期撤回与 `message.updated` 真实路由；S6 React 聊天页已在旧 UUID 基线上完成自测，但 ID 基线变更后该证据失效，需在新的 BIGINT 基线上重新验收。消息编辑、生产部署/HA 仍未实现。
-
-**ID 基线（2026-12-16）：** 业务实体/引用 ID 已从 UUID 切换为 BIGINT 十进制字符串的 Sonyflake ID（`sonyflake = 0.5.1`，命名空间 + 实例号 worker）；旧 UUID 数据/令牌/游标不兼容。实现与自测摘要见 [BIGINT 基线自测报告](../docs/engineering/evidence/bigint-snowflake-ids/20261216-apply/REPORT.md)；独立复核已执行并给出 `blocked`（[独立复核记录](../docs/engineering/evidence/bigint-snowflake-ids/20261216-apply/INDEPENDENT-ACCEPTANCE.md)）。Electron E2E 在当前执行环境 blocked，S7 仍需在 BIGINT 基线上重新完成；旧 S1–S6 UUID 证据仅作历史，不构成本基线的通过依据。
+Cargo workspace 包含六个服务 crate、公共 platform crate 和 Rust 媒体节点。服务、Worker、迁移和一次性工具的入口以各成员的 `Cargo.toml` 为准。服务和数据归属见 [源码模块地图](../docs/refactor/technical_architecture.md#当前源码模块)，本地启动顺序和依赖准备见 [运行手册](../docs/engineering/im-operations-runbook.md)。
 
 ## 工具、边界与版本
 
-- Rust **1.93.0**，edition 2021；精确直接依赖见根 `Cargo.toml`，首次解析生成 `Cargo.lock` 后使用 `--locked`。本文件命令是注册的执行入口；每次环境变化后应在本环境重新执行并保留新的证据，不能沿用其他版本的结果。
-- Windows PATH 没有 Cargo/Docker；已确认 WSL **Ubuntu-22.04** 的 Docker **29.8.1**、Compose **v5.5.1** 后端可用。不要另装工具或清理现有容器来腾端口。
-- 缓存镜像用实际 RepoDigest 固定：PG17-alpine、Redis7-alpine、NATS2.11-alpine（见 Compose）。PG/NATS 为 PostgreSQL/Apache-2.0 许可，Redis7镜像的具体软件版本/许可须以镜像版本输出记录，不将标签冒充精确软件版本。Dockerfile的Rust 1.93.0-slim-bookworm builder与Debian bookworm-slim runtime均固定lead实际拉取核对的digest。
-- SQLx PostgreSQL 池启用 `test_before_acquire(true)`：数据库重启后，池验证并替换陈旧连接；这属于资源生命周期，不新增应用级重试链。验收 `k05` 已验证 PostgreSQL 停止/恢复两轮后 Identity/Collaboration 的 ready 从503恢复200。
-- Compose默认project **syncwave-p1**，默认只暴露 loopback 15432/16379/14222，可显式覆盖为自己的验收project/端口。lead实际核对发现三个默认基础设施端口均已被其他项目占用，本次选择独立project **syncwave-s1-20261215** 和 **25432/26379/24222**；这只是已核对的候选/执行配置，不代表容器或验收已经通过。不得混用 DocServer、遗留服务或已有卷，不执行 `down -v`。
+- 使用 `rust-toolchain.toml` 和 `Cargo.lock` 锁定工具链与依赖。构建和测试使用 `--locked`。
+- 开发 Compose 启动 PostgreSQL、Redis、NATS 和 MinIO。资源使用本项目的隔离实例及卷。启动前核对端口，按运行手册选择独立的项目名与端口。
+- 配置模板在 [deploy/config](deploy/config)。数据库迁移使用各服务的独立迁移角色，运行进程使用对应运行角色。
+- 媒体节点配置见 [Rust SFU](media/sfu/README.md) 和 [Go SFU](deploy/rtc-livekit/README.md)。
 
 ## 依赖与配置合同
 

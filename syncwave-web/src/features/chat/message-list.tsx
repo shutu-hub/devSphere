@@ -22,7 +22,7 @@ import { chatSession } from './session-runtime';
 import { useMessages, useProfile } from './queries';
 import { useChatStore } from './chat-store';
 import { codeText, errorText, messageItemKey, timeText } from './format';
-import { UserAvatar } from './chat-parts';
+import { UserAvatar } from '@/shared/components/user-avatar';
 import { pendingForRoom, type PendingRecord } from './model/pending';
 import { chatKeys } from './query-keys';
 import { parseMessageContent, RTC_CALL_SUMMARY_CONTENT_TYPE } from '../../shared/lib/file-content';

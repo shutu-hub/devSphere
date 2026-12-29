@@ -32,7 +32,7 @@ import { errorText, isMuted } from '../chat/format';
 import { normalizeRole } from '../chat/model/rooms';
 import { useContacts, useMembers, useProfile, useRoomInfo } from '../chat/queries';
 import { chatSession } from '../chat/session-runtime';
-import { UserAvatar } from '../chat/chat-parts';
+import { UserAvatar } from '@/shared/components/user-avatar';
 import { GroupAvatarSection } from './group-avatar-section';
 import { PresenceLine } from '../presence/presence-line';
 import { usePresenceTargets } from '../presence/presence-runtime';

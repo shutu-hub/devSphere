@@ -1,6 +1,6 @@
 import { useContacts, useProfile } from '../chat/queries';
 import { contactName, remarkFor } from '../contacts/model';
-import { UserAvatar } from '../chat/chat-parts';
+import { UserAvatar } from '@/shared/components/user-avatar';
 
 export function useMomentUserName(userId: string): string {
   const profile = useProfile(userId);

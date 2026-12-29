@@ -3,7 +3,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { Check } from 'lucide-react';
 import type { ContactView } from '../../shared/api/chat-types';
 import { useProfile } from '../chat/queries';
-import { UserAvatar } from '../chat/chat-parts';
+import { UserAvatar } from '@/shared/components/user-avatar';
 import { Button } from '../../shared/ui/button';
 import { contactName } from './model';
 

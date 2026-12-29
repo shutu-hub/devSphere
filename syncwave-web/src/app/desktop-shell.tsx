@@ -12,7 +12,7 @@ import { ActiveRtcCall } from '../features/rtc/call-controls';
 import { useRtcMedia } from '../features/rtc/media-session';
 import { useChatStore } from '../features/chat/chat-store';
 import { chatSession } from '../features/chat/session-runtime';
-import { UserAvatar } from '../features/chat/chat-parts';
+import { UserAvatar } from '@/shared/components/user-avatar';
 import { Alert, AlertDescription, AlertTitle } from '../shared/ui/alert';
 import { Badge } from '../shared/ui/badge';
 import { Button } from '../shared/ui/button';

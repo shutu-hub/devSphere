@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { access, copyFile, mkdir } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import {
   appEnv,
   dialogWithHeading,
@@ -50,19 +51,10 @@ test('real packaged Electron Moments UI with real services: friend feed, publish
     }),
   });
   if (!friendMomentResponse.ok) throw new Error(`friend moment create ${friendMomentResponse.status}`);
-  await mkdir('test-results', { recursive: true });
   const evidence = path.resolve(process.env.SYNCWAVE_MOMENTS_EVIDENCE ?? 'test-results');
   await mkdir(evidence, { recursive: true });
   const imagePath = path.resolve('assets/icon.png');
-  const videoPath = path.resolve('test-results/moments-video-fixture.mp4');
-  try {
-    await access(videoPath);
-  } catch {
-    await copyFile(
-      path.resolve('../research/repos/mattermost/docs/site/static/images/dm-display.mp4'),
-      videoPath,
-    );
-  }
+  const videoPath = fileURLToPath(new URL('./fixtures/media/moments-clip.mp4', import.meta.url));
 
   const app = await launchApp(appEnv({
     SYNCWAVE_IDENTITY_ENDPOINT: 'http://127.0.0.1:17001',
@@ -205,7 +197,7 @@ test('real packaged Electron Moments UI with real services: friend feed, publish
   await confirmDelete.waitFor({ state: 'detached', timeout: 30000 });
   await cardToDelete.waitFor({ state: 'detached', timeout: 30000 });
 
-  // Video publish and controlled playback: Files video -> Social media -> Files grant -> Main read.
+  // Publish the uploaded video and play it through the authorized media viewer.
   const videoMoment = `moments e2e video ${suffix}`;
   await setOpenPath(app, videoPath);
   await page.getByRole('button', { name: '发布朋友圈', exact: true }).click();

@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import type { UserProfile } from '../../shared/api/chat-types';
 import { Alert, AlertDescription, AlertTitle } from '../../shared/ui/alert';
 import { Button } from '../../shared/ui/button';
-import { UserAvatar } from '../chat/chat-parts';
+import { UserAvatar } from '@/shared/components/user-avatar';
 import { contactName, type ProfileState } from './model';
 
 export function ProfileCard({

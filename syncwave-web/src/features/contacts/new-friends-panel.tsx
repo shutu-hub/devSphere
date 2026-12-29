@@ -13,7 +13,7 @@ import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '../../shared/ui/empt
 import { useChatStore } from '../chat/chat-store';
 import { dateText, errorText } from '../chat/format';
 import { useFriendRequests, useProfile } from '../chat/queries';
-import { UserAvatar } from '../chat/chat-parts';
+import { UserAvatar } from '@/shared/components/user-avatar';
 import { contactName, sortedRequests } from './model';
 import { retryGuard, runRelationWrite } from './relation-actions';
 

@@ -19,7 +19,7 @@
 1. 实现、迁移/脚本、配置示例、OpenSpec 工件与文档完成并冻结；`openspec validate --strict` 通过（至少覆盖本 change 与 im-core-capabilities 的受影响工件）；源码/二进制/运行容器 revision 绑定。任务 3.8 的旧 spec/design/acceptance 对齐需包含 v5、消息 Options/ephemeral、内部事件 schema v1/v2，且不删除旧断言。
 2. 真实 PostgreSQL、Redis（AOF）、NATS JetStream、Identity、Collaboration、Files、MinIO、双 Gateway、`collaboration-msgtransfer`、`realtime-push`、`collaboration-msgpersist` 与（迁移验证时）旧 Outbox/Router 数据可运行；旧 Router 在最终验收运行态必须退役，旧消息 Outbox 不得继续产生；v5 Gateway/Web/客户端和 `/v1/sync` v5 的受影响实现完成并由 im-core-capabilities 对应任务验证。
 3. 冻结数据/环境基线：使用当前真实项目数据及本计划要求的 seed；基线采集时（2026-12-17）已有 Collaboration `messages=80,128`、`rooms=9,007`、`room_members=68,099`，Identity `users=4,624`。验收数据不得小于该基线；新增 seed 必须记录生成脚本、计数、校验和与原始数据归属。不得清理/覆盖用户旧数据。
-4. 所有操作限定于当前项目 `syncwave-s1-*` 容器/卷/网络及本项目真实数据，不触碰 `family-office-*`、`ai-content-*`、DocServer、其它项目端口/卷/容器。严禁 `docker compose down -v`。
+4. 所有操作限定于本次验收的 `syncwave-s1-*` 容器、卷和网络。依赖重启前核对资源归属，测试数据使用隔离实例。禁止执行 `docker compose down -v`。
 5. 最终验收前不提交、不推送、不归档、不切换分支、不进行生产/发布操作。
 
 ## 2. 真实依赖、证据与独立验收规则

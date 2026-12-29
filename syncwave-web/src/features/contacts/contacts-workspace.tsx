@@ -13,7 +13,7 @@ import { useChatStore } from '../chat/chat-store';
 import { ConnectionStatus } from '../chat/connection-status';
 import { errorText } from '../chat/format';
 import { useBlocks, useContacts, useFriendRequests, useProfile, useProfiles } from '../chat/queries';
-import { UserAvatar } from '../chat/chat-parts';
+import { UserAvatar } from '@/shared/components/user-avatar';
 import { AddFriendPanel } from './add-friend-panel';
 import { BatchRemarkDialog, BATCH_CONTACT_REMARK_GUARD_KEY } from './batch-remark-dialog';
 import { BlocksPanel } from './blocks-panel';

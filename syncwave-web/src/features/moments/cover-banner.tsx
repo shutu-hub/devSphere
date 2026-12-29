@@ -6,7 +6,7 @@ import { ConfirmDialog } from '../../shared/components/confirm-dialog';
 import { Progress } from '../../shared/ui/progress';
 import type { AuthUser } from '../../shared/api/desktop';
 import { cn } from '../../shared/lib/utils';
-import { UserAvatar } from '../chat/chat-parts';
+import { UserAvatar } from '@/shared/components/user-avatar';
 import { useFileImage } from '../files/use-file-image';
 import { useFileUpload } from '../files/use-file-upload';
 import { formatFileSize } from '../files/format';

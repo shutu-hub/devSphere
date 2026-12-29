@@ -1,11 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
-import type { RoomSummary, UserProfile } from '../../shared/api/chat-types';
+import type { RoomSummary } from '../../shared/api/chat-types';
 import { cn } from '../../shared/lib/utils';
-import { Avatar, AvatarFallback, AvatarImage } from '../../shared/ui/avatar';
-import penguinAvatar from '../../../assets/preview-avatars/penguin.jpg';
-import portraitAvatar from '../../../assets/preview-avatars/portrait.jpg';
-import sunsetAvatar from '../../../assets/preview-avatars/sunset.jpg';
-import { initials } from './format';
 import { useContacts, useProfile } from './queries';
 import { chatKeys } from './query-keys';
 import { chatSession } from './session-runtime';
@@ -17,12 +12,6 @@ const memberQueryOptions = {
   refetchOnWindowFocus: false,
   refetchOnReconnect: false,
 } as const;
-
-const previewAvatars = new Map([
-  ['syncwave-preview://avatar/penguin', penguinAvatar],
-  ['syncwave-preview://avatar/portrait', portraitAvatar],
-  ['syncwave-preview://avatar/sunset', sunsetAvatar],
-]);
 
 export function useDirectPeer(room: RoomSummary, currentUserId: string) {
   const needsMemberLookup = room.type === 'direct' && room.created_by === currentUserId;
@@ -60,14 +49,4 @@ export function RoomTitle({ room, currentUserId, className, id }: {
     : remarkFor(contacts.data, direct.peerId) ||
       direct.profile.data?.display_name || direct.profile.data?.username || '私聊';
   return <span id={id} className={cn('truncate', className)}>{name}</span>;
-}
-
-export function UserAvatar({ profile, className }: { profile?: UserProfile | null; className?: string }) {
-  const avatar = previewAvatars.get(profile?.avatar_url ?? '');
-  return (
-    <Avatar className={className} aria-label={profile ? `${profile.display_name || profile.username}的头像` : '用户头像'}>
-      {avatar && <AvatarImage src={avatar} alt="" />}
-      <AvatarFallback>{initials(profile)}</AvatarFallback>
-    </Avatar>
-  );
 }

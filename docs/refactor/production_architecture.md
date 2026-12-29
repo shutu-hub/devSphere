@@ -1,10 +1,10 @@
 # 同频（Syncwave）生产级目标架构
 
-日期：2026-12-15；工作分支：`refactor`；性质：生产级目标方案与差距分析，尚未实现或压测。
+本文记录生产级目标和运行边界。当前代码入口见 [源码模块](technical_architecture.md#当前源码模块)，能力进度以各项 OpenSpec 和验收证据为准。
 
-关联文档：[技术架构与实施基线](technical_architecture.md)、[开源 IM 架构调研](im_architecture_research.md)、[重构设计](../../rust_reconstruction_design.md)。
+关联文档：[技术架构与实施基线](technical_architecture.md)、[迁移基线](migration-baseline.md)。
 
-系统目标与完整能力地图见 [完整 IM 系统目标](complete-im-system-scope.md)；P1 目录/接口与 Garfish 决策见 [P1 核心消息链路与骨架设计](core-message-skeleton-design.md)；Go/Java/Rust 分布式 IM 调研与连接/存储/协议对比见 [分布式 IM 深度调研](im_distributed_research.md)；仓库源码级复核见 [IM 源码级复核报告](im_source_research.md)；低分项设计深化见 [低分项设计加固](design-hardening.md)；合理性与过度设计复核见 [设计复核](design-review.md)；开发与验收门禁见 [开发规范](../engineering/development-standards.md)、[验收标准](../engineering/acceptance-standard.md)。
+能力范围见 [完整 IM 系统目标](complete-im-system-scope.md)。接口与目录基线见 [核心消息链路设计](core-message-skeleton-design.md)，开发与交付依据见 [开发规范](../engineering/development-standards.md) 和 [验收标准](../engineering/acceptance-standard.md)。
 
 本轮精炼原则与可复用提示词见 [精炼设计提示词](../engineering/lean-design-prompt.md)。正常查询/命令/已读直接执行，正常 WS 直接合并展示；重试、同步、补偿、Worker 按具体故障和责任引入，不能成为所有操作的模板。
 
@@ -88,7 +88,7 @@ flowchart TB
 | **Social** | 动态、评论、点赞、动态可见性 | 好友关系事实、聊天未读 | HTTP 副本、读副本、投影消费者 |
 | **Files** | 上传会话、文件元数据、引用预留/绑定、MinIO 适配 | 房间访问控制、聊天权限 | 无状态上传 API、Worker、对象存储扩容 |
 | **Notifications** | 系统提醒、通知已读、邮件短信任务和供应商结果 | 聊天未读、好友业务事实 | 无状态 API + 独立 Worker；按积压扩容 |
-| **Realtime** | WebSocket 连接、心跳、协议解析、连接级出站过滤、在线租约、**Router Worker**、RTC 信令转发 | 持久化消息、群成员权威数据 | Gateway 按连接数扩容；Router 按事件扇出/路由延迟扩容 |
+| **Realtime** | WebSocket 连接、心跳、协议解析、连接级出站过滤、在线租约、**Router Worker**、呼叫事件投递 | 持久化消息、群成员权威数据 | Gateway 按连接数扩容；Router 按事件扇出/路由延迟扩容 |
 
 ### 重要边界
 
@@ -100,40 +100,14 @@ flowchart TB
 
 ## 4. 核心链路设计
 
-### 4.1 消息写入：保持单房间事务顺序
+### 4.1 消息写入与状态
 
-```text
-React 生成稳定 client_msg_id 并写入本地待发队列
-  ↓
-Realtime Gateway 验证会话和短时连接票据
-  ↓
-Collaboration API 在事务外完成身份/文件预留等预检
-  ↓
-PostgreSQL 事务：
-  锁 room（固定顺序）
-  → 查本发送者原幂等记录；匹配返回原最小 ACK，异内容冲突
-  → 新键才锁成员/权限状态并复验
-  → 分配 room_seq
-  → 写消息、必要的会话状态
-  → 写房间变更日志（必要用户控制变化另记，不逐成员复制每条消息）
-  → 写 Outbox
-  ↓
-提交成功 → 返回 persisted ACK
-  ↓
-Outbox Worker 发布 NATS JetStream
-  ↓
-Realtime Router 消费业务事件
-  ↓
-Core NATS 节点下发 → Realtime Gateway → 客户端
-```
+消息接受、编号、投递和持久化的当前规则见 [消息链路验收计划](../engineering/im-message-pipeline-acceptance-plan.md)。Collaboration 等待接受流的 JetStream PubAck 后返回 `accepted`。序号 Worker 按房间分配 `room_seq`，并交由 Push 和 Persist 处理。Persist 在同一 PostgreSQL 事务写入消息、房间变更和必要的派生任务。消息结果查询在数据库提交成功后报告 `persisted`。
 
-约束：
-
-- `persisted` 表示 PostgreSQL 已提交；不等于在线送达或已读。
 - 重试复用同一个 `client_msg_id`；相同键不同内容返回冲突，不产生第二条消息。
-- 同一房间的发送、踢人、禁言、退群、解散共享统一锁协议；锁内不触发外部网络调用。
-- 同一时刻只允许一个逻辑房间写入者，避免多个节点各自分配序号；分布式扩容以房间为分片单位。
-- 发送成功不等待在线推送；接收端离线、节点重启或 NATS 临时不可用都不影响消息已提交状态。
+- 新发送在接受阶段检查当前房间与成员权限。数据库写入按房间执行本地事务，锁内不执行外部网络调用。
+- 序号分配以房间分片，每个分片只有一个活跃所有者。
+- 已提交消息从数据库恢复。在线送达和用户已读分别记录。
 - 正常发送只执行一次；ACK 丢失/未知结果的再次发送复用原键，消息记录保留不可变原请求指纹与原 ACK，编辑/撤回不改变幂等比较依据。返回本人原确认不等于新发送，不携带房间正文，不绕过身份撤销。
 - 普通资料/房间/成员命令没有默认重试、通用幂等表或补偿任务；正常已读一次单调更新。成员条件操作用期望 epoch/版本，防止旧移除作用于新重入，不为了该场景预建统一操作账本。
 
@@ -208,8 +182,8 @@ P1 部署基线是单 Router（Gateway 可多实例），使用带 `room_acl_ver
 ### 4.7 RTC
 
 - 呼叫业务状态、房间权限和参与者授权归 Collaboration。
-- Realtime 转发信令，并负责连接级推送；媒体流不经过业务后端。
-- 一对一/小规模先验证 P2P + TURN；多人媒体在实测后选择 SFU（如 LiveKit）；不把信令可用等同于媒体系统完整。
+- Realtime 将呼叫状态变化投递到已授权的设备，桌面端从 Collaboration 取得媒体凭证与节点地址。
+- 单聊和群聊均使用 SFU。桌面媒体客户端直接连接获准的节点完成媒体信令和转发，受限网络使用 TURN。Go 基准、Rust 候选与切换条件见 [RTC 验收计划](../engineering/rtc-acceptance-plan.md)。
 
 ## 5. 高并发与高可用设计
 
@@ -387,15 +361,7 @@ PG 连接预算 = 所有服务实例连接池之和 + Worker + 运维通道，�
 | 生产部署/HA/安全/观测仍是原则 | 补齐 Compose/部署模板、数据库角色、NATS/Redis ACL、mTLS 方案、SLO 和备份演练 | P1/P3 |
 | 单机规模演进路径未明确 | 先单房间单写事务；增长后按房间分片、消息分区/归档、热点房间独立分片 | P3/P5 |
 
-## 11. 对标结论
-
-- **连接接入**：Stoat 的 `bonfire`、Rocket.Chat 的 `ddp-streamer`、Synapse 的 sync worker 都说明连接层应独立于业务核心；我们的 Realtime Gateway + Router 方向正确。
-- **消息写入**： gateway/msgtransfer/Kafka 展示高吞吐解耦，但我们的 PostgreSQL 事务 + Outbox 更符合“提交后 ACK”的明确语义；不要为了模仿而把 ACK 提前到 MQ 写入。
-- **事件分发**：Zulip 的 RabbitMQ + Tornado、 Kafka、Stoat 的 RabbitMQ/Redis 都证明事件总线应独立于连接管理；项目已确定为 NATS JetStream + Core NATS，关键是按本文冻结 Stream 和故障恢复规则。
-- **增量同步**：Matrix `/sync`、Zulip `last_event_id` 是生产级 IM 的强模式；client 侧只暴露一个同步接口比暴露五个服务游标更稳定。
-- **服务粒度**：Mattermost、Zulip、Synapse 先保持逻辑核心，再按瓶颈拆 Worker；、Stoat 更接近全面拆服务。同频 保留六类服务职责，但 P1 不必把所有服务都作为重集群独立上线。
-
-## 12. 最终建议
+## 11. 最终建议
 
 生产级不是把“六个服务”变成“二十个服务”，而是把以下不变量做成可测试的系统：
 

@@ -106,11 +106,6 @@ export function displayName(profile: Pick<UserProfile, 'display_name' | 'usernam
   return profile.display_name || profile.username;
 }
 
-export function initials(profile: Pick<UserProfile, 'display_name' | 'username'> | null | undefined): string {
-  const name = profile?.display_name || profile?.username || '?';
-  return name.slice(0, 1).toUpperCase();
-}
-
 export function messageItemKey(message: MessageView): string {
   return `message:${message.id}`;
 }

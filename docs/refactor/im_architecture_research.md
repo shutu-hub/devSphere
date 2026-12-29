@@ -2,7 +2,7 @@
 
 日期：2026-12-15；工作分支：`refactor`；状态：调研与架构评审，未改业务代码。
 
-关联文档：[技术架构与实施基线](technical_architecture.md)、[重构设计](../../rust_reconstruction_design.md)。
+关联文档：[技术架构与实施基线](technical_architecture.md)、[重构设计](migration-baseline.md)。
 
 本文是总览与跨项目结论；每个项目的职责边界、核心链路、多端同步和消息处理逐项分析见 [高质量开源 IM 逐项深度分析](im_projects_deep_dive.md)。完整系统能力与目标见 [完整 IM 系统目标](complete-im-system-scope.md)。
 

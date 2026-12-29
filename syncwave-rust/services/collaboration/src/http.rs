@@ -1,6 +1,6 @@
 use crate::{
     config::{CollaborationConfig, CollaborationSettings},
-    contacts::{self, RequestAction},
+    contacts,
     content::{business_notification_content, validate_message_content},
     conversations,
     error::ApiError,
@@ -15,15 +15,10 @@ use crate::{
         self, FanoutCandidatesRequest, FanoutCandidatesResponse, PushEligibilityRequest,
         PushEligibilityResponse,
     },
-    rtc::{
-        self, LeaseCheckError, LeaseChecksRequest, LeaseChecksResponse, MediaAuthorization,
-        MediaAuthorizationError, MediaNodeCredentials, MediaTokenIssuer,
-    },
-    rtc_commands::{self, CallAction, CallReceipt, SeatCommand, StartCall},
-    rtc_commands::group::{self as rtc_group, CallParticipants, GroupCallChange, InviteCallMembers, RemoveCallMember},
-    rtc_media_events::{self, WebhookKeys},
+    rtc::{MediaNodeCredentials, MediaTokenIssuer},
+    rtc_commands,
+    rtc_media_events::WebhookKeys,
     rtc_media_reconcile::MediaReconciler,
-    rtc_reads::{self, CallPage, CallPageQuery},
     service::{self, ServiceError},
     stickers,
     sync::{self, SyncIdentity, SyncTokenCodec},
@@ -35,8 +30,8 @@ use axum::{
         DefaultBodyLimit, Extension, MatchedPath, Path, Query, RawQuery, Request, State,
     },
     http::{
-        header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE},
-        HeaderMap, HeaderValue, Method, StatusCode,
+        header::AUTHORIZATION,
+        HeaderMap, Method, StatusCode,
     },
     middleware::{self, Next},
     response::Response,
@@ -56,9 +51,11 @@ use subtle::ConstantTimeEq;
 use syncwave_platform::{
     health::Dependencies,
     id::{IdGenerator, IdNamespace, SnowflakeId},
-    rtc_delivery::{CallScope, CallView, DeliveryProjection, DeliveryRequest},
     SafeError,
 };
+
+mod relationships;
+mod rtc;
 
 const BODY_LIMIT_BYTES: usize = 512 * 1024;
 const BATCH_BODY_LIMIT_BYTES: usize = 8 * 1024 * 1024;
@@ -239,39 +236,7 @@ pub(crate) fn router(state: AppState) -> Router {
             post(append_message_stream),
         )
         .route("/v1/rooms", get(list_rooms).post(create_room))
-        .route(
-            "/v1/rooms/{room_id}/calls",
-            get(list_rtc_call_history).post(start_rtc_call),
-        )
-        .route("/v1/calls/active", get(list_active_rtc_calls))
-        .route("/v1/calls/{call_id}", get(get_rtc_call))
-        .route("/v1/calls/{call_id}/participants", get(list_rtc_participants))
-        .route("/v1/calls/{call_id}/invite", post(invite_rtc_members))
-        .route("/v1/calls/{call_id}/remove", post(remove_rtc_member))
-        .route(
-            "/v1/calls/{call_id}/accept",
-            post(act_on_rtc_call).layer(Extension(CallAction::Accept)),
-        )
-        .route(
-            "/v1/calls/{call_id}/decline",
-            post(act_on_rtc_call).layer(Extension(CallAction::Decline)),
-        )
-        .route(
-            "/v1/calls/{call_id}/cancel",
-            post(act_on_rtc_call).layer(Extension(CallAction::Cancel)),
-        )
-        .route(
-            "/v1/calls/{call_id}/leave",
-            post(act_on_rtc_call).layer(Extension(CallAction::Leave)),
-        )
-        .route(
-            "/v1/calls/{call_id}/end",
-            post(act_on_rtc_call).layer(Extension(CallAction::End)),
-        )
-        .route(
-            "/v1/calls/{call_id}/media-authorization",
-            post(issue_rtc_media_authorization),
-        )
+        .merge(rtc::user_routes())
         .route("/v1/rooms/join-requests", get(list_group_join_requests))
         .route(
             "/v1/rooms/join-requests/count",
@@ -361,53 +326,11 @@ pub(crate) fn router(state: AppState) -> Router {
             "/v1/stickers/favorites/{file_id}",
             delete(remove_sticker_favorite),
         )
-        .route(
-            "/v1/contacts/requests",
-            get(list_friend_requests).post(send_friend_request),
-        )
-        .route("/v1/contacts/requests/count", get(friend_request_count))
-        .route(
-            "/v1/contacts/requests/{request_id}",
-            get(get_friend_request),
-        )
-        .route(
-            "/v1/contacts/requests/{request_id}/accept",
-            post(accept_friend_request),
-        )
-        .route(
-            "/v1/contacts/requests/{request_id}/reject",
-            post(reject_friend_request),
-        )
-        .route(
-            "/v1/contacts/requests/{request_id}/cancel",
-            post(cancel_friend_request),
-        )
-        .route(
-            "/v1/contacts",
-            get(list_friends).patch(update_contact_remarks),
-        )
-        .route("/v1/contacts/import", post(import_contacts))
-        .route("/v1/contacts/ids", get(list_friend_ids))
-        .route("/v1/contacts/changes", get(list_friend_changes))
-        .route("/v1/contacts/blocks", get(list_blocks))
-        .route("/v1/contacts/blocks/ids", get(list_block_ids))
-        .route("/v1/contacts/blocks/changes", get(list_block_changes))
-        .route(
-            "/v1/contacts/blocks/{user_id}",
-            get(get_block).put(block_user).delete(unblock_user),
-        )
-        .route(
-            "/v1/contacts/{user_id}",
-            get(get_friend)
-                .patch(set_contact_remark)
-                .delete(remove_friend),
-        )
-        .route("/v1/contacts/{user_id}/is-friend", get(is_friend))
+        .merge(relationships::user_routes())
         .route_layer(middleware::from_fn_with_state(state.clone(), external_auth))
         .with_state(state.clone());
     let realtime_internal = Router::new()
-        .route("/internal/v1/rtc/calls/{call_id}/audience", post(internal_rtc_audience))
-        .route("/internal/v1/rtc/calls/{call_id}/delivery", post(internal_rtc_delivery))
+        .merge(rtc::realtime_routes())
         .route(
             "/internal/v1/rooms/{room_id}/messages",
             post(internal_send_message),
@@ -456,15 +379,7 @@ pub(crate) fn router(state: AppState) -> Router {
             files_internal_auth,
         ))
         .with_state(state.clone());
-    let social_internal = Router::new()
-        .route(
-            "/internal/v1/relationships/friend-snapshot",
-            post(internal_friend_snapshot),
-        )
-        .route(
-            "/internal/v1/relationships/friend-status",
-            post(internal_friend_status),
-        )
+    let social_internal = relationships::social_routes()
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             social_internal_auth,
@@ -484,16 +399,7 @@ pub(crate) fn router(state: AppState) -> Router {
             notifications_internal_auth,
         ))
         .with_state(state.clone());
-    let rtc_internal = Router::new()
-        .route(
-            "/internal/v1/rtc/lease-checks",
-            post(internal_rtc_lease_checks).layer(DefaultBodyLimit::max(32 * 1024)),
-        )
-        .route(
-            "/internal/v1/rtc/media-events",
-            post(internal_rtc_media_events).layer(DefaultBodyLimit::max(rtc_media_events::BODY_LIMIT)),
-        )
-        .with_state(state);
+    let rtc_internal = rtc::media_node_routes().with_state(state);
     Router::new()
         .merge(external)
         .merge(realtime_internal)
@@ -504,190 +410,6 @@ pub(crate) fn router(state: AppState) -> Router {
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(DefaultBodyLimit::max(BODY_LIMIT_BYTES))
-}
-
-async fn internal_rtc_lease_checks(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    payload: Result<Json<LeaseChecksRequest>, JsonRejection>,
-) -> Result<Json<LeaseChecksResponse>, ApiError> {
-    let node = bearer_token(&headers)
-        .and_then(|token| state.rtc_media_nodes.authenticate(token))
-        .ok_or_else(ApiError::unauthorized)?;
-    let request = parse_json(payload)?;
-    rtc::check_leases(&state.pool, &state.identity, node, request)
-        .await
-        .map(Json)
-        .map_err(|error| match error {
-            LeaseCheckError::Invalid => ApiError::invalid_request(),
-            LeaseCheckError::Unavailable => ApiError::dependency_unavailable(),
-        })
-}
-
-async fn internal_rtc_media_events(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<StatusCode, ApiError> {
-    let mut authorizations = headers.get_all(AUTHORIZATION).iter();
-    let token = authorizations.next().and_then(|value| value.to_str().ok())
-        .filter(|_| authorizations.next().is_none())
-        .ok_or_else(ApiError::unauthorized)?;
-    let content_type = headers.get(CONTENT_TYPE).and_then(|value| value.to_str().ok()).unwrap_or_default();
-    rtc_media_events::receive(&state.pool, &state.id_generator, &state.identity, &state.rtc_webhooks, token, content_type, &body).await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn internal_rtc_audience(
-    State(state): State<AppState>,
-    Path(call_id): Path<String>,
-    payload: Result<Json<CallScope>, JsonRejection>,
-) -> Result<Json<Vec<SnowflakeId>>, ApiError> {
-    Ok(Json(rtc_reads::rtc_audience(&state.pool, parse_id(&call_id)?, parse_json(payload)?).await?))
-}
-
-async fn internal_rtc_delivery(
-    State(state): State<AppState>,
-    Path(call_id): Path<String>,
-    payload: Result<Json<DeliveryRequest>, JsonRejection>,
-) -> Result<Json<Vec<DeliveryProjection>>, ApiError> {
-    Ok(Json(rtc_reads::rtc_delivery(&state.pool, &state.identity, parse_id(&call_id)?, parse_json(payload)?).await?))
-}
-
-async fn start_rtc_call(
-    State(state): State<AppState>,
-    Extension(actor): Extension<AuthenticatedUser>,
-    Path(room_id): Path<String>,
-    payload: Result<Json<StartCall>, JsonRejection>,
-) -> Result<(StatusCode, Json<CallReceipt>), ApiError> {
-    let receipt = rtc_commands::start_call(
-        &state.pool,
-        state.rtc_issuer.as_deref(),
-        &state.id_generator,
-        &actor,
-        parse_id(&room_id)?,
-        parse_json(payload)?,
-    )
-    .await?;
-    Ok((StatusCode::CREATED, Json(receipt)))
-}
-
-async fn invite_rtc_members(
-    State(state): State<AppState>, Extension(actor): Extension<AuthenticatedUser>, Path(call_id): Path<String>,
-    payload: Result<Json<InviteCallMembers>, JsonRejection>,
-) -> Result<Json<CallReceipt>, ApiError> {
-    let input = parse_json(payload)?;
-    Ok(Json(rtc_group::change_group_call(&state.pool, &state.id_generator, &actor, parse_id(&call_id)?,
-        input.command_id, GroupCallChange::Invite { users: input.invite_user_ids }).await?))
-}
-
-async fn remove_rtc_member(
-    State(state): State<AppState>, Extension(actor): Extension<AuthenticatedUser>, Path(call_id): Path<String>,
-    payload: Result<Json<RemoveCallMember>, JsonRejection>,
-) -> Result<Json<CallReceipt>, ApiError> {
-    let input = parse_json(payload)?;
-    Ok(Json(rtc_group::change_group_call(&state.pool, &state.id_generator, &actor, parse_id(&call_id)?,
-        input.command_id, GroupCallChange::Remove { user_id: input.user_id }).await?))
-}
-
-async fn list_rtc_participants(
-    State(state): State<AppState>, Extension(actor): Extension<AuthenticatedUser>, Path(call_id): Path<String>,
-) -> Result<(HeaderMap, Json<CallParticipants>), ApiError> {
-    Ok(private_rtc_response(rtc_group::group_call_participants(&state.pool, &actor, parse_id(&call_id)?).await?))
-}
-
-async fn act_on_rtc_call(
-    State(state): State<AppState>,
-    Extension(actor): Extension<AuthenticatedUser>,
-    Extension(action): Extension<CallAction>,
-    Path(call_id): Path<String>,
-    payload: Result<Json<SeatCommand>, JsonRejection>,
-) -> Result<Json<CallReceipt>, ApiError> {
-    let receipt = rtc_commands::act_on_call(
-        &state.pool,
-        &state.id_generator,
-        &actor,
-        parse_id(&call_id)?,
-        action,
-        parse_json(payload)?,
-    )
-    .await?;
-    Ok(Json(receipt))
-}
-
-async fn get_rtc_call(
-    State(state): State<AppState>,
-    Extension(actor): Extension<AuthenticatedUser>,
-    Path(call_id): Path<String>,
-) -> Result<(HeaderMap, Json<CallView>), ApiError> {
-    let call = rtc_reads::get_call(&state.pool, &actor, parse_id(&call_id)?)
-        .await?
-        .ok_or_else(ApiError::not_found)?;
-    Ok(private_rtc_response(call))
-}
-
-async fn list_active_rtc_calls(
-    State(state): State<AppState>,
-    Extension(actor): Extension<AuthenticatedUser>,
-    query: Result<Query<CallPageQuery>, QueryRejection>,
-) -> Result<(HeaderMap, Json<CallPage>), ApiError> {
-    let page = rtc_reads::page(
-        &state.pool,
-        &state.sync_tokens,
-        &actor,
-        None,
-        parse_query(query)?,
-    )
-    .await?;
-    Ok(private_rtc_response(page))
-}
-
-async fn list_rtc_call_history(
-    State(state): State<AppState>,
-    Extension(actor): Extension<AuthenticatedUser>,
-    Path(room_id): Path<String>,
-    query: Result<Query<CallPageQuery>, QueryRejection>,
-) -> Result<(HeaderMap, Json<CallPage>), ApiError> {
-    let page = rtc_reads::page(
-        &state.pool,
-        &state.sync_tokens,
-        &actor,
-        Some(parse_id(&room_id)?),
-        parse_query(query)?,
-    )
-    .await?;
-    Ok(private_rtc_response(page))
-}
-
-fn private_rtc_response<T>(body: T) -> (HeaderMap, Json<T>) {
-    let mut headers = HeaderMap::new();
-    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    (headers, Json(body))
-}
-
-async fn issue_rtc_media_authorization(
-    State(state): State<AppState>,
-    Extension(actor): Extension<AuthenticatedUser>,
-    Path(call_id): Path<String>,
-    body: Bytes,
-) -> Result<(HeaderMap, Json<MediaAuthorization>), ApiError> {
-    let call_id = parse_id(&call_id)?;
-    if !body.is_empty() {
-        return Err(ApiError::invalid_request());
-    }
-    let issuer = state
-        .rtc_issuer
-        .as_deref()
-        .ok_or_else(ApiError::dependency_unavailable)?;
-    let authorization =
-        rtc::issue_media_authorization(&state.pool, &state.identity, issuer, &actor, call_id)
-            .await
-            .map_err(|error| match error {
-                MediaAuthorizationError::AccessExpired => ApiError::unauthorized(),
-                MediaAuthorizationError::Forbidden => ApiError::forbidden(),
-                MediaAuthorizationError::Unavailable => ApiError::dependency_unavailable(),
-            })?;
-    Ok(private_rtc_response(authorization))
 }
 
 async fn not_found() -> ApiError {
@@ -2179,336 +1901,6 @@ async fn set_mute_all(
     ))
 }
 
-async fn list_friends(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    query: Result<Query<contacts::FriendListQuery>, QueryRejection>,
-) -> Result<Json<contacts::FriendListResponse>, ApiError> {
-    let query = parse_query(query)?;
-    Ok(Json(
-        contacts::list_friends(&state.pool, auth.user_id, query)
-            .await
-            .map_err(ApiError::from)?,
-    ))
-}
-
-async fn list_friend_ids(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    query: RawQuery,
-) -> Result<Json<contacts::FriendIdListResponse>, ApiError> {
-    require_empty_query(query)?;
-    Ok(Json(
-        contacts::list_friend_ids(&state.pool, auth.user_id)
-            .await
-            .map_err(ApiError::from)?,
-    ))
-}
-
-async fn list_friend_changes(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    query: Result<Query<contacts::FriendChangeListQuery>, QueryRejection>,
-) -> Result<Json<contacts::FriendChangeListResponse>, ApiError> {
-    let query = parse_query(query)?;
-    Ok(Json(
-        contacts::list_friend_changes(&state.pool, auth.user_id, query)
-            .await
-            .map_err(ApiError::from)?,
-    ))
-}
-
-async fn list_blocks(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    query: Result<Query<contacts::BlockListQuery>, QueryRejection>,
-) -> Result<Json<contacts::BlockListResponse>, ApiError> {
-    let query = parse_query(query)?;
-    Ok(Json(
-        contacts::list_blocks(&state.pool, auth.user_id, query)
-            .await
-            .map_err(ApiError::from)?,
-    ))
-}
-
-async fn list_block_ids(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    query: RawQuery,
-) -> Result<Json<contacts::BlockIdListResponse>, ApiError> {
-    require_empty_query(query)?;
-    Ok(Json(
-        contacts::list_block_ids(&state.pool, auth.user_id)
-            .await
-            .map_err(ApiError::from)?,
-    ))
-}
-
-async fn list_block_changes(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    query: Result<Query<contacts::BlockChangeListQuery>, QueryRejection>,
-) -> Result<Json<contacts::BlockChangeListResponse>, ApiError> {
-    let query = parse_query(query)?;
-    Ok(Json(
-        contacts::list_block_changes(&state.pool, auth.user_id, query)
-            .await
-            .map_err(ApiError::from)?,
-    ))
-}
-
-async fn get_block(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    Path(user_id): Path<String>,
-    query: RawQuery,
-) -> Result<Json<contacts::BlockView>, ApiError> {
-    let user_id = parse_id(&user_id)?;
-    require_empty_query(query)?;
-    Ok(Json(
-        contacts::get_block(&state.pool, auth.user_id, user_id)
-            .await
-            .map_err(ApiError::from)?,
-    ))
-}
-
-async fn get_friend(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    Path(user_id): Path<String>,
-    query: RawQuery,
-) -> Result<Json<contacts::FriendView>, ApiError> {
-    let user_id = parse_id(&user_id)?;
-    require_empty_query(query)?;
-    Ok(Json(
-        contacts::get_friend(&state.pool, auth.user_id, user_id)
-            .await
-            .map_err(ApiError::from)?,
-    ))
-}
-
-async fn is_friend(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    Path(user_id): Path<String>,
-    query: RawQuery,
-) -> Result<Json<contacts::IsFriendResponse>, ApiError> {
-    let user_id = parse_id(&user_id)?;
-    require_empty_query(query)?;
-    Ok(Json(
-        contacts::is_friend(&state.pool, auth.user_id, user_id)
-            .await
-            .map_err(ApiError::from)?,
-    ))
-}
-
-async fn import_contacts(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    query: RawQuery,
-    payload: Result<Json<contacts::ContactImportInput>, JsonRejection>,
-) -> Result<Json<contacts::ContactBatchResponse>, ApiError> {
-    require_empty_query(query)?;
-    let input = parse_json(payload)?;
-    Ok(Json(
-        contacts::import_friends(&state.pool, &state.identity, auth.user_id, input)
-            .await
-            .map_err(ApiError::from)?,
-    ))
-}
-
-async fn update_contact_remarks(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    query: RawQuery,
-    payload: Result<Json<contacts::ContactBatchRemarkInput>, JsonRejection>,
-) -> Result<Json<contacts::ContactBatchResponse>, ApiError> {
-    require_empty_query(query)?;
-    let input = parse_json(payload)?;
-    Ok(Json(
-        contacts::update_contact_remarks(&state.pool, auth.user_id, input)
-            .await
-            .map_err(ApiError::from)?,
-    ))
-}
-
-async fn list_friend_requests(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    query: Result<Query<contacts::FriendRequestListQuery>, QueryRejection>,
-) -> Result<Json<contacts::FriendRequestListResponse>, ApiError> {
-    let query = parse_query(query)?;
-    Ok(Json(
-        contacts::list_friend_requests(&state.pool, auth.user_id, query)
-            .await
-            .map_err(ApiError::from)?,
-    ))
-}
-
-async fn friend_request_count(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    query: RawQuery,
-) -> Result<Json<contacts::IncomingPendingCountResponse>, ApiError> {
-    require_empty_query(query)?;
-    Ok(Json(
-        contacts::count_incoming_pending_requests(&state.pool, auth.user_id)
-            .await
-            .map_err(ApiError::from)?,
-    ))
-}
-
-async fn get_friend_request(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    Path(request_id): Path<String>,
-    query: RawQuery,
-) -> Result<Json<contacts::FriendRequestResponse>, ApiError> {
-    let request_id = parse_id(&request_id)?;
-    require_empty_query(query)?;
-    Ok(Json(
-        contacts::get_friend_request(&state.pool, auth.user_id, request_id)
-            .await
-            .map_err(ApiError::from)?,
-    ))
-}
-
-async fn send_friend_request(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    payload: Result<Json<contacts::SendFriendRequestInput>, JsonRejection>,
-) -> Result<(StatusCode, Json<contacts::SendFriendRequestResponse>), ApiError> {
-    let input = parse_json(payload)?;
-    let result = contacts::send_friend_request(
-        &state.pool,
-        &state.identity,
-        &state.id_generator,
-        auth.user_id,
-        input,
-    )
-    .await
-    .map_err(ApiError::from)?;
-    Ok((
-        if result.created {
-            StatusCode::CREATED
-        } else {
-            StatusCode::OK
-        },
-        Json(result.response),
-    ))
-}
-
-async fn accept_friend_request(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    Path(request_id): Path<String>,
-) -> Result<Json<contacts::AcceptFriendRequestResponse>, ApiError> {
-    let request_id = parse_id(&request_id)?;
-    Ok(Json(
-        contacts::respond_friend_request(
-            &state.pool,
-            auth.user_id,
-            request_id,
-            RequestAction::Accept,
-        )
-        .await
-        .map_err(ApiError::from)?,
-    ))
-}
-
-async fn reject_friend_request(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    Path(request_id): Path<String>,
-) -> Result<Json<contacts::FriendRequestResponse>, ApiError> {
-    let request_id = parse_id(&request_id)?;
-    let result = contacts::respond_friend_request(
-        &state.pool,
-        auth.user_id,
-        request_id,
-        RequestAction::Reject,
-    )
-    .await
-    .map_err(ApiError::from)?;
-    Ok(Json(contacts::FriendRequestResponse {
-        request: result.request,
-    }))
-}
-
-async fn cancel_friend_request(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    Path(request_id): Path<String>,
-) -> Result<Json<contacts::FriendRequestResponse>, ApiError> {
-    let request_id = parse_id(&request_id)?;
-    let result = contacts::respond_friend_request(
-        &state.pool,
-        auth.user_id,
-        request_id,
-        RequestAction::Cancel,
-    )
-    .await
-    .map_err(ApiError::from)?;
-    Ok(Json(contacts::FriendRequestResponse {
-        request: result.request,
-    }))
-}
-
-async fn set_contact_remark(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    Path(user_id): Path<String>,
-    payload: Result<Json<contacts::RemarkInput>, JsonRejection>,
-) -> Result<Json<contacts::RemarkResponse>, ApiError> {
-    let user_id = parse_id(&user_id)?;
-    let input = parse_json(payload)?;
-    Ok(Json(
-        contacts::set_remark(&state.pool, auth.user_id, user_id, input.remark)
-            .await
-            .map_err(ApiError::from)?,
-    ))
-}
-
-async fn remove_friend(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    Path(user_id): Path<String>,
-) -> Result<StatusCode, ApiError> {
-    let user_id = parse_id(&user_id)?;
-    contacts::remove_friend(&state.pool, auth.user_id, user_id)
-        .await
-        .map_err(ApiError::from)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn block_user(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    Path(user_id): Path<String>,
-    query: RawQuery,
-) -> Result<StatusCode, ApiError> {
-    let user_id = parse_id(&user_id)?;
-    require_empty_query(query)?;
-    contacts::block_user(&state.pool, &state.identity, auth.user_id, user_id)
-        .await
-        .map_err(ApiError::from)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn unblock_user(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthenticatedUser>,
-    Path(user_id): Path<String>,
-    query: RawQuery,
-) -> Result<StatusCode, ApiError> {
-    let user_id = parse_id(&user_id)?;
-    require_empty_query(query)?;
-    contacts::unblock_user(&state.pool, auth.user_id, user_id)
-        .await
-        .map_err(ApiError::from)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
 async fn send_message(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthenticatedUser>,
@@ -3153,32 +2545,6 @@ async fn remove_sticker_favorite(
         .await
         .map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-async fn internal_friend_snapshot(
-    State(state): State<AppState>,
-    Extension(_caller): Extension<SocialCaller>,
-    payload: Result<Json<contacts::FriendSnapshotInput>, JsonRejection>,
-) -> Result<Json<contacts::FriendIdListResponse>, ApiError> {
-    let input = parse_json(payload)?;
-    Ok(Json(
-        contacts::list_friend_ids(&state.pool, input.user_id)
-            .await
-            .map_err(ApiError::from)?,
-    ))
-}
-
-async fn internal_friend_status(
-    State(state): State<AppState>,
-    Extension(_caller): Extension<SocialCaller>,
-    payload: Result<Json<contacts::FriendStatusInput>, JsonRejection>,
-) -> Result<Json<contacts::FriendStatusResponse>, ApiError> {
-    let input = parse_json(payload)?;
-    Ok(Json(
-        contacts::friend_status_batch(&state.pool, input.user_id, &input.target_user_ids)
-            .await
-            .map_err(ApiError::from)?,
-    ))
 }
 
 async fn internal_fanout_candidates(

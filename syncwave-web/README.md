@@ -1,20 +1,8 @@
-# 同频桌面端 · S1 技术骨架至 S6 真实聊天
+# 同频桌面端
 
-这是安全 Electron Windows 桌面壳 + React/TypeScript/Vite 单 SPA。当前已有真实注册/登录/会话过期刷新/退出 auth 页面，以及真实房间/成员/消息/已读/撤回、`/v1/sync` 恢复、Main 持有的实时 WebSocket、IndexedDB 待发、长历史虚拟列表和成员管理。按钮、表单、卡片、提示和消息展示统一使用 shadcn/ui 官方组件；消息按官方 Message 文档用 `Message/Bubble/Avatar/MessageGroup` 组合，并采用用户指定的 shadcn `theme-blue` 蓝色语义主题。无假登录、样例头像/消息或 mock 用户。健康“正常”仅表示本次技术依赖探测通过。
+`electron/` 放置 Main、Preload 和系统适配，`src/app/` 装配工作区，`src/features/` 按业务功能组织页面和逻辑，`src/shared/` 放置共用组件、IPC 类型和实时协议。完整目录见 [源码模块地图](../docs/refactor/technical_architecture.md#当前源码模块)。
 
-**2026-12-18 v5 协议基线：** 共享协议/API 中的实体 ID 按十进制 Snowflake 字符串严格校验；WebSocket 子协议/帧为 `syncwave.ws.v5` / `version=5`，发送接受帧为 `message.accepted`（无 `room_seq`，不含持久化语义），非当前版本帧、已移除帧类型与未知帧类型被解析器拒绝；HTTP 消息接受响应为 `{message_id, room_id, client_msg_id, created_at}`，`message.created` 的 data 不再包含 `change_cursor`，`message.updated` 继续携带。`client_msg_id` 与本地关联值由非 UUID 的 CSPRNG 生成。参考 Web 仍通过 HTTP 接受入口发送，WS 只接收推送。
-
-**2026-12-19 任务 2.7 验证：** 同步/协议单测、聊天/Sticker E2E 断言与 Realtime BFF sync 测试已清除旧 v2/v3/v4 token 与旧 ACK/待发迁移断言，验收计划同步更新。Web typecheck exit 0、Web 单测 123/123、Realtime lib 98/98、Rustfmt 通过；真实隔离 131 双 Gateway E2E 2/2 覆盖发送接受、序号、持久化、在线推送与 `/v1/sync` v5 两轮，PostgreSQL 实测 2 条消息、1 条撤回、`rooms.last_seq=2`。详见 任务 2.7 报告。
-**2026-12-19 任务 2.6 验证：** 参考 Web/Electron 协议解析器只接受 `syncwave.ws.v5`；已删除旧版本握手/帧专用拒绝向量、旧 `message.persisted`/旧版本解析器测试分支及旧本地 ACK/缺失 `contentType` 迁移，保留非当前版本/非法帧的通用拒绝。`pnpm typecheck` exit 0、Web 单测 123/123、Node v5 契约 3/3、Realtime lib 98/98、真实隔离 130 双 Gateway 集成 2/2；既有 11.2 打包 Electron Main 协议 fixture 1/1 为补充回归（Main 未改，非当前包最终验收）。详见 任务 2.6 报告。
-**2026-12-19 任务 11.2 验证：** 真实隔离 128 栈与普通 ACL 临时目录中的当前打包 Electron 通过 19 个 E2E 文件/25 个测试（官方聊天 16 文件 + `chat-send-status`/`chat-sync-limit` 补充真实后端 + 1 个协议 fixture）；WS v5、`/v1/sync` v5、消息结果与正式缓存合并回归通过。类型检查通过、单测 123/123；全量 lint 当前受并发无关 `tests/rtc-p0/electron-main.cjs` 阻塞。详见 任务 11.2 报告。11.3-11.15 仍未实现。
-
-**2026-12-19 任务 11.16 验证：** 参考 Web/Electron 最终协议入口清理完成：旧 `realtime-v3` 测试入口已改为 `tests/realtime-v5.e2e.mjs`（脚本 `test:e2e:realtime-v5`），4 个无当前引用的 v3 协议夹具删除；代码搜索旧协议/token/旧入口/旧夹具为 0 匹配，`legacyUuid` 最终 Snowflake ID 负向断言和文档化的 preview avatar 行为保留。当前工作树重新打包 Electron 后：Web 单测 123/123、协议测试 8/8、真实打包 Electron 协议 E2E 1/1；隔离 144 真实后端双设备 E2E 1/1。详见 任务 11.16 报告。
-
-**2026-12-20 任务 11.12 验证：** 参考 Web/Electron 已接入真实 WS v5 `presence.snapshot`/`presence.updated`、Main 固定窄 IPC 和连接级瞬态状态；联系人资料卡与群信息成员列表显示真实去重平台集合，断线显示“状态不可用”、重连后重新订阅校准。真实打包 Electron 45.7.0（普通 ACL 副本）在唯一命名隔离栈（Identity/Collaboration/双 Gateway；端口 41501-41504）运行 `chat-presence.e2e.mjs` **1/1** 通过（多平台、定向会话撤销、设备断开、群成员在线/离线、Gateway 停机重连）；Web typecheck exit 0、Web 单测 **132/132**。详见 任务 11.12 报告。11.3-11.4、11.6-11.8、11.10-11.11、11.13-11.15 仍未实现。
-
-**2026-12-20 任务 11.5 验证：** 参考 Web/Electron 的联系人/好友申请/精确用户名指定查询/待处理计数/单条备注/黑名单入口继续使用 v5/Identity 权威路径；新增 Main 精确 `PATCH /v1/contacts` allowlist/body 校验、批量备注 API/结果校验与通讯录标题栏 Dialog。真实打包 Electron 45.7.0（普通 ACL 副本）在隔离 `syncwave-contacts-ui` 栈（Identity/Collaboration/双 Gateway；端口 41601-41604）运行既有 `chat-contacts.e2e.mjs` **1/1**（35.4s）和新增 `chat-contacts-batch.e2e.mjs` **1/1**（23.6s）；覆盖空态、实际待处理计数、精确查询/未找到错误、键盘与焦点恢复、真实加载态、两行成功、部分成功/真实好友关系变化行错误、390px 无横向溢出与对话框对比度。Web typecheck exit 0、Web 单测 **135/135**、定向 ESLint exit 0。详见 任务 11.5 报告。11.3-11.4、11.6-11.8、11.10-11.11、11.13-11.15 仍未实现。
-
-范围依据：[桌面 Design Freeze](../docs/engineering/desktop-ui-design-contract.md)、[聊天 Design Freeze](../docs/engineering/chat-ui-design-contract.md)、[S6 规格](../openspec/changes/p1-react-chat/specs/react-chat/spec.md)、[工程骨架规格](../openspec/changes/p1-project-skeleton/specs/project-skeleton/spec.md)、[专项验收计划](../docs/engineering/p1-skeleton-acceptance-plan.md)。不修改遗留 Vue/Java，不提交/发布/归档。
+正式查询和消息使用 TanStack Query。交互状态与待发记录使用 Zustand 和按账号隔离的本地存储。Electron Main 管理登录凭证、实时连接和系统权限。样式和基础组件遵循 [桌面 UI 合同](../docs/engineering/desktop-ui-design-contract.md)。
 
 ## 工具与复现
 
@@ -122,5 +110,5 @@ Pop-Location
 - `pnpm test` 覆盖 Moments 校验模型、policy、Files Runtime 的 Social grant/视频/上传目标等规则测试；`pnpm typecheck`、`pnpm lint`、`pnpm build` 必须通过。
 - 真实打包 Electron E2E：`node --test tests/moments.e2e.mjs`（或 `pnpm --dir syncwave-web test:e2e:moments`）。需真实运行 Identity(17001)/Collaboration(17002)/Files(17005)/Social(17006) 以及 MinIO/PostgreSQL/NATS；使用 `SYNCWAVE_TEST_EXECUTABLE` 指向普通 ACL 可执行路径的真实打包应用。测试覆盖文本发布、点赞、详情评论、带图动态与图片查看、Files 链接、封面设置、作者删除；当前不覆盖全部验收矩阵（隐私 UI、视频 UI、取消/重试、依赖失败/会话过期、窄屏对比度等），以 `docs/engineering/evidence/social-moments/` 的报告为准。
 - `test:e2e:moments-a11y` 覆盖 Moments 空/加载/错误/恢复/权限拒绝、四档响应式、实际对比度、44px、焦点与 reduced-motion；`test:e2e:moments-privacy` 需真实 Realtime Gateway(17003) 与已连接的联系人目录，验证朋友圈隐私开关隐藏/恢复好友动态。Realtime 测试 env 不提交；当前 Web 与工作树 Realtime 均为 v5；该专项测试仍需真实关系目录环境，本轮未将其作为证据，不能用它替代隐私开关测试。
-- `test:e2e:moments-interactions` 覆盖详情/根评论/回复/删除，`test:e2e:moments-pagination` 覆盖 Feed 分页与刷新，`test:e2e:moments-resilience` 覆盖真实 Files 失败重试与上传取消，`test:e2e:moments-session` 覆盖 access 过期刷新与会话撤销。它们均需真实服务运行；视频用例使用本地 `research/repos/mattermost/docs/site/static/images/dm-display.mp4` 作为真实 MP4 fixture，仅复制到 `test-results/`，不提交。
+- `test:e2e:moments-interactions` 覆盖详情/根评论/回复/删除，`test:e2e:moments-pagination` 覆盖 Feed 分页与刷新，`test:e2e:moments-resilience` 覆盖真实 Files 失败重试与上传取消，`test:e2e:moments-session` 覆盖 access 过期刷新与会话撤销。它们均需真实服务运行；视频用例使用 [合成测试片段](tests/fixtures/media/moments-clip.mp4)，由色块动画生成，测试时直接读取该文件。
 - im-core-capabilities 客户端契约（任务 11.1）：冻结最终 HashRouter 路由/页面、TanStack Query 唯一正式缓存/Zustand 本地状态/IndexedDB 本地耐久、8 capability 用户可见入口、消息注册表/媒体/流式/搜索/通知设置/同步/待发阶段、无障碍、Electron 安全/窄 IPC 与真实打包 E2E；任务 11.2 的 WS v5、`/v1/sync` v5、消息结果与正式缓存合并、11.5 的联系人/批量备注 UI、11.9 的已读/待发/多端和 11.12 的在线状态 UI 已完成真实打包回归；11.3-11.4、11.6-11.8、11.10-11.11、11.13-11.15 仍未实现。

@@ -8,7 +8,7 @@ import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from '../../
 import { useChatStore } from '../chat/chat-store';
 import { dateText, errorText } from '../chat/format';
 import { useBlocks, useProfile } from '../chat/queries';
-import { UserAvatar } from '../chat/chat-parts';
+import { UserAvatar } from '@/shared/components/user-avatar';
 import { contactName, sortedBlocks } from './model';
 import { retryGuard, runRelationWrite } from './relation-actions';
 

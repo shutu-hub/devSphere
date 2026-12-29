@@ -1,6 +1,6 @@
 # 同频（Syncwave）重构：技术架构与实施基线
 
-日期：2026-12-14；架构决策更新：2026-12-15；工作分支：`refactor`；状态：目标设计，尚未实现或压测。
+架构基线始于 2026-12-14。工作分支为 `refactor`，实际代码入口见下文「当前源码模块」。各能力的交付状态以对应 OpenSpec 和验收证据为准。
 
 ## 1. 架构结论与范围
 
@@ -8,13 +8,32 @@
 
 最终所有自研业务后端与 Worker 使用 Rust；TypeScript 用于前端。入口代理、数据库、对象存储、监控和可选媒体设施使用现成产品，不要求其实现语言是 Rust。迁移期保留 Java/Vue，最终本轮业务不依赖 Java。
 
-范围：身份权限、好友、群组、消息、会话、已读、动态、文件、通知和现有通话信令。AI 面试与作战室扩展不纳入。本轮不自建 SFU、不引入分布式 Actor 集群、不预先手动分片消息表。
+P1 覆盖身份和核心聊天。文件、动态、离线推送、桌面 Agent 和 RTC 按各自变更推进。RTC 业务与媒体方案见 [通话设计](../../openspec/changes/rtc-calling/design.md) 和 [Rust SFU 设计](../../openspec/changes/rtc-rust-sfu/design.md)。AI 面试与作战室属于后续范围。分布式 Actor 集群和消息手动分片需要独立设计与容量依据。
 
-本文是目标决策与验收基线；旧模块分析及数据转换见 [重构设计](../../rust_reconstruction_design.md)。当前仓库仍为 Java/Vue，不能将目录规划理解为已经生成工程。
+旧模块分析及数据转换见 [重构设计](migration-baseline.md)。Rust 后端与 Electron/React 桌面端位于独立目录，仓库根 Maven 工程保留 Java/Vue 迁移基线。
 
 开源 IM 的架构对比及本方案的改进建议见 [IM 架构调研与复盘](im_architecture_research.md)；生产级目标、故障矩阵、容量与演进方案见 [生产级目标架构](production_architecture.md)。在线路由归属已按生产级方案调整到 Realtime；统一同步入口和大群 fanout 的具体实现将在协议冻结后纳入实施验收。
 
 精炼原则见 [精炼设计提示词](../engineering/lean-design-prompt.md) 和 [P1 设计](core-message-skeleton-design.md)：正常查询/命令/已读一次执行，正常 WS 合并即展示；自动重试、补偿、同步只解决明确失败和持久责任，不作为统一包装。
+
+## 当前源码模块
+
+| 代码入口 | 职责 |
+| --- | --- |
+| [Identity](../../syncwave-rust/services/identity) | 账号、凭据、设备、会话、用户资料和个人设置。 |
+| [Collaboration](../../syncwave-rust/services/collaboration) | 联系人、好友、黑名单、群和成员、会话、消息、搜索、已读、同步，以及通话状态、席位、媒体授权和摘要。 |
+| [Files](../../syncwave-rust/services/files) | 上传会话、对象校验、媒体元数据、引用和回收、公共表情包。聊天和动态分别决定自身资源的访问资格。 |
+| [Social](../../syncwave-rust/services/social) | 朋友圈动态、封面、点赞、评论和可见性。需要的好友关系由 Collaboration 提供。 |
+| [Notifications](../../syncwave-rust/services/notifications) | 设备推送令牌、离线推送意图、派发任务、供应商适配和投递结果。 |
+| [Realtime](../../syncwave-rust/services/realtime) | WebSocket、在线租约、消息和呼叫事件投递。在线状态是派生数据。 |
+| [Rust SFU](../../syncwave-rust/media/sfu) 与 [加固 Go SFU](../../syncwave-rust/deploy/rtc-livekit) | 媒体端信令、连接、订阅和转发。Go 是当前验证基准，Rust 的替换条件单独验收。 |
+| [Platform](../../syncwave-rust/crates/platform) | 服务配置、启停、健康检查、ID、观测和共享协议类型。 |
+| [Electron Main/Preload](../../syncwave-web/electron) | 桌面进程、IPC、受控网络出口、文件和媒体权限、本地 Agent 运行与存储。 |
+| [React renderer](../../syncwave-web/src) | 工作区装配、用户交互、正式查询缓存、本地交互状态和 RTC/WebRTC 会话。 |
+| [开发基础设施](../../syncwave-rust/deploy/compose) | PostgreSQL、Redis、NATS 和 MinIO。各服务的运行配置和入口由各自清单定义。 |
+| [遗留 Maven 工程](../../pom.xml) 与 [Vue 前端](../../dev-sphere-frontend-main) | Java/Vue 迁移基线。Maven 与 Rust workspace 分别构建。 |
+
+Rust workspace 的 package 和二进制入口以 [Cargo 清单](../../syncwave-rust/Cargo.toml) 及各成员清单为准。五个持久业务服务各有独立数据库、迁移和本服务的运行角色。
 
 ## 2. 技术栈：确定项与待验证项
 
@@ -46,7 +65,7 @@
 | Social | 动态、点赞、评论、动态可见性 | `syncwave_social` | 事件发布、关系展示投影、计数对账 |
 | Files | 上传会话、对象状态、元数据、引用预留与绑定 | `syncwave_files` + MinIO | 预留清理、引用对账、孤儿对象清理 |
 | Notifications | 系统提醒、通知已读、邮件短信、供应商结果 | `syncwave_notifications` | Inbox 消费、发送任务、重试与通知事件发布 |
-| Realtime | 连接、心跳、设备路由、在线路由 Worker、消息通知推送、RTC 信令转发 | Redis；不拥有业务事实表 | 节点租约、过载与连接退出清理 |
+| Realtime | 连接、心跳、设备路由、在线状态、聊天与呼叫事件投递 | Redis 连接与路由租约 | 节点租约、过载与连接退出清理 |
 
 好友、成员、消息同属 Collaboration，保证核心授权和消息写入可在本地事务协调。通知已读不等于聊天已读；好友审批由 Collaboration 完成，Notifications 只显示结果。
 
@@ -101,23 +120,12 @@ flowchart TB
 
 ## 5. 消息写入与投递协议
 
-```text
-React 生成稳定 client_msg_id 并保存待发送项
-→ Realtime 验证会话、限制报文并提交命令
-→ Collaboration 在事务外完成必要文件预留
-→ PG 短事务：房间锁、原幂等 ACK/冲突、新键成员权限复验、room_seq、消息、变更日志、Outbox
-→ 提交后返回 persisted ACK
-→ 本地 Worker 发布业务事件
-→ 在线路由按节点分发
-→ Realtime 按连接推送
-→ 客户端合并正式消息；掉线或缺口通过同步恢复
-```
+`accepted` 在 JetStream 确认接受后返回，序号 Worker 随后分配房间顺序并分发给 Push 和 Persist。Persist 在 PostgreSQL 提交后，结果查询才报告 `persisted`。设备投递、用户已读、房间同步进度分别维护。完整链路见 [消息验收计划](../engineering/im-message-pipeline-acceptance-plan.md)。
 
-- `persisted` 表示 PG 已提交，不依赖 Redis、NATS 或接收端在线；`delivered` 是具体设备接收确认，`read` 是用户可见范围内已读位置。三个维度不能合并。
-- 相同 `(room_id, sender_id, client_msg_id)` 只存一条；相同键不同内容返回冲突。ACK 丢失时返回原 ID、序号，不重新写消息。
+- 相同 `(room_id, sender_id, client_msg_id)` 只存一条。相同键不同内容返回冲突，接受确认丢失时复用原键核对结果。
 - 幂等依据为不可变原请求指纹/原 ACK，不是编辑或撤回后的正文；合法原发送者只查询既有最小确认，新键才执行当前成员授权。身份撤销仍拒绝；正常发送一次、正常成功不重试，未知结果不生成新 ID 盲目重发。
 - `message_id` 是全局身份，JSON 使用字符串；`room_seq` 是创建顺序，不是变更游标。首版单消息表，唯一约束确保序号与幂等。
-- 同房间发送与踢人、禁言、退群、解散采用共同锁协议，锁内复验权限；先房间后成员，涉及多行时固定排序。不能在锁内调外部 API。
+- 新发送按当前房间与成员权限检查。数据库加锁时遵守统一顺序，事务内只执行本地操作。
 - 成员离群再加入使用 membership epoch 与可见区间；已读只单调推进，不能超过最新消息或本成员可见边界。是否继承离群前历史由产品规则决定并验收。
 - 房间计数行会串行化热点群写入；先测同房间吞吐，不以增加 API 副本掩盖这一瓶颈。首版避免逐成员更新所有未读行。
 
@@ -164,19 +172,19 @@ Files 状态至少覆盖上传中、校验中、可引用、引用预留、绑�
 
 下载凭证绑定用户、文件、资源与有效期，由资源所属服务校验权限。预签名地址存在明确撤销窗口；需要踢出后立即拒绝时走每次鉴权代理，已下载字节不能追回。
 
-通话业务状态与房间/成员权限归 Collaboration；Realtime 转发信令，React 管理 WebRTC 媒体资源。首期验证一对一、小规模通话与 TURN；多人 mesh 的限制需实测，SFU 另行决策，不将信令可用当成媒体系统已完整。
+Collaboration 管理呼叫状态、房间权限和媒体席位授权。Realtime 将 `call.changed` 投递到有权接收的设备。桌面媒体客户端直接与获准的 SFU 建立媒体信令和 WebRTC 连接。RTC 的部署候选、网络路径与替换验收见 [RTC 验收计划](../engineering/rtc-acceptance-plan.md)。
 
 ## 9. 前端工程与状态分层
 
 ```text
-syncwave-web/src/
-  app/                 Router、Providers、主题、登录会话生命周期
-  pages/               聊天、动态、个人、设置
-  features/            auth、contacts、groups、chat、moments、notifications、files、calls
-  shared/ui/           shadcn/ui 与设计 token
-  shared/api/          OpenAPI 生成类型及统一错误适配
-  shared/realtime/     WS、重连、同步、协议分发
-  shared/rtc/          WebRTC 与资源清理
+syncwave-web/
+  electron/            Main、Preload、IPC、WS、文件、RTC 权限与 Agent 运行
+  src/main.tsx         React 应用入口
+  src/app/             桌面工作区装配
+  src/features/        auth、chat、contacts、groups、files、stickers、presence、moments、rtc、agent
+  src/shared/ui/       shadcn/ui 组件源码
+  src/shared/api/      IPC 契约与请求类型
+  src/shared/realtime/ 实时协议
 ```
 
 TanStack Query 保存正式实体和分页查询；Zustand 保存草稿、当前房间、弹窗、通话及本地待发队列。历史和 WS 更新同一份权威消息缓存，按 message_id/client_msg_id/version 合并。IndexedDB 的待发持久化按账号隔离；退出清理与是否保留草稿要明确，不能跨账号展示。
@@ -191,12 +199,13 @@ TanStack Query 保存正式实体和分页查询；Zustand 保存草稿、当前
 syncwave-rust/
   Cargo.toml / Cargo.lock / rust-toolchain.toml
   services/{identity,collaboration,social,files,notifications,realtime}/
-    src/                domain、application、ports、adapters
+    src/                按业务操作组织的实现和服务适配
     src/bin/            server；有任务时增加 worker
     migrations/         本服务数据库迁移
     tests/              契约、集成、并发与故障场景
-  crates/               platform、版本化客户端、事件与实时契约
-  deploy/               镜像、Compose、监控与配置示例
+  crates/platform/      共用运行设施与协议类型
+  media/sfu/            Rust 媒体节点
+  deploy/               Compose、配置示例、加固 Go 媒体节点构建
 ```
 
 共享 crate 不含业务数据库实体；领域层不依赖 Axum 请求类型。OpenAPI 及 WS/事件 schema 作为兼容边界，服务可独立发布。一个 workspace 不代表必须一起升级。

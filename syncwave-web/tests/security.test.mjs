@@ -47,6 +47,7 @@ test('actual official shadcn components use Radix, not replacement controls', as
     ...contactFiles.map(file => readFile(new URL(`../src/features/contacts/${file}`, import.meta.url), 'utf8')),
     readFile(new URL('../src/features/groups/group-info-sheet.tsx', import.meta.url), 'utf8'),
     readFile(new URL('../src/shared/components/confirm-dialog.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../src/shared/components/user-avatar.tsx', import.meta.url), 'utf8'),
   ]);
   const surface = [app, ...surfaces].join('\n');
   const filesSurfaces = await Promise.all([
@@ -96,12 +97,12 @@ test('actual official shadcn components use Radix, not replacement controls', as
   const avatarLookup = "previewAvatars.get(profile?.avatar_url ?? '')";
   assert.ok(surface.includes(avatarLookup), 'only exact preview avatar references are resolved');
   assert.equal(surface.replace(avatarLookup, '').includes('avatar_url'), false, 'raw avatar URLs must not reach renderers');
-  const chatParts = await readFile(new URL('../src/features/chat/chat-parts.tsx', import.meta.url), 'utf8');
+  const userAvatar = await readFile(new URL('../src/shared/components/user-avatar.tsx', import.meta.url), 'utf8');
   for (const asset of ['penguin', 'portrait', 'sunset']) {
-    assert.ok(chatParts.includes(`import ${asset}Avatar from '../../../assets/preview-avatars/${asset}.jpg'`));
-    assert.ok(chatParts.includes(`['syncwave-preview://avatar/${asset}', ${asset}Avatar]`));
+    assert.ok(userAvatar.includes(`import ${asset}Avatar from '../../../assets/preview-avatars/${asset}.jpg'`));
+    assert.ok(userAvatar.includes(`['syncwave-preview://avatar/${asset}', ${asset}Avatar]`));
   }
-  assert.ok(chatParts.includes('<AvatarImage src={avatar} alt="" />'));
+  assert.ok(userAvatar.includes('<AvatarImage src={avatar} alt="" />'));
   const message = await readFile(new URL('../src/shared/ui/message.tsx', import.meta.url), 'utf8');
   const bubble = await readFile(new URL('../src/shared/ui/bubble.tsx', import.meta.url), 'utf8');
   assert.ok(message.includes('data-slot="message"')); assert.ok(bubble.includes('data-slot="bubble"'));

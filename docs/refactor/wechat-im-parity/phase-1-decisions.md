@@ -57,7 +57,7 @@
 
 ## 6. 资源预检与暂定冻结（2026-12-16）
 
-- 主机端口 `19000/19001` 已被其他项目（`family-office-platform-local-dev23-minio-1`）占用，**不得复用**；Files 草案中的该候选值作废。Lead 冻结本项目本地资源：Files HTTP `127.0.0.1:17005`（容器 17005，当前未发布/空闲）；MinIO API `127.0.0.1:29000 -> 9000`、console `127.0.0.1:29001 -> 9001`；仅本项目 compose 卷/网络/容器。最终写入 Files/platform OpenSpec 时以实查空闲为准。
+- 冻结本阶段的本地入口为 Files HTTP `127.0.0.1:17005`，MinIO API `127.0.0.1:29000 -> 9000`，MinIO console `127.0.0.1:29001 -> 9001`。旧候选端口 `19000/19001` 作废。启动前确认端口空闲，使用本项目的 Compose 卷、网络和容器。
 - 本机已有 MinIO 镜像 `minio/minio:RELEASE.2025-07-23T15-54-02Z`（digest `sha256:d249d1fb6966de4d8ad26c04754b545205ff15a62e4fd19ebd0f26fa5baacbc0`）；可复用该镜像运行**本项目独立** MinIO 容器，不连接/复用其他项目 MinIO 数据或凭据。
 - Files 使用既有保留的 `IdNamespace::Files = 4`；实例号按平台配置分配，测试用 `IdNamespace::Test` 的独立实例；不得与 Identity/Collaboration/Realtime 实例混用。
 - 新增平台 `Service::Files`、数据库 `syncwave_files` 与对应 runtime/migrator 角色、Files 内部 caller token、独立 Files 引用 NATS stream/consumer/DLQ、outbox 发布 ACL、MinIO bucket 与凭据，均由后续 Files/platform/Identity 变更实现，不在本记录中声称已存在。
