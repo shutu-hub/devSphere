@@ -1,16 +1,16 @@
 # 同频（Syncwave）重构：技术架构与实施基线
 
-架构基线始于 2026-12-14。工作分支为 `refactor`，实际代码入口见下文「当前源码模块」。各能力的交付状态以对应 OpenSpec 和验收证据为准。
+架构基线始于 2026-12-14。主分支为 `master`，实际代码入口见下文「当前源码模块」。各能力的交付状态以对应 OpenSpec 和验收证据为准。
 
 ## 1. 架构结论与范围
 
 采用 **Electron桌面壳 + React单SPA renderer + 五个Rust业务职责 + Realtime职责 + PG/Redis/NATS/MinIO**；S1只技术入口，不一次部署全部业务。
 
-最终所有自研业务后端与 Worker 使用 Rust；TypeScript 用于前端。入口代理、数据库、对象存储、监控和可选媒体设施使用现成产品，不要求其实现语言是 Rust。迁移期保留 Java/Vue，最终本轮业务不依赖 Java。
+最终所有自研业务后端与 Worker 使用 Rust；TypeScript 用于前端。入口代理、数据库、对象存储、监控和可选媒体设施使用现成产品，不要求其实现语言是 Rust。旧版工程的迁移背景见下文。
 
 P1 覆盖身份和核心聊天。文件、动态、离线推送、桌面 Agent 和 RTC 按各自变更推进。RTC 业务与媒体方案见 [通话设计](../../openspec/changes/rtc-calling/design.md) 和 [Rust SFU 设计](../../openspec/changes/rtc-rust-sfu/design.md)。AI 面试与作战室属于后续范围。分布式 Actor 集群和消息手动分片需要独立设计与容量依据。
 
-旧模块分析及数据转换见 [重构设计](migration-baseline.md)。Rust 后端与 Electron/React 桌面端位于独立目录，仓库根 Maven 工程保留 Java/Vue 迁移基线。
+旧模块分析及数据转换见 [迁移基线](migration-baseline.md)。
 
 开源 IM 的架构对比及本方案的改进建议见 [IM 架构调研与复盘](im_architecture_research.md)；生产级目标、故障矩阵、容量与演进方案见 [生产级目标架构](production_architecture.md)。在线路由归属已按生产级方案调整到 Realtime；统一同步入口和大群 fanout 的具体实现将在协议冻结后纳入实施验收。
 
@@ -31,7 +31,6 @@ P1 覆盖身份和核心聊天。文件、动态、离线推送、桌面 Agent �
 | [Electron Main/Preload](../../syncwave-web/electron) | 桌面进程、IPC、受控网络出口、文件和媒体权限、本地 Agent 运行与存储。 |
 | [React renderer](../../syncwave-web/src) | 工作区装配、用户交互、正式查询缓存、本地交互状态和 RTC/WebRTC 会话。 |
 | [开发基础设施](../../syncwave-rust/deploy/compose) | PostgreSQL、Redis、NATS 和 MinIO。各服务的运行配置和入口由各自清单定义。 |
-| [遗留 Maven 工程](../../pom.xml) 与 [Vue 前端](../../dev-sphere-frontend-main) | Java/Vue 迁移基线。Maven 与 Rust workspace 分别构建。 |
 
 Rust workspace 的 package 和二进制入口以 [Cargo 清单](../../syncwave-rust/Cargo.toml) 及各成员清单为准。五个持久业务服务各有独立数据库、迁移和本服务的运行角色。
 
