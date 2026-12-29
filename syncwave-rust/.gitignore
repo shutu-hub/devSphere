@@ -1,6 +1,9 @@
 /target/
 .env
 *.local.env
+/deploy/config/dictation.env
+/deploy/config/dictation.env.*
+!/deploy/config/dictation.env.example
 *.log
 # Isolated Social integration env files contain local credentials and are never
 # part of a change. Keep the committed *.env.example contracts available.

@@ -88,6 +88,7 @@
     "appId": "com.syncwave.desktop",
     "productName": "同频",
     "asar": true,
+    "asarUnpack": ["dist-electron/syncwave-dictation-native.exe"],
     "directories": {
       "output": "release",
       "buildResources": "assets"

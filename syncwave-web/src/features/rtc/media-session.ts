@@ -39,8 +39,12 @@ export class MediaSession {
     if (this.room !== room) return;
     const participant = room.localParticipant;
     const camera = participant.getTrackPublication(Track.Source.Camera)?.track?.mediaStreamTrack;
+    const microphone = participant.isMicrophoneEnabled;
+    if (this.callId && useRtcMedia.getState().current?.microphone !== microphone) {
+      void desktop().rtc.microphoneState(this.callId, microphone).catch(() => {});
+    }
     this.update({
-      microphone: participant.isMicrophoneEnabled,
+      microphone,
       camera: camera?.readyState === 'live' && camera.enabled,
       sharing: participant.isScreenShareEnabled,
     });

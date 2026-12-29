@@ -26,6 +26,7 @@ import { RoomAvatar } from '../files/room-avatar';
 import { AttachmentComposer } from '../files/attachment-composer';
 import { StickerPicker } from '../stickers/sticker-picker';
 import { StartRtcCall } from '../rtc/call-controls';
+import { ComposerDictationButton, ComposerDictationPreview, useComposerDictation } from './composer-dictation';
 
 type GateKind = 'ready' | 'loading' | 'error' | 'blocked' | 'not_friend' | 'incoming' | 'outgoing' |
   'guard_pending' | 'guard_failed' | 'muted' | 'mute_all' | 'inactive' | 'protocol';
@@ -213,6 +214,7 @@ export function ChatPanel({
     infoButtonRef.current?.focus();
   }
   const gateAlert = gate.disabled;
+  const dictation = useComposerDictation(room.id, user.id, textareaRef, composingRef, gate.disabled);
 
   function insertEmoji(value: string) {
     if (gate.disabled) return;
@@ -346,7 +348,10 @@ export function ChatPanel({
         </div>
       )}
       <div className="shrink-0 border-t bg-background px-3 py-3 sm:px-6 min-[92.5rem]:py-[19px]">
-        <form className="grid grid-cols-[44px_44px_minmax(0,1fr)_auto] items-center gap-x-1 sm:gap-x-3" onSubmit={event => void submit(event)}>
+        <ComposerDictationPreview controls={dictation} />
+        <form className={dictation.available
+          ? 'grid grid-cols-[44px_44px_44px_minmax(0,1fr)_auto] items-center gap-x-1 sm:gap-x-3'
+          : 'grid grid-cols-[44px_44px_minmax(0,1fr)_auto] items-center gap-x-1 sm:gap-x-3'} onSubmit={event => void submit(event)}>
           <StickerPicker
             roomId={room.id}
             accountId={user.id}
@@ -354,32 +359,44 @@ export function ChatPanel({
             onInsertEmoji={insertEmoji}
           />
           <AttachmentComposer roomId={room.id} accountId={user.id} disabled={gate.disabled} />
+          {dictation.available && <ComposerDictationButton controls={dictation} disabled={gate.disabled} />}
           <Textarea
             ref={textareaRef}
             aria-label="输入消息"
             aria-describedby={gateAlert ? 'composer-gate' : undefined}
             placeholder={gate.disabled ? '当前无法发送消息' : '输入消息'}
             rows={1}
-            className="col-start-3 row-start-1 max-h-40 min-h-11 field-sizing-content resize-none rounded-[14px] px-3 disabled:opacity-100 sm:min-h-12 sm:px-4 min-[92.5rem]:min-h-[52px] min-[92.5rem]:text-xl"
+            className={`${dictation.available ? 'col-start-4' : 'col-start-3'} row-start-1 max-h-40 min-h-11 field-sizing-content resize-none rounded-[14px] px-3 disabled:opacity-100 sm:min-h-12 sm:px-4 min-[92.5rem]:min-h-[52px] min-[92.5rem]:text-xl`}
             value={draft}
             disabled={gate.disabled}
-            onChange={event => useChatStore.getState().setDraft(room.id, event.target.value)}
+            onChange={event => {
+              dictation.invalidate();
+              useChatStore.getState().setDraft(room.id, event.target.value);
+            }}
             onSelect={event => {
+              dictation.select(event.currentTarget);
               selectionRef.current = {
                 start: event.currentTarget.selectionStart,
                 end: event.currentTarget.selectionEnd,
               };
             }}
-            onCompositionStart={() => { composingRef.current = true; }}
+            onBlur={event => {
+              if (!event.relatedTarget?.closest('[data-dictation-actions]')) dictation.invalidate();
+            }}
+            onCompositionStart={() => {
+              composingRef.current = true;
+              dictation.invalidate();
+            }}
             onCompositionEnd={() => { composingRef.current = false; }}
             onKeyDown={event => {
+              if (dictation.keyDown(event)) return;
               if (event.key === 'Enter' && !event.shiftKey && !composingRef.current && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 void submit();
               }
             }}
           />
-          <Button type="submit" className="col-start-4 row-start-1 rounded-[14px] px-3 sm:h-[52px] xl:min-w-[94px] xl:text-xl" disabled={sendPending || gate.disabled || draft.length === 0}>
+          <Button type="submit" className={`${dictation.available ? 'col-start-5' : 'col-start-4'} row-start-1 rounded-[14px] px-3 sm:h-[52px] xl:min-w-[94px] xl:text-xl`} disabled={sendPending || gate.disabled || draft.length === 0}>
             {sendPending ? '发送中…' : '发送'}
           </Button>
         </form>

@@ -83,6 +83,14 @@ Remove-Item Env:SYNCWAVE_TEST_EXECUTABLE
 Pop-Location
 ```
 
+## Windows 语音输入
+
+设置 `SYNCWAVE_DICTATION_URL` 为获准的 `/v1/dictation/live` WebSocket 地址。开发夹具可用 `ws://127.0.0.1:17011/v1/dictation/live`，远端使用 WSS。服务配置见 [Rust 后端说明](../syncwave-rust/README.md#windows-桌面语音输入)。
+
+从 `syncwave-rust` 构建 `cargo build --release -p syncwave-dictation-native`，设置 `SYNCWAVE_DICTATION_NATIVE` 为生成的原生助手 EXE 绝对路径，再运行 `pnpm --dir syncwave-web pack:win`。原生助手随包放在 asar 外。安装包内的快捷键与托盘功能需要该文件。
+
+Windows 全局语音输入在桌面设置中启用。默认快捷键为 `Ctrl+Shift+Space`，支持更改、按住说话和按键开始与结束。外部控件的原选区经验证后才执行写入，其他可听写控件可通过浮层显式复制。通过 `node --test tests/dictation-live.e2e.mjs` 对已启动的真实 Identity、Redis 和 Qwen 栈复验，提供 `SYNCWAVE_TEST_IDENTITY_URL`、`SYNCWAVE_TEST_DICTATION_URL` 和 `SYNCWAVE_TEST_DICTATION_WAV`。
+
 ## 测试与证据边界
 
 - `test`：真实本机HTTP fixture验证正常/degraded/503、无retry/redirect、大小上限、timeout/cancel/network、非法端点/ID、静态边界；不是Rust/PG/Redis/NATS集成证明。
